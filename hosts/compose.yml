@@ -7,7 +7,7 @@ x-svc: &svc
   security_opt: ["no-new-privileges:true"]
   cap_drop: [ALL]
   logging: { driver: json-file, options: { max-size: "20m", max-file: "5" } }
-  env_file: [./env/${PERC_ENV:?}.env]
+  env_file: ["./env/${PERC_ENV:?}.env"]
 
 services:
   # Lean keeper (relay + RC + liquidations). One signs at a time across hosts: the lease agent runs the service only while this host
