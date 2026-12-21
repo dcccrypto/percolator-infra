@@ -6,6 +6,12 @@ services:
     command: ["keeper"]
     environment:
       DRY_RUN: "1"
+    # the keeper serves no market: its manifest copy (scripts/exercise.sh prep) names a different percolator program, so discovery finds none. A funded fee payer
+    # would be needed for the relay cranks to simulate (an unfunded one answers InvalidAccountForFee and the keeper rightly reports DOWN); funding means a devnet tx.
+    volumes:
+      - "keeper-data:/data"
+      - "/etc/percolator/secrets/keeper:/run/secrets:ro"
+      - "/opt/percolator/manifest-keeper:/manifest:ro"
   pusher:
     profiles: ["not-in-exercise"]
   cloudflared:

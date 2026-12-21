@@ -62,6 +62,7 @@ services:
       PEER_HOST: ${PEER_HOST:?}
       HOST_NAME: ${HOST_NAME}
     cap_drop: [ALL]
+    user: "10001:10001"  # the indexer's uid: with cap_drop ALL, root cannot write the DB file owned by 10001 (_litestream_seq, restore); found by the exercise workflow
     volumes: ["indexer-data:/data", "./litestream.yml:/etc/litestream.yml:ro", "/etc/percolator/secrets/litestream:/run/secrets:ro"]
     depends_on: [indexer]
 

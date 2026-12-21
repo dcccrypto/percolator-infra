@@ -42,6 +42,7 @@ jobs:
         if: always()
         run: |
           cd /opt/percolator 2>/dev/null || exit 0
+          for p in 8080 8791; do echo "--- /health :$p"; curl -s -m 5 -w ' [%{http_code}]\n' "http://127.0.0.1:$p/health" | cut -c1-600 || true; done
           cat releases.log; docker compose --env-file release.env -f compose.yml -f compose.override.yml ps -a || true
           for s in keeper indexer litestream; do echo "--- $s"; docker compose --env-file release.env -f compose.yml -f compose.override.yml logs --tail 25 "$s" 2>&1 | sed -E 's#https?://[^ ]*key[^ ]*#<url>#g' || true; done
       - name: result

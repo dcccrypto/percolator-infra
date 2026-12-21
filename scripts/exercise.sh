@@ -34,6 +34,8 @@ prep() { # the parts of scripts/bootstrap-host.sh that matter on a runner: dirs,
   for s in keeper pusher indexer litestream cloudflared; do sudo install -d -m 0500 -o 10001 -g 10001 "/etc/percolator/secrets/$s"; done
   sudo chown "$(id -u):$(id -g)" /opt/percolator
   sudo install -d -m 0755 -o 10001 -g 10001 /opt/percolator/replica
+  mkdir -p /opt/percolator/manifest-keeper  # keeper manifest: same stack, but a percolator program id with no markets (see hosts/exercise/compose.override.yml)
+  jq '.programs.percolator.id = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"' "$HERE/hosts/manifest/devnet/stack-manifest.public.json" > /opt/percolator/manifest-keeper/stack-manifest.public.json
   # the helper exactly as bootstrap-host.sh writes it
   sed -n "/<<'HELPER'\$/,/^HELPER\$/p" "$HERE/scripts/bootstrap-host.sh" | sed '1d;$d' | sudo tee /usr/local/sbin/percolator-put-secret >/dev/null
   sudo chmod 0755 /usr/local/sbin/percolator-put-secret
