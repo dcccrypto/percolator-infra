@@ -1,0 +1,8 @@
+# EXERCISE ONLY: same database and retention as hosts/litestream.yml, but the replica is a directory on a second volume (type: file), not sftp to a peer.
+dbs:
+  - path: /data/lean.sqlite
+    replica:
+      type: file
+      path: /replica/${HOST_NAME}/lean.sqlite
+      retention: 168h
+      sync-interval: 1s

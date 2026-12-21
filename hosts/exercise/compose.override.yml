@@ -1,0 +1,17 @@
+# EXERCISE ONLY (GitHub Actions runner as a disposable host; .github/workflows/exercise.yml). Never shipped to a production host.
+# Differences from production: keeper runs the plain `keeper` role in DRY mode (signs and sends nothing, no lease), pusher and cloudflared are
+# left out, litestream replicates to a local file replica on a second volume instead of sftp to a peer host.
+services:
+  keeper:
+    command: ["keeper"]
+    environment:
+      DRY_RUN: "1"
+  pusher:
+    profiles: ["not-in-exercise"]
+  cloudflared:
+    profiles: ["not-in-exercise"]
+  litestream:
+    volumes:
+      - "indexer-data:/data"
+      - "./litestream.exercise.yml:/etc/litestream.yml:ro"
+      - "/opt/percolator/replica:/replica"
