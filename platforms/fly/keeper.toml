@@ -1,0 +1,74 @@
+# Fly.io app for one keeper host (keeper-leased + pusher), e.g. perc-devnet-a. Deployed by scripts/deploy-fly.sh with --image <ghcr image>:<sha>.
+# Secrets: fly secrets (encrypted platform store), mounted as FILES via [[files]] secret_name (values are base64, see deploy-fly.sh).
+# UNTESTED until a Fly account exists (NEEDS-KHUBAIR 1).
+app = "perc-devnet-a"
+primary_region = "fra"
+kill_signal = "SIGTERM"
+kill_timeout = 45
+
+[processes]
+  keeper = "keeper-leased"
+  pusher = "pusher"
+
+[env]
+  SVC_DIR = "/data"
+  LEAN_STACK_MANIFEST = "/config/stack-manifest.public.json"
+  LEASE_NAME = "devnet/keeper"
+  LEASE_SECRET_FILE = "/run/secrets/lease.secret"
+  LEAN_RPC_URL_FILE = "/run/secrets/rpc-primary.url"
+  HERMES_KEY_FILE = "/run/secrets/hermes.key"
+
+[[mounts]]
+  source = "keeper_data"
+  destination = "/data"
+  processes = ["keeper"]
+
+[[files]]
+  guest_path = "/config/stack-manifest.public.json"
+  local_path = "../../hosts/manifest/devnet/stack-manifest.public.json"
+[[files]]
+  guest_path = "/run/secrets/keeper-keypair.json"
+  secret_name = "KEEPER_KEYPAIR_JSON_B64"
+  processes = ["keeper"]
+[[files]]
+  guest_path = "/run/secrets/lease.secret"
+  secret_name = "LEASE_SECRET_B64"
+  processes = ["keeper"]
+[[files]]
+  guest_path = "/run/secrets/rpc-primary.url"
+  secret_name = "RPC_PRIMARY_URL_B64"
+[[files]]
+  guest_path = "/run/secrets/pusher-keypair.json"
+  secret_name = "PUSHER_KEYPAIR_JSON_B64"
+  processes = ["pusher"]
+[[files]]
+  guest_path = "/run/secrets/hermes.key"
+  secret_name = "HERMES_KEY_B64"
+  processes = ["pusher"]
+
+[[restart]]
+  policy = "always"
+  processes = ["keeper", "pusher"]
+
+[checks]
+  [checks.keeper]
+    type = "http"
+    port = 8080
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "120s"
+    processes = ["keeper"]
+  [checks.pusher]
+    type = "http"
+    port = 8080
+    path = "/health"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "90s"
+    processes = ["pusher"]
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "512mb"
+  processes = ["keeper", "pusher"]
