@@ -1,0 +1,43 @@
+# One workflow deploys devnet or mainnet: same images (full git SHA tags), same compose file; the GitHub Environment supplies the secrets.
+# Environment "mainnet" has a required reviewer (Khubair): nothing reaches mainnet hosts without his approval in GitHub.
+# Rollback = run this workflow again with the previous SHAs (docs/RUNBOOK.md), or scripts/deploy-host.sh rolls a host back by itself when
+# the new release does not get healthy.
+name: deploy
+on:
+  workflow_dispatch:
+    inputs:
+      environment: { description: "devnet | mainnet", required: true, type: choice, options: [devnet, mainnet] }
+      keeper_sha: { description: "percolator-oracle-keeper full git SHA (image tag)", required: true, type: string }
+      indexer_sha: { description: "percolator-indexer full git SHA (image tag)", required: true, type: string }
+concurrency: { group: "deploy-${{ inputs.environment }}", cancel-in-progress: false }
+permissions: { contents: read, packages: read }
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - name: images exist for these SHAs
+        env: { KSHA: "${{ inputs.keeper_sha }}", ISHA: "${{ inputs.indexer_sha }}", GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker manifest inspect "ghcr.io/dcccrypto/percolator-lean-keeper:$KSHA" > /dev/null
+          docker manifest inspect "ghcr.io/dcccrypto/percolator-lean-indexer:$ISHA" > /dev/null
+      - name: join the tailnet (ephemeral node, tag:ci)
+        uses: tailscale/github-action@84a3f23bb4d843bcf4da6cf824ec1be473daf4de # v3.2.3
+        with: { oauth-client-id: "${{ secrets.TS_OAUTH_CLIENT_ID }}", oauth-secret: "${{ secrets.TS_OAUTH_SECRET }}", tags: "tag:ci" }
+      - name: ssh key
+        env: { DEPLOY_SSH_KEY: "${{ secrets.DEPLOY_SSH_KEY }}" }
+        run: install -m 700 -d ~/.ssh && printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519
+      - name: roll the release over every host (standbys first, leader last)
+        env:
+          KEEPER_KEYPAIR_JSON: ${{ secrets.KEEPER_KEYPAIR_JSON }}
+          PUSHER_KEYPAIR_JSON: ${{ secrets.PUSHER_KEYPAIR_JSON }}
+          RPC_PRIMARY_URL: ${{ secrets.RPC_PRIMARY_URL }}
+          RPC_FALLBACK_URL: ${{ secrets.RPC_FALLBACK_URL }}
+          HERMES_KEY: ${{ secrets.HERMES_KEY }}
+          LEASE_SECRET: ${{ secrets.LEASE_SECRET }}
+          LITESTREAM_PEER_KEY: ${{ secrets.LITESTREAM_PEER_KEY }}
+          CF_TUNNEL_TOKEN: ${{ secrets.CF_TUNNEL_TOKEN }}
+        run: scripts/deploy-all.sh "${{ inputs.environment }}" "${{ inputs.keeper_sha }}" "${{ inputs.indexer_sha }}" | tee -a "$GITHUB_STEP_SUMMARY"

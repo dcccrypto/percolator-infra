@@ -1,0 +1,2 @@
+# host (tailscale name)   peer (where its indexer backups go)
+# filled when the VMs exist (NEEDS-KHUBAIR 1); two hosts on different providers/regions

@@ -1,0 +1,16 @@
+name: check
+on: [push, pull_request]
+permissions: { contents: read }
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - name: shell scripts
+        run: bash -n scripts/*.sh && shellcheck -S warning scripts/*.sh
+      - name: compose file resolves for both environments
+        run: |
+          for e in devnet mainnet; do PERC_ENV=$e KEEPER_SHA=$(printf 'a%.0s' {1..40}) INDEXER_SHA=$(printf 'b%.0s' {1..40}) HOST_NAME=perc-a PEER_HOST=perc-b docker compose -f hosts/compose.yml config -q; done
+      - name: arbiter tests (local workerd)
+        working-directory: arbiter
+        run: npm ci && npm run typecheck && npm test

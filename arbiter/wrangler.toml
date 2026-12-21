@@ -1,0 +1,15 @@
+name = "percolator-lease-arbiter"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = false
+routes = [{ pattern = "lease.percolator.trade", custom_domain = true }]
+
+[[durable_objects.bindings]]
+name = "LEASE"
+class_name = "Lease"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Lease"]
+# secrets (wrangler secret put): LEASE_HMAC_DEVNET, LEASE_HMAC_MAINNET (not set until mainnet), LEASE_HMAC_TEST
+

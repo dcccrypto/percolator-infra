@@ -1,0 +1,79 @@
+# Percolator Lean stack, one host. The SAME file runs on every host and every environment; only hosts/env/<env>.env,
+# /etc/percolator/release.env (image SHAs, written by scripts/deploy-host.sh) and the secret files differ.
+# Secrets: files only, /etc/percolator/secrets/<service>/ (root 0700 dirs, 0400 files owned by uid 10001), mounted read-only at /run/secrets.
+name: percolator
+x-svc: &svc
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging: { driver: json-file, options: { max-size: "20m", max-file: "5" } }
+  env_file: [./env/${PERC_ENV:?}.env]
+
+services:
+  # Lean keeper (relay + RC + liquidations). One signs at a time across hosts: the lease agent runs the service only while this host
+  # holds lease ${PERC_ENV}/keeper, and the sign guard refuses anything the lease does not allow (docs/LEASE-DESIGN.md).
+  keeper:
+    <<: *svc
+    image: ghcr.io/dcccrypto/percolator-lean-keeper:${KEEPER_SHA:?}
+    command: ["keeper-leased"]
+    environment:
+      SVC_DIR: /data
+      LEASE_HOST: ${HOST_NAME:?}
+      LEASE_NAME: ${PERC_ENV}/keeper
+      LEASE_SECRET_FILE: /run/secrets/lease.secret
+      LEAN_KEYPAIR: /run/secrets/keeper-keypair.json
+      LEAN_RPC_URL_FILE: /run/secrets/rpc-primary.url
+    volumes: ["keeper-data:/data", "/etc/percolator/secrets/keeper:/run/secrets:ro", "/opt/percolator/manifest:/manifest:ro"]
+    ports: ["127.0.0.1:8080:8080"]
+    stop_grace_period: 45s
+
+  # Price pusher (Pyth majors): runs on EVERY host at once. Safe: identical Pyth-signed data per publish time, the chain only moves forward
+  # and the pusher skips a feed the chain already has. Own-source (first-party) pushers use the lease instead (pusher-leased).
+  pusher:
+    <<: *svc
+    image: ghcr.io/dcccrypto/percolator-lean-keeper:${KEEPER_SHA:?}
+    command: ["pusher"]
+    environment:
+      SVC_DIR: /data
+      PUSH_START_DELAY_MS: ${PUSH_START_DELAY_MS:-0}
+      LEAN_KEYPAIR: /run/secrets/pusher-keypair.json
+      LEAN_RPC_URL_FILE: /run/secrets/rpc-primary.url
+      HERMES_KEY_FILE: /run/secrets/hermes.key
+    volumes: ["pusher-data:/data", "/etc/percolator/secrets/pusher:/run/secrets:ro", "/opt/percolator/manifest:/manifest:ro"]
+    ports: ["127.0.0.1:8081:8080"]
+    stop_grace_period: 30s
+
+  # Indexer: every host indexes the chain on its own (derived data, no shared DB); Cloudflare tunnel connectors on every host serve one URL.
+  indexer:
+    <<: *svc
+    image: ghcr.io/dcccrypto/percolator-lean-indexer:${INDEXER_SHA:?}
+    environment:
+      LEAN_RPC_URL_FILE: /run/secrets/rpc-primary.url
+    volumes: ["indexer-data:/data", "/etc/percolator/secrets/indexer:/run/secrets:ro", "/opt/percolator/manifest:/manifest:ro"]
+    ports: ["127.0.0.1:8791:8791"]
+    stop_grace_period: 20s
+
+  # Continuous indexer DB backup (WAL shipping, point-in-time restore) to the PEER host over Tailscale (sftp). Restore: scripts/restore-indexer.sh
+  litestream:
+    <<: *svc
+    image: litestream/litestream:0.5.21@sha256:6b1f965e3f8d6bc6b8b6664f956526b340e10b5f7ae04dc2b51c9cbce097d1a1
+    command: ["replicate", "-config", "/etc/litestream.yml"]
+    environment:
+      PEER_HOST: ${PEER_HOST:?}
+      HOST_NAME: ${HOST_NAME}
+    cap_drop: [ALL]
+    volumes: ["indexer-data:/data", "./litestream.yml:/etc/litestream.yml:ro", "/etc/percolator/secrets/litestream:/run/secrets:ro"]
+    depends_on: [indexer]
+
+  cloudflared:
+    <<: *svc
+    image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
+    command: ["tunnel", "--no-autoupdate", "--metrics", "0.0.0.0:2000", "run", "--token-file", "/run/secrets/cf-tunnel.token"]
+    volumes: ["/etc/percolator/secrets/cloudflared:/run/secrets:ro"]
+    network_mode: host  # the tunnel's ingress points at 127.0.0.1:8791
+    depends_on: [indexer]
+
+volumes:
+  keeper-data: {}
+  pusher-data: {}
+  indexer-data: {}
