@@ -11,5 +11,5 @@ docker compose --env-file release.env -f compose.yml run --rm --no-deps -e HOST_
   set -e; mv -f /data/lean.sqlite /data/lean.sqlite.before-restore-\$(date +%s) 2>/dev/null || true; rm -f /data/lean.sqlite-wal /data/lean.sqlite-shm
   litestream restore -config /etc/litestream.yml ${AT:+-timestamp $AT} /data/lean.sqlite && ls -l /data/lean.sqlite"
 docker compose --env-file release.env -f compose.yml up -d indexer litestream
-for i in $(seq 1 60); do curl -fsS -m 5 http://127.0.0.1:8791/health && echo && exit 0; sleep 5; done
+for _ in $(seq 1 60); do curl -fsS -m 5 http://127.0.0.1:8791/health && echo && exit 0; sleep 5; done
 echo "indexer not healthy after restore"; exit 1
