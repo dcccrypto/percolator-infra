@@ -31,7 +31,7 @@ prep() { # the parts of scripts/bootstrap-host.sh that matter on a runner: dirs,
   sudo apt-get install -y -q sqlite3 >/dev/null
   sudo install -d -m 0755 /etc/percolator /opt/percolator
   sudo install -d -m 0700 /etc/percolator/secrets
-  for s in keeper pusher indexer litestream cloudflared; do sudo install -d -m 0500 -o 10001 -g 10001 "/etc/percolator/secrets/$s"; done
+  for s in keeper pusher indexer litestream cloudflared monitor; do sudo install -d -m 0500 -o 10001 -g 10001 "/etc/percolator/secrets/$s"; done
   sudo chown "$(id -u):$(id -g)" /opt/percolator
   sudo install -d -m 0755 -o 10001 -g 10001 /opt/percolator/replica
   mkdir -p /opt/percolator/manifest-keeper  # keeper manifest: same stack, but a percolator program id with no markets (see hosts/exercise/compose.override.yml)
