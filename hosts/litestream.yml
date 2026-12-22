@@ -1,5 +1,10 @@
 # Litestream 0.5: one replica per database. Each host ships its indexer DB WAL to the PEER host (sftp over Tailscale), so a dead host's
-# history survives on the other one; retention 7 days = point-in-time restore window.
+# history survives on the other one; snapshot.retention 7 days = point-in-time restore window (retention is global in Litestream 0.5, not per replica:
+# a `retention:` under the replica is ignored and the default is 24h; found by the exercise workflow).
+snapshot:
+  interval: 24h
+  retention: 168h
+
 dbs:
   - path: /data/lean.sqlite
     replica:
@@ -8,5 +13,4 @@ dbs:
       user: lsbackup
       key-path: /run/secrets/peer_ed25519
       path: /peer/${HOST_NAME}/lean.sqlite
-      retention: 168h
       sync-interval: 10s

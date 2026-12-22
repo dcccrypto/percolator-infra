@@ -1,0 +1,25 @@
+# EXERCISE ONLY (GitHub Actions runner as a disposable host; .github/workflows/exercise.yml). Never shipped to a production host.
+# Differences from production: keeper runs the plain `keeper` role in DRY mode (signs and sends nothing, no lease), pusher, monitor and cloudflared are
+# left out, litestream replicates to a local file replica on a second volume instead of sftp to a peer host.
+services:
+  keeper:
+    command: ["keeper"]
+    environment:
+      DRY_RUN: "1"
+    # the keeper serves no market: its manifest copy (scripts/exercise.sh prep) names a different percolator program, so discovery finds none. A funded fee payer
+    # would be needed for the relay cranks to simulate (an unfunded one answers InvalidAccountForFee and the keeper rightly reports DOWN); funding means a devnet tx.
+    volumes:
+      - "keeper-data:/data"
+      - "/etc/percolator/secrets/keeper:/run/secrets:ro"
+      - "/opt/percolator/manifest-keeper:/manifest:ro"
+  pusher:
+    profiles: ["not-in-exercise"]
+  monitor:
+    profiles: ["not-in-exercise"]
+  cloudflared:
+    profiles: ["not-in-exercise"]
+  litestream:
+    volumes:
+      - "indexer-data:/data"
+      - "./litestream.exercise.yml:/etc/litestream.yml:ro"
+      - "/opt/percolator/replica:/replica"

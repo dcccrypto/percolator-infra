@@ -1,0 +1,11 @@
+# EXERCISE ONLY: same database and snapshot retention as hosts/litestream.yml, but the replica is a directory on a second volume (type: file), not sftp to a peer.
+snapshot:
+  interval: 24h
+  retention: 168h
+
+dbs:
+  - path: /data/lean.sqlite
+    replica:
+      type: file
+      path: /replica/${HOST_NAME}/lean.sqlite
+      sync-interval: 1s

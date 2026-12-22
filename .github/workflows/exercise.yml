@@ -1,0 +1,55 @@
+# Exercises the hosting scripts on a disposable Linux+Docker host (this runner) before real VMs exist: deploy (HOST=local), automatic rollback of an
+# unhealthy release, indexer point-in-time restore. Images are built here from source (not published to GHCR yet). Throwaway secrets only; the keeper
+# runs DRY (signs nothing). Evidence: step logs + job summary. Differences from production are in hosts/exercise/ and docs/RUNBOOK.md "Exercises".
+name: exercise
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ["scripts/**", "hosts/**", ".github/workflows/exercise.yml"]
+permissions: { contents: read }
+concurrency: { group: "exercise-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  exercise:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      EX_KEEPER_SHA: b9aacff7e98042ee7eccc96039f104affd87f567   # percolator-oracle-keeper, branch infra/lean-hosted
+      EX_INDEXER_SHA: b32006ed9d82af7dd98127d2d6cab2d894585c23  # percolator-indexer, branch infra/lean-indexer-image
+      EX_FAKE_SHA: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef     # tag of the deliberately crash-looping release 2
+      EXERCISE_DIR: /tmp/percolator-exercise
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-oracle-keeper, ref: "b9aacff7e98042ee7eccc96039f104affd87f567", path: src/keeper, persist-credentials: false }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-indexer, ref: "b32006ed9d82af7dd98127d2d6cab2d894585c23", path: src/indexer, persist-credentials: false }
+      - name: build the two images from source and pull litestream
+        run: |
+          docker build -q -f src/keeper/deploy/lean/Dockerfile -t "ghcr.io/dcccrypto/percolator-lean-keeper:$EX_KEEPER_SHA" src/keeper &
+          docker build -q -f src/indexer/deploy/lean/Dockerfile -t "ghcr.io/dcccrypto/percolator-lean-indexer:$EX_INDEXER_SHA" src/indexer &
+          docker pull -q "$(sed -n 's/^ *image: \(litestream\/litestream[^ ]*\).*/\1/p' hosts/compose.yml)" &
+          wait -n; wait -n; wait -n
+          docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E 'percolator-lean|litestream'
+      - name: prepare the runner as a host (bootstrap-host.sh parts)
+        run: scripts/exercise.sh prep
+      - name: "exercise 1: deploy release 1 (deploy-host.sh, HOST=local)"
+        run: scripts/exercise.sh deploy
+      - name: "exercise 2: automatic rollback of a crash-looping release 2"
+        run: scripts/exercise.sh rollback
+      - name: "exercise 3: indexer point-in-time restore (Litestream)"
+        run: scripts/exercise.sh restore
+      - name: diagnostics
+        if: always()
+        run: |
+          cd /opt/percolator 2>/dev/null || exit 0
+          for p in 8080 8791; do echo "--- /health :$p"; curl -s -m 5 -w ' [%{http_code}]\n' "http://127.0.0.1:$p/health" | cut -c1-600 || true; done
+          cat releases.log; docker compose --env-file release.env -f compose.yml -f compose.override.yml ps -a || true
+          for s in keeper indexer litestream; do echo "--- $s"; docker compose --env-file release.env -f compose.yml -f compose.override.yml logs --tail 25 "$s" 2>&1 | sed -E 's#https?://[^ ]*key[^ ]*#<url>#g' || true; done
+      - name: result
+        if: always()
+        run: |
+          { echo "### exercise results"; cat "$EXERCISE_DIR/results.txt" 2>/dev/null | sed 's/^/    /'; } >> "$GITHUB_STEP_SUMMARY" || true
+          scripts/exercise.sh report
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: exercise-logs, path: /tmp/percolator-exercise/ }
