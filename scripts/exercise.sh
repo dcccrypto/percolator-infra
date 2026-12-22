@@ -5,7 +5,7 @@
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
 OUT=${EXERCISE_DIR:-/tmp/percolator-exercise}; mkdir -p "$OUT"
-export DEPLOY_SKIP_PULL=1 DEPLOY_OVERRIDE_DIR=$HERE/hosts/exercise HEALTH_PORTS="8080 8791"
+export MONITOR_SHA=cccccccccccccccccccccccccccccccccccccccc DEPLOY_SKIP_PULL=1 DEPLOY_OVERRIDE_DIR=$HERE/hosts/exercise HEALTH_PORTS="8080 8791"
 DB=/var/lib/docker/volumes/percolator_indexer-data/_data/lean.sqlite
 say() { echo "$(date -u +%T) [exercise] $*"; }
 result() { # result NAME PASS|FAIL text

@@ -1,5 +1,5 @@
 # EXERCISE ONLY (GitHub Actions runner as a disposable host; .github/workflows/exercise.yml). Never shipped to a production host.
-# Differences from production: keeper runs the plain `keeper` role in DRY mode (signs and sends nothing, no lease), pusher and cloudflared are
+# Differences from production: keeper runs the plain `keeper` role in DRY mode (signs and sends nothing, no lease), pusher, monitor and cloudflared are
 # left out, litestream replicates to a local file replica on a second volume instead of sftp to a peer host.
 services:
   keeper:
@@ -13,6 +13,8 @@ services:
       - "/etc/percolator/secrets/keeper:/run/secrets:ro"
       - "/opt/percolator/manifest-keeper:/manifest:ro"
   pusher:
+    profiles: ["not-in-exercise"]
+  monitor:
     profiles: ["not-in-exercise"]
   cloudflared:
     profiles: ["not-in-exercise"]

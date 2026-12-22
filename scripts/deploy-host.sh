@@ -8,6 +8,7 @@
 #   DEPLOY_SKIP_PULL=1       do not `compose pull` (images were loaded locally)
 #   DEPLOY_HEALTH_SECS=300   how long the new release has to get healthy before this host rolls back (also the wait after a rollback)
 #   HEALTH_PORTS="8080 8081 8791"   ports that must answer /health
+#   MONITOR_SHA=<40 hex>     image tag of the monitor service (compose requires it); written to release.env when set
 #   DEPLOY_OVERRIDE_DIR=dir  files of this dir (compose.override.yml, ...) are copied to /opt/percolator; compose then uses compose.override.yml too
 set -euo pipefail
 HOST=${1:?}; PEER=${2:?}; ENV=${3:?}; KSHA=${4:?}; ISHA=${5:?}
@@ -18,7 +19,7 @@ SKIP_PULL=${DEPLOY_SKIP_PULL:-0}; HEALTH_SECS=${DEPLOY_HEALTH_SECS:-300}; PORTS=
 [[ $HEALTH_SECS =~ ^[0-9]+$ && $PORTS =~ ^[0-9]+( [0-9]+)*$ ]] || { echo "bad DEPLOY_HEALTH_SECS / HEALTH_PORTS"; exit 2; }
 OVERRIDE_DIR=${DEPLOY_OVERRIDE_DIR:-}
 if [ "$HOST" = local ]; then
-  rsh() { env -u KEEPER_SHA -u INDEXER_SHA -u PERC_ENV -u HOST_NAME -u PEER_HOST bash -c "$*"; }  # compose: an exported KEEPER_SHA would beat release.env
+  rsh() { env -u KEEPER_SHA -u INDEXER_SHA -u MONITOR_SHA -u PERC_ENV -u HOST_NAME -u PEER_HOST bash -c "$*"; }  # compose: an exported KEEPER_SHA would beat release.env
   copy() { cp "$@"; }   # copy SRC... DESTDIR
 else
   rsh() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "deploy@$HOST" "$@"; }
@@ -41,11 +42,12 @@ put indexer rpc-primary.url RPC_PRIMARY_URL
 put litestream peer_ed25519 LITESTREAM_PEER_KEY
 put cloudflared cf-tunnel.token CF_TUNNEL_TOKEN
 # release bookkeeping: release.env is what compose reads; releases.log is the history rollback uses
-rsh bash -s -- "$ENV" "$KSHA" "$ISHA" "$PEER" "${GITHUB_RUN_ID:-manual}" "$SKIP_PULL" <<'REMOTE'
+rsh bash -s -- "$ENV" "$KSHA" "$ISHA" "$PEER" "${GITHUB_RUN_ID:-manual}" "$SKIP_PULL" "${MONITOR_SHA:-}" <<'REMOTE'
 set -euo pipefail
 cd /opt/percolator; . /etc/percolator/host.env
 [ -f release.env ] && cp release.env release.prev.env
 printf 'PERC_ENV=%s\nKEEPER_SHA=%s\nINDEXER_SHA=%s\nPEER_HOST=%s\nHOST_NAME=%s\n' "$1" "$2" "$3" "$4" "$HOST_NAME" > release.env
+[ -z "$7" ] || echo "MONITOR_SHA=$7" >> release.env
 echo "$(date -u +%FT%TZ) env=$1 keeper=$2 indexer=$3 run=$5" >> releases.log
 DC=(docker compose --env-file release.env -f compose.yml); [ -f compose.override.yml ] && DC+=(-f compose.override.yml)
 [ "$6" = 1 ] || "${DC[@]}" pull -q
