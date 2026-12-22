@@ -20,7 +20,7 @@ jobs:
         run: |
           mkdir -p cfg && cp hosts/manifest/devnet/stack-manifest.public.json cfg/
           docker run -d --name mon --network host -v "$PWD/cfg:/config:ro" --tmpfs /data:uid=10001,gid=10001 -e MONITOR_RPC_URL=http://127.0.0.1:9 -e MONITOR_INTERVAL_S=10 -e ALERT_STDOUT=1 lean-monitor:ci
-          for i in $(seq 1 40); do sleep 1; [ "$(docker inspect -f '{{.State.Running}}' mon)" = true ] || { docker logs mon | tail -40; exit 1; }; done
+          for _ in $(seq 1 40); do sleep 1; [ "$(docker inspect -f '{{.State.Running}}' mon)" = true ] || { docker logs mon | tail -40; exit 1; }; done
           c=$(curl -s -o h.json -w '%{http_code}' http://127.0.0.1:8090/health); echo "health HTTP $c $(cat h.json)"; case "$c" in 200|503) ;; *) exit 1 ;; esac
           docker exec mon sh -c 'wc -l /data/passes.jsonl && tail -c 600 /data/passes.jsonl'
           echo "- monitor smoke: up 40 s, /health HTTP $c" >> "$GITHUB_STEP_SUMMARY"
