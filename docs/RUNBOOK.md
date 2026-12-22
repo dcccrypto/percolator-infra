@@ -29,6 +29,9 @@ Nothing to do for the keeper: the standby's lease agent takes over by itself (th
 Then: remove the dead host from `hosts/inventory/<env>.txt`, bootstrap a replacement (`scripts/bootstrap-host.sh`), add it, deploy.
 Check: `LEASE_SECRET=... node scripts/lease-status.mjs devnet/keeper` -> holder is the surviving host; its `:8080/health` says phase leader.
 
+### 5b. Lease agent settings (keeper-leased; defaults are right for devnet and mainnet)
+LEASE_TTL_MS 15000, LEASE_RENEW_MS 3000, LEASE_SLACK_BLOCKS 60 (integer 0..150), LEASE_KILL_AFTER_MS 20000, LEASE_MIN_BLOCK_MS 300 (lower it only for a local validator faster than ~400 ms per block), LEASE_BLIND_MS 60000. Health `:8080/health` shows `heightUnknownMs` while a draining host cannot read the chain; after LEASE_BLIND_MS it releases the lease by itself. A keeper log line "refusing to start ... genesis" means the agent and keeper RPCs point at different clusters: fix `LEAN_CLUSTER` / RPC URLs, never bypass.
+
 ### 5a. Keeper stuck draining (`drainStuck` in `:8080/health`, health DOWN)
 The arbiter's drain floor is more than 900 blocks ahead of the chain: a wrong lastValid reached it (a foreign or broken RPC). No host can lead under that lease name. Never shorten a drain.
 1. Confirm the old holder is dead: `lease-status.mjs` holder, then on that host `docker compose ps keeper`; stop it if it runs.
