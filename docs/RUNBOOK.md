@@ -29,6 +29,12 @@ Nothing to do for the keeper: the standby's lease agent takes over by itself (th
 Then: remove the dead host from `hosts/inventory/<env>.txt`, bootstrap a replacement (`scripts/bootstrap-host.sh`), add it, deploy.
 Check: `LEASE_SECRET=... node scripts/lease-status.mjs devnet/keeper` -> holder is the surviving host; its `:8080/health` says phase leader.
 
+### 5a. Keeper stuck draining (`drainStuck` in `:8080/health`, health DOWN)
+The arbiter's drain floor is more than 900 blocks ahead of the chain: a wrong lastValid reached it (a foreign or broken RPC). No host can lead under that lease name. Never shorten a drain.
+1. Confirm the old holder is dead: `lease-status.mjs` holder, then on that host `docker compose ps keeper`; stop it if it runs.
+2. Fix or remove the RPC endpoint that gave the wrong value (`RPC_PRIMARY_URL` / `RPC_FALLBACK_URL`; agent log line "implausible lastValidBlockHeight").
+3. Rename the lease on EVERY host at once: in `hosts/compose.yml` set `LEASE_NAME: ${PERC_ENV}/keeper-2` (a reviewed commit), then deploy. The new name starts at epoch 1 with floor 0, which is safe only because step 1 proved no old process signs.
+
 ## 6. Fall back to the Mac (documented fallback only)
 The launchd jobs `com.percolator.lean-{keeper,indexer,pusher,health}-devnet` stay installed but unloaded. To use them: stop the keeper service on every host first (`docker compose stop keeper`), wait 120 s (old signatures expire), then `launchctl load ~/Library/LaunchAgents/com.percolator.lean-keeper-devnet.plist`. Never run the Mac keeper and a hosted keeper at the same time: the Mac copy is not lease-gated.
 
