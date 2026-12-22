@@ -1,0 +1,33 @@
+# Images built from OTHER repos at pinned SHAs (the source repo stays untouched). Published on push to main as ghcr.io/dcccrypto/<name>:<source sha>.
+name: images
+on:
+  push: { branches: [main], paths: ["images/**", ".github/workflows/images.yml"] }
+  pull_request: { paths: ["images/**", ".github/workflows/images.yml"] }
+  workflow_dispatch:
+permissions: { contents: read, packages: write }
+env:
+  LEAN_SHA: 5989b321bdbe8eff4f2e5dfeaaf325b5001cc08f   # percolator-lean int/lean-1217 after #34 (monitor); == the Mac's ~/leanmig/svc/lean-monitor copy
+jobs:
+  monitor:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-lean, ref: "${{ env.LEAN_SHA }}", path: src-lean, sparse-checkout: ops, persist-credentials: false }
+      - name: build context = percolator-lean ops/ + images/monitor
+        run: mkdir -p ctx && cp -r src-lean/ops ctx/ops && cp images/monitor/* ctx/ && docker build -t lean-monitor:ci ctx
+      - name: smoke (dead RPC: the container stays up, /health answers, a pass is recorded)
+        run: |
+          mkdir -p cfg && cp hosts/manifest/devnet/stack-manifest.public.json cfg/
+          docker run -d --name mon --network host -v "$PWD/cfg:/config:ro" --tmpfs /data:uid=10001,gid=10001 -e MONITOR_RPC_URL=http://127.0.0.1:9 -e MONITOR_INTERVAL_S=10 -e ALERT_STDOUT=1 lean-monitor:ci
+          for i in $(seq 1 40); do sleep 1; [ "$(docker inspect -f '{{.State.Running}}' mon)" = true ] || { docker logs mon | tail -40; exit 1; }; done
+          c=$(curl -s -o h.json -w '%{http_code}' http://127.0.0.1:8090/health); echo "health HTTP $c $(cat h.json)"; case "$c" in 200|503) ;; *) exit 1 ;; esac
+          docker exec mon sh -c 'wc -l /data/passes.jsonl && tail -c 600 /data/passes.jsonl'
+          echo "- monitor smoke: up 40 s, /health HTTP $c" >> "$GITHUB_STEP_SUMMARY"
+      - name: publish (push to main only)
+        if: github.event_name != 'pull_request'
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag lean-monitor:ci "ghcr.io/dcccrypto/percolator-lean-monitor:$LEAN_SHA" && docker push "ghcr.io/dcccrypto/percolator-lean-monitor:$LEAN_SHA" | tail -1
+          echo "- published ghcr.io/dcccrypto/percolator-lean-monitor:$LEAN_SHA" >> "$GITHUB_STEP_SUMMARY"

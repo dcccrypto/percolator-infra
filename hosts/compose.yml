@@ -65,6 +65,20 @@ services:
     volumes: ["indexer-data:/data", "./litestream.yml:/etc/litestream.yml:ro", "/etc/percolator/secrets/litestream:/run/secrets:ro"]
     depends_on: [indexer]
 
+  # Lean monitor (#34): runs on every host; alerts go to the alert sink, which dedups by alert id (v22-observability).
+  monitor:
+    <<: *svc
+    image: ghcr.io/dcccrypto/percolator-lean-monitor:${MONITOR_SHA:?}
+    environment:
+      MONITOR_MANIFEST: /config/stack-manifest.public.json
+      MONITOR_CLUSTER: ${PERC_ENV}
+      MONITOR_RPC_URL_FILE: /run/secrets/rpc-primary.url
+      MONITOR_INDEXER_URL: http://indexer:8791
+      KEEPER_HEALTH_FILES: /keeper/run/health-relay.json,/keeper/run/health-rc.json
+      ALERT_WEBHOOK_URL_FILE: /run/secrets/alert-webhook.url
+    volumes: ["monitor-data:/data", "keeper-data:/keeper:ro", "/opt/percolator/manifest:/config:ro", "/etc/percolator/secrets/monitor:/run/secrets:ro"]
+    ports: ["127.0.0.1:8090:8090"]
+
   cloudflared:
     <<: *svc
     image: cloudflare/cloudflared:2026.12.2@sha256:1984c699f48667554b8249e4f4953bf3d217ec20a9f6974a3770fb79712087e4
@@ -74,6 +88,7 @@ services:
     depends_on: [indexer]
 
 volumes:
+  monitor-data: {}
   keeper-data: {}
   pusher-data: {}
   indexer-data: {}
