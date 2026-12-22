@@ -75,8 +75,8 @@ rollback() { # exercise 2: release 2 whose keeper image crash-loops
   result "automatic rollback" PASS "release 2 unhealthy for 60 s, then ROLLBACK to release 1 and healthy again ${rh:-?} s later; deploy-host.sh exit $rc after ${took} s in total; exit non-zero, release.env back on release 1, ROLLBACK in releases.log, ports $(health_codes)"
 }
 
-count() { # row counts of a consistent copy of the indexer DB: prints "<total> <per table> integrity=<ok>"; usage: count [DBFILE]
-  local src=${1:-$DB} t tot=0 n line="" tmp; tmp=$(mktemp -d)
+count() { # row counts of a consistent copy of the indexer DB: prints "<total> <per table> integrity=<ok>"
+  local src=$DB t tot=0 n line="" tmp; tmp=$(mktemp -d)
   sudo sqlite3 "$src" ".backup $tmp/c.sqlite"
   for t in seen lean_events trades lp_vault_events markets; do
     n=$(sudo sqlite3 "$tmp/c.sqlite" "select count(*) from $t"); tot=$((tot + n)); line+="$t=$n "
