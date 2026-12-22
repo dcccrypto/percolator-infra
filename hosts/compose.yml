@@ -49,6 +49,9 @@ services:
     image: ghcr.io/dcccrypto/percolator-lean-indexer:${INDEXER_SHA:?}
     environment:
       LEAN_RPC_URL_FILE: /run/secrets/rpc-primary.url
+      # the image sets NODE_ENV=production, which makes @percolatorct/shared demand RPC_URL, SUPABASE_URL and SUPABASE_KEY (v2.2 Railway indexer settings);
+      # the Lean indexer uses none of them (same as the Mac launcher, NODE_ENV unset). Found by the exercise workflow; the image's Dockerfile should drop it.
+      NODE_ENV: development
     volumes: ["indexer-data:/data", "/etc/percolator/secrets/indexer:/run/secrets:ro", "/opt/percolator/manifest:/manifest:ro"]
     ports: ["127.0.0.1:8791:8791"]
     stop_grace_period: 20s
