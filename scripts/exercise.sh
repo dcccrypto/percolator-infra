@@ -1,6 +1,6 @@
 #!/bin/bash
 # Exercise the hosting scripts on a disposable Linux+Docker host (a GitHub Actions runner): deploy, automatic rollback, indexer point-in-time restore.
-# usage: exercise.sh prep|deploy|rollback|restore|count|report      (env: KEEPER_SHA INDEXER_SHA FAKE_SHA, see .github/workflows/exercise.yml)
+# usage: exercise.sh prep|deploy|rollback|restore|count|report      (env: EX_KEEPER_SHA EX_INDEXER_SHA EX_FAKE_SHA - not KEEPER_SHA: an exported KEEPER_SHA would override release.env in compose - see .github/workflows/exercise.yml)
 # Throwaway secrets only (generated unfunded keypair, random lease secret); nothing secret is printed. The keeper runs DRY: it signs nothing.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")/.." && pwd)
@@ -47,9 +47,9 @@ prep() { # the parts of scripts/bootstrap-host.sh that matter on a runner: dirs,
 deploy() { # exercise 1: release 1 with deploy-host.sh in local mode
   local t0=$SECONDS
   KEEPER_KEYPAIR_JSON=$(genkey) LEASE_SECRET=$(openssl rand -hex 32) RPC_PRIMARY_URL=https://api.devnet.solana.com \
-    "$HERE/scripts/deploy-host.sh" local none devnet "$KEEPER_SHA" "$INDEXER_SHA" 2>&1 | tee "$OUT/deploy1.log" || { result "deploy release 1" FAIL "deploy-host.sh failed"; return 1; }
+    "$HERE/scripts/deploy-host.sh" local none devnet "$EX_KEEPER_SHA" "$EX_INDEXER_SHA" 2>&1 | tee "$OUT/deploy1.log" || { result "deploy release 1" FAIL "deploy-host.sh failed"; return 1; }
   local total=$((SECONDS - t0)) healthy; healthy=$(sed -n 's/.*healthy after \([0-9]*\) s.*/\1/p' "$OUT/deploy1.log" | head -1)
-  grep -q "KEEPER_SHA=$KEEPER_SHA" /opt/percolator/release.env || { result "deploy release 1" FAIL "release.env does not name release 1"; return 1; }
+  grep -q "KEEPER_SHA=$EX_KEEPER_SHA" /opt/percolator/release.env || { result "deploy release 1" FAIL "release.env does not name release 1"; return 1; }
   all_healthy || { result "deploy release 1" FAIL "health: $(health_codes)"; return 1; }
   # the keeper really is dry
   local klog; klog=$(dc logs keeper 2>&1)
@@ -59,16 +59,16 @@ deploy() { # exercise 1: release 1 with deploy-host.sh in local mode
 
 rollback() { # exercise 2: release 2 whose keeper image crash-loops
   local d t0 rc=0; d=$(mktemp -d)
-  printf 'FROM ghcr.io/dcccrypto/percolator-lean-keeper:%s\nENTRYPOINT ["/bin/sh","-c","echo deliberate crash of the exercise release 2; exit 1"]\nCMD []\n' "$KEEPER_SHA" > "$d/Dockerfile"
-  docker build -q -t "ghcr.io/dcccrypto/percolator-lean-keeper:$FAKE_SHA" "$d" >/dev/null; rm -rf "$d"
+  printf 'FROM ghcr.io/dcccrypto/percolator-lean-keeper:%s\nENTRYPOINT ["/bin/sh","-c","echo deliberate crash of the exercise release 2; exit 1"]\nCMD []\n' "$EX_KEEPER_SHA" > "$d/Dockerfile"
+  docker build -q -t "ghcr.io/dcccrypto/percolator-lean-keeper:$EX_FAKE_SHA" "$d" >/dev/null; rm -rf "$d"
   t0=$SECONDS
-  DEPLOY_HEALTH_SECS=60 "$HERE/scripts/deploy-host.sh" local none devnet "$FAKE_SHA" "$INDEXER_SHA" 2>&1 | tee "$OUT/deploy2.log" || rc=${PIPESTATUS[0]}
+  DEPLOY_HEALTH_SECS=60 "$HERE/scripts/deploy-host.sh" local none devnet "$EX_FAKE_SHA" "$EX_INDEXER_SHA" 2>&1 | tee "$OUT/deploy2.log" || rc=${PIPESTATUS[0]}
   local took=$((SECONDS - t0)) why=""
   [ "$rc" != 0 ] || why="deploy-host.sh exited 0 for a crash-looping release; "
-  grep -q "KEEPER_SHA=$KEEPER_SHA" /opt/percolator/release.env || why+="release.env not back on release 1; "
-  grep -q "ROLLBACK to KEEPER_SHA=$KEEPER_SHA" /opt/percolator/releases.log || why+="no ROLLBACK line in releases.log; "
+  grep -q "KEEPER_SHA=$EX_KEEPER_SHA" /opt/percolator/release.env || why+="release.env not back on release 1; "
+  grep -q "ROLLBACK to KEEPER_SHA=$EX_KEEPER_SHA" /opt/percolator/releases.log || why+="no ROLLBACK line in releases.log; "
   all_healthy || why+="health after rollback: $(health_codes); "
-  [ "$(dc ps -q keeper | xargs docker inspect -f '{{.Config.Image}}')" = "ghcr.io/dcccrypto/percolator-lean-keeper:$KEEPER_SHA" ] || why+="keeper container is not release 1; "
+  [ "$(dc ps -q keeper | xargs docker inspect -f '{{.Config.Image}}')" = "ghcr.io/dcccrypto/percolator-lean-keeper:$EX_KEEPER_SHA" ] || why+="keeper container is not release 1; "
   grep -q "rollback healthy" "$OUT/deploy2.log" || why+="no 'rollback healthy' line; "
   if [ -n "$why" ]; then result "automatic rollback" FAIL "$why"; return 1; fi
   local rh; rh=$(sed -n 's/.*rollback healthy after \([0-9]*\) s.*/\1/p' "$OUT/deploy2.log" | head -1)

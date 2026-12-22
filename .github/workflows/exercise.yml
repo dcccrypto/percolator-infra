@@ -13,9 +13,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     env:
-      KEEPER_SHA: b9aacff7e98042ee7eccc96039f104affd87f567   # percolator-oracle-keeper, branch infra/lean-hosted
-      INDEXER_SHA: b32006ed9d82af7dd98127d2d6cab2d894585c23  # percolator-indexer, branch infra/lean-indexer-image
-      FAKE_SHA: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef     # tag of the deliberately crash-looping release 2
+      EX_KEEPER_SHA: b9aacff7e98042ee7eccc96039f104affd87f567   # percolator-oracle-keeper, branch infra/lean-hosted
+      EX_INDEXER_SHA: b32006ed9d82af7dd98127d2d6cab2d894585c23  # percolator-indexer, branch infra/lean-indexer-image
+      EX_FAKE_SHA: deadbeefdeadbeefdeadbeefdeadbeefdeadbeef     # tag of the deliberately crash-looping release 2
       EXERCISE_DIR: /tmp/percolator-exercise
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
@@ -25,8 +25,8 @@ jobs:
         with: { repository: dcccrypto/percolator-indexer, ref: "b32006ed9d82af7dd98127d2d6cab2d894585c23", path: src/indexer, persist-credentials: false }
       - name: build the two images from source and pull litestream
         run: |
-          docker build -q -f src/keeper/deploy/lean/Dockerfile -t "ghcr.io/dcccrypto/percolator-lean-keeper:$KEEPER_SHA" src/keeper &
-          docker build -q -f src/indexer/deploy/lean/Dockerfile -t "ghcr.io/dcccrypto/percolator-lean-indexer:$INDEXER_SHA" src/indexer &
+          docker build -q -f src/keeper/deploy/lean/Dockerfile -t "ghcr.io/dcccrypto/percolator-lean-keeper:$EX_KEEPER_SHA" src/keeper &
+          docker build -q -f src/indexer/deploy/lean/Dockerfile -t "ghcr.io/dcccrypto/percolator-lean-indexer:$EX_INDEXER_SHA" src/indexer &
           docker pull -q "$(sed -n 's/^ *image: \(litestream\/litestream[^ ]*\).*/\1/p' hosts/compose.yml)" &
           wait -n; wait -n; wait -n
           docker image ls --format '{{.Repository}}:{{.Tag}} {{.Size}}' | grep -E 'percolator-lean|litestream'

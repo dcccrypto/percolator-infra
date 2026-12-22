@@ -18,7 +18,7 @@ SKIP_PULL=${DEPLOY_SKIP_PULL:-0}; HEALTH_SECS=${DEPLOY_HEALTH_SECS:-300}; PORTS=
 [[ $HEALTH_SECS =~ ^[0-9]+$ && $PORTS =~ ^[0-9]+( [0-9]+)*$ ]] || { echo "bad DEPLOY_HEALTH_SECS / HEALTH_PORTS"; exit 2; }
 OVERRIDE_DIR=${DEPLOY_OVERRIDE_DIR:-}
 if [ "$HOST" = local ]; then
-  rsh() { bash -c "$*"; }
+  rsh() { env -u KEEPER_SHA -u INDEXER_SHA -u PERC_ENV -u HOST_NAME -u PEER_HOST bash -c "$*"; }  # compose: an exported KEEPER_SHA would beat release.env
   copy() { cp "$@"; }   # copy SRC... DESTDIR
 else
   rsh() { ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new "deploy@$HOST" "$@"; }
