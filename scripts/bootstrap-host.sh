@@ -39,14 +39,14 @@ systemctl reload ssh || systemctl reload sshd
 # config + secrets dirs (secrets: written only by the deploy, root-owned, read by the containers' uid 10001)
 install -d -m 0755 /etc/percolator /opt/percolator
 install -d -m 0700 /etc/percolator/secrets
-for s in keeper pusher indexer litestream cloudflared; do install -d -m 0500 -o 10001 -g 10001 /etc/percolator/secrets/$s; done
+for s in keeper pusher indexer litestream cloudflared monitor; do install -d -m 0500 -o 10001 -g 10001 /etc/percolator/secrets/$s; done
 chown deploy:deploy /opt/percolator
 # the deploy user writes secrets ONLY through this helper (stdin -> /etc/percolator/secrets/<service>/<name>, 0400 uid 10001)
 cat > /usr/local/sbin/percolator-put-secret <<'HELPER'
 #!/bin/bash
 set -euo pipefail
 svc=${1:?}; name=${2:?}
-[[ $svc =~ ^(keeper|pusher|indexer|litestream|cloudflared)$ ]] || { echo "bad service" >&2; exit 2; }
+[[ $svc =~ ^(keeper|pusher|indexer|litestream|cloudflared|monitor)$ ]] || { echo "bad service" >&2; exit 2; }
 [[ $name =~ ^[a-z0-9][a-z0-9._-]{0,40}$ ]] || { echo "bad name" >&2; exit 2; }
 d=/etc/percolator/secrets/$svc; t=$(mktemp "$d/.tmp.XXXXXX")
 cat > "$t"; [ -s "$t" ] || { rm -f "$t"; echo "empty secret refused" >&2; exit 3; }
