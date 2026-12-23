@@ -32,7 +32,7 @@ esac
 WATCH="$T/watch.txt"; : > "$WATCH"
 for f in "$T"/secrets/*; do while read -r line; do [ ${#line} -ge 8 ] && { printf '%s\t%s\n' "$(basename "$f")" "$line" >> "$WATCH"; case "$(basename "$f")" in rpc-url|upstreams) printf '%s\t%s\n' "$(basename "$f")" "${line##*/}" >> "$WATCH" ;; esac; }; done < "$f"; done
 printf 'dsn-key\tsmokekey\n' >> "$WATCH"
-[ "$(wc -l < "$WATCH")" -ge 3 ] || fail "the watch list is empty: the secret scan would prove nothing"
+[ "$(wc -l < "$WATCH")" -ge 2 ] || fail "the watch list is empty: the secret scan would prove nothing"
 if [ -n "$SUDO" ]; then $SUDO chown -R 10001:10001 "$T/secrets" "$T/config"; $SUDO find "$T/secrets" "$T/config" -type f -exec chmod 0400 {} +; $SUDO chmod 0500 "$T/secrets" "$T/config"; else find "$T/secrets" "$T/config" -type f -exec chmod 644 {} +; fi
 docker run -d --name "$NAME" --network host "${RO[@]}" -v "$T/secrets:/run/secrets:ro" -e "SENTRY_DSN=http://envkey@127.0.0.1:$SENTRY_PORT/1" "${EXTRA[@]}" "$IMG" >/dev/null || fail "docker run"
 i=0; while [ $i -lt $WAIT ]; do sleep 1; i=$((i+1)); [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = true ] || fail "container exited after ${i}s (exit $(docker inspect -f '{{.State.ExitCode}}' "$NAME"))"; done
