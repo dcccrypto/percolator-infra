@@ -1,0 +1,2 @@
+# markets paused by choice that have no relay (PushFeed pushers are off); one pubkey per line
+DEYWrsFQpvPzxoQQNFA9B9UUXXooPQaWeRA7XSGxafrU  # market-94

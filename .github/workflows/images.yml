@@ -6,10 +6,12 @@ on:
   workflow_dispatch:
 permissions: { contents: read, packages: write }
 env:
-  LEAN_SHA: 5989b321bdbe8eff4f2e5dfeaaf325b5001cc08f   # percolator-lean int/lean-1217 after #34 (monitor); == the Mac's ~/leanmig/svc/lean-monitor copy
+  LEAN_SHA: 2b0cf40cc16faf1382d5b158c14f11d4a229c5e5   # percolator-lean int/lean-1217 with #50 (paused markets) and #53 (heartbeat only after a full pass)
 jobs:
   monitor:
-    runs-on: ubuntu-24.04
+    # amd64 keeps the plain tag; arm64 (AWS Fargate) gets the suffix -arm64
+    strategy: { matrix: { include: [{ runner: ubuntu-24.04, suffix: "" }, { runner: ubuntu-24.04-arm, suffix: "-arm64" }] } }
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
@@ -21,7 +23,7 @@ jobs:
           mkdir -p cfg && cp hosts/manifest/devnet/stack-manifest.public.json cfg/
           # a real alert sink is required with --alerts (the monitor exits 64 without one): a local webhook that records what it gets
           node -e 'require("http").createServer((q,r)=>{let b="";q.on("data",d=>b+=d).on("end",()=>{require("fs").appendFileSync("alerts.log",b+"\n");r.end("ok")})}).listen(18795)' & 
-          docker run -d --name mon --network host -v "$PWD/cfg:/config:ro" --tmpfs /data:uid=10001,gid=10001 -e MONITOR_RPC_URL=http://127.0.0.1:9 -e MONITOR_INTERVAL_S=10 -e ALERT_WEBHOOK_URL=http://127.0.0.1:18795/alert lean-monitor:ci
+          docker run -d --name mon --network host -v "$PWD/cfg:/config:ro" --tmpfs /data:uid=10001,gid=10001 -e MONITOR_RPC_URL=http://127.0.0.1:9 -e MONITOR_INTERVAL_S=10 -e MONITOR_CHECKS=freshness,state,keeper,integrity -e ALERT_WEBHOOK_URL=http://127.0.0.1:18795/alert lean-monitor:ci
           for _ in $(seq 1 45); do sleep 1; [ "$(docker inspect -f '{{.State.Running}}' mon)" = true ] || { docker logs mon | tail -40; exit 1; }; done
           c=$(curl -s -o h.json -w '%{http_code}' http://127.0.0.1:8090/health); echo "health HTTP $c $(cat h.json)"
           docker exec mon sh -c 'wc -l /data/passes.jsonl; tail -c 400 /data/passes.jsonl; echo; cat /data/last.err | tail -5'
@@ -35,5 +37,23 @@ jobs:
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag lean-monitor:ci "ghcr.io/dcccrypto/percolator-lean-monitor:$LEAN_SHA" && docker push "ghcr.io/dcccrypto/percolator-lean-monitor:$LEAN_SHA" | tail -1
-          echo "- published ghcr.io/dcccrypto/percolator-lean-monitor:$LEAN_SHA" >> "$GITHUB_STEP_SUMMARY"
+          docker tag lean-monitor:ci "ghcr.io/dcccrypto/percolator-lean-monitor:$LEAN_SHA${{ matrix.suffix }}" && docker push "ghcr.io/dcccrypto/percolator-lean-monitor:$LEAN_SHA${{ matrix.suffix }}" | tail -1
+          echo "- published ghcr.io/dcccrypto/percolator-lean-monitor:$LEAN_SHA${{ matrix.suffix }}" >> "$GITHUB_STEP_SUMMARY"
+  rpc-gateway:
+    strategy: { matrix: { include: [{ runner: ubuntu-24.04, suffix: "" }, { runner: ubuntu-24.04-arm, suffix: "-arm64" }] } }
+    runs-on: ${{ matrix.runner }}
+    env: { IMAGE: "ghcr.io/dcccrypto/percolator-rpc-gateway:${{ github.sha }}${{ matrix.suffix }}" }
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - run: docker build -t gw:ci images/rpc-gateway
+      - name: smoke with the limits of the AWS task (read-only root, no capabilities, uid 10001)
+        run: |
+          docker run -d --name gw --network host --read-only --cap-drop ALL --user 10001:10001 -e GW_PORT=8821 -e GW_UPSTREAMS=http://127.0.0.1:9 gw:ci
+          for _ in $(seq 1 20); do curl -fsS -m 2 http://127.0.0.1:8821/health && exit 0; sleep 1; done; docker logs gw; exit 1
+      - name: publish (push to main only)
+        if: github.event_name != 'pull_request'
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag gw:ci "$IMAGE" && docker push "$IMAGE" | tail -1
+          echo "- published $IMAGE" >> "$GITHUB_STEP_SUMMARY"
