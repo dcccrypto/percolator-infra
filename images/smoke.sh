@@ -10,7 +10,9 @@ cleanup() { docker rm -f "$NAME" >/dev/null 2>&1; [ -n "$SENTRY" ] && kill "$SEN
 trap cleanup EXIT
 fail() { echo "SMOKE FAIL ($KIND): $*"; echo "--- container logs"; docker logs "$NAME" 2>&1 | tail -50; echo "--- sentry stub"; tail -10 "$T/sentry.log" 2>/dev/null; exit 1; }
 echo "http://smokekey@127.0.0.1:$SENTRY_PORT/1" > "$T/secrets/sentry-dsn"
-node "$HERE/obs/fake-sentry.mjs" $SENTRY_PORT "$T/sentry.log" >/dev/null 2>&1 & SENTRY=$!; sleep 0.5
+node "$HERE/obs/fake-sentry.mjs" $SENTRY_PORT "$T/sentry.log" >"$T/sentry.err" 2>&1 & SENTRY=$!
+for _ in $(seq 1 30); do curl -s -m 1 -o /dev/null -X POST "http://127.0.0.1:$SENTRY_PORT/probe" && break; sleep 0.3; done
+kill -0 "$SENTRY" 2>/dev/null || fail "the Sentry stub is not running: $(cat "$T/sentry.err" 2>/dev/null)"
 RO=(--read-only --tmpfs "/tmp:uid=10001,gid=10001,mode=1777" --cap-drop ALL --security-opt no-new-privileges --user 10001:10001)
 case "$KIND" in
 monitor)
@@ -26,7 +28,7 @@ gateway)
   STARTED="obs: gateway started" ;;
 *) fail "unknown kind" ;;
 esac
-if [ -n "$SUDO" ]; then $SUDO chown -R 10001:10001 "$T/secrets" "$T/config"; $SUDO chmod 0400 "$T"/secrets/* "$T"/config/*; $SUDO chmod 0500 "$T/secrets" "$T/config"; else chmod 644 "$T"/secrets/* "$T"/config/*; fi
+if [ -n "$SUDO" ]; then $SUDO chown -R 10001:10001 "$T/secrets" "$T/config"; $SUDO find "$T/secrets" "$T/config" -type f -exec chmod 0400 {} +; $SUDO chmod 0500 "$T/secrets" "$T/config"; else find "$T/secrets" "$T/config" -type f -exec chmod 644 {} +; fi
 docker run -d --name "$NAME" --network host "${RO[@]}" -v "$T/secrets:/run/secrets:ro" "${EXTRA[@]}" "$IMG" >/dev/null || fail "docker run"
 i=0; while [ $i -lt $WAIT ]; do sleep 1; i=$((i+1)); [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = true ] || fail "container exited after ${i}s (exit $(docker inspect -f '{{.State.ExitCode}}' "$NAME"))"; done
 c=$(curl -s -o "$T/h.json" -w '%{http_code}' -m 3 "http://127.0.0.1:$PORT/health" || true)
