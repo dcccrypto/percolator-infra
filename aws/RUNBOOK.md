@@ -27,7 +27,7 @@ tofu plan -var-file=devnet.tfvars        # expect: 40 to add (39 + the e-mail su
 `tofu apply -var-file=devnet.tfvars`. All `run` switches are false: no task starts, and the cost is about 1.20 USD a month (secrets). Confirm the e-mail subscription.
 
 ## 3. Keys and secrets (O)
-1. Four new keypairs in a 0700 directory: keeper-a, pusher-a, keeper-b, pusher-b. Fund each with 3 devnet SOL (all services together spend about 3 SOL a month).
+1. Four new keypairs in a 0700 directory: keeper-a, pusher-a, keeper-b, pusher-b. Fund each with 3 devnet SOL (today's services together send about 560,000 transactions a month, about 3 SOL; two hosts can double that).
 2. One takeover portfolio per keeper key, funded with test collateral.
 3. In `devnet.tfvars`: `fee_payer` and `liq_portfolios` for a and b (public addresses), and the image digests.
 4. Cloudflare Zero Trust: a **new** tunnel `devnet-aws`, public hostname `devnet-indexer-aws.percolator.trade` -> `http://127.0.0.1:8791`. Its token goes into the indexer secret.
