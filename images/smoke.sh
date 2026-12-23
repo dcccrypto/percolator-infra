@@ -28,24 +28,32 @@ gateway)
   STARTED="obs: gateway started" ;;
 *) fail "unknown kind" ;;
 esac
+# the values to hunt for are listed BEFORE the files are handed to uid 10001 (the runner could not read them afterwards)
+WATCH="$T/watch.txt"; : > "$WATCH"
+for f in "$T"/secrets/*; do while read -r line; do [ ${#line} -ge 8 ] && { printf '%s\t%s\n' "$(basename "$f")" "$line" >> "$WATCH"; case "$(basename "$f")" in rpc-url|upstreams) printf '%s\t%s\n' "$(basename "$f")" "${line##*/}" >> "$WATCH" ;; esac; }; done < "$f"; done
+printf 'dsn-key\tsmokekey\n' >> "$WATCH"
+[ "$(wc -l < "$WATCH")" -ge 3 ] || fail "the watch list is empty: the secret scan would prove nothing"
 if [ -n "$SUDO" ]; then $SUDO chown -R 10001:10001 "$T/secrets" "$T/config"; $SUDO find "$T/secrets" "$T/config" -type f -exec chmod 0400 {} +; $SUDO chmod 0500 "$T/secrets" "$T/config"; else find "$T/secrets" "$T/config" -type f -exec chmod 644 {} +; fi
-docker run -d --name "$NAME" --network host "${RO[@]}" -v "$T/secrets:/run/secrets:ro" "${EXTRA[@]}" "$IMG" >/dev/null || fail "docker run"
+docker run -d --name "$NAME" --network host "${RO[@]}" -v "$T/secrets:/run/secrets:ro" -e "SENTRY_DSN=http://envkey@127.0.0.1:$SENTRY_PORT/1" "${EXTRA[@]}" "$IMG" >/dev/null || fail "docker run"
 i=0; while [ $i -lt $WAIT ]; do sleep 1; i=$((i+1)); [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = true ] || fail "container exited after ${i}s (exit $(docker inspect -f '{{.State.ExitCode}}' "$NAME"))"; done
 c=$(curl -s -o "$T/h.json" -w '%{http_code}' -m 3 "http://127.0.0.1:$PORT/health" || true)
 [ "$c" = 200 ] || fail "/health answered HTTP $c: $(head -c 300 "$T/h.json" 2>/dev/null)"
 [ "$(docker inspect -f '{{.RestartCount}}' "$NAME")" = 0 ] || fail "container restarted"
-docker exec "$NAME" sh -c 'touch /app/probe 2>/dev/null' && fail "the root filesystem is writable"
+[ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$NAME")" = true ] || fail "the container was not started with a read-only root filesystem"
+docker exec -u 0 "$NAME" sh -c 'touch /app/probe 2>/dev/null' && fail "the root filesystem is writable, even for root"
 for _ in $(seq 1 10); do grep -q "$STARTED" "$T/sentry.log" 2>/dev/null && break; sleep 1; done
 grep -q "$STARTED" "$T/sentry.log" || fail "the Sentry started event never arrived"
 grep -q "key=MISSING" "$T/sentry.log" && fail "an event arrived without the DSN key"
 n=$(grep -c "$STARTED" "$T/sentry.log"); [ "$n" = 1 ] || fail "$n started events (expected exactly 1: a monitor pass must not send one)"
+# secrets: not in the logs, the container's configured env, the Sentry payloads, and (except the keyed rpc url, which entry.sh puts in the service env) not in any process env
 docker logs "$NAME" > "$T/logs.txt" 2>&1
 docker inspect -f '{{json .Config.Env}}' "$NAME" > "$T/cfgenv.txt"
 docker exec "$NAME" sh -c 'for f in /proc/[0-9]*/environ; do tr "\0" "\n" < "$f" 2>/dev/null; done' > "$T/procenv.txt"
 [ -s "$T/procenv.txt" ] || fail "could not read the process environments (check cannot run)"
-for f in "$T"/secrets/*; do while read -r line; do [ ${#line} -ge 12 ] || continue
-  for w in logs cfgenv procenv; do grep -qF -- "$line" "$T/$w.txt" && fail "the content of $(basename "$f") is in $w"; done
-done < "$f"; done
+while IFS=$'\t' read -r name val; do
+  for w in logs.txt cfgenv.txt sentry.log.raw; do [ -f "$T/$w" ] && grep -qF -- "$val" "$T/$w" && fail "the content of $name is in $w"; done
+  grep -qF -- "$val" "$T/procenv.txt" && fail "the content of $name is in a process environment"
+done < "$WATCH"
 echo "VERIFIED smoke ($KIND): up ${WAIT}s read-only as uid 10001, /health 200 $(head -c 200 "$T/h.json"), sentry: $(grep "$STARTED" "$T/sentry.log" | head -1 | cut -c1-110)"
 [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "- smoke \`$KIND\`: up ${WAIT}s read-only, /health 200, one Sentry started event" >> "$GITHUB_STEP_SUMMARY"
 exit 0
