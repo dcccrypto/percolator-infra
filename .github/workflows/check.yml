@@ -30,5 +30,12 @@ jobs:
           tofu test -no-color -var-file=devnet.tfvars -var-file=tests/running.tfvars -var account_id=000000000000
       - name: mock plans (nothing running, everything running)
         run: aws/scripts/offline-plan.sh && aws/scripts/offline-plan.sh /dev/null -var-file=tests/running.tfvars
-      - name: the tests notice a removed safety property
-        run: python3 aws/scripts/mutants.py
+  tofu-mutants:
+    # do the tests notice a removed safety property? four parts side by side
+    strategy: { matrix: { part: [1, 2, 3, 4] } }
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with: { tofu_version: 1.11.5, tofu_wrapper: false }
+      - run: python3 aws/scripts/mutants.py ${{ matrix.part }}/4

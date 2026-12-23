@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Does the test suite notice when a safety property is removed? Each mutant changes one line in a temp copy and must make `tofu test` fail.
-Four run at a time and share one provider cache. Exit 1 when a mutant survives, its site is missing, or the unchanged copy does not pass."""
+Four run at a time and share one provider cache; `mutants.py 2/4` runs the second quarter. Exit 1 when a mutant survives, its site is missing, or the unchanged copy does not pass."""
 import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -49,14 +49,16 @@ def one(m):
 
 
 pathlib.Path(ENV["TF_PLUGIN_CACHE_DIR"]).mkdir(parents=True, exist_ok=True)
+part, parts = map(int, (sys.argv[1] if len(sys.argv) > 1 else "1/1").split("/"))
+todo = MUTANTS[1:][part - 1::parts]
 bad = 0
 first = one(MUTANTS[0])  # alone, so that the provider cache is filled once
-print(f"{first[1]:8} {first[0]}")
+print(f"{first[1]:8} {first[0]}", flush=True)
 if first[1] != "passes":
     sys.exit(1)
 with concurrent.futures.ThreadPoolExecutor(4) as ex:
-    for name, verdict in ex.map(one, MUTANTS[1:]):
-        print(f"{'SURVIVED' if verdict == 'passes' else verdict:8} {name}")
+    for name, verdict in ex.map(one, todo):
+        print(f"{'SURVIVED' if verdict == 'passes' else verdict:8} {name}", flush=True)
         bad += verdict != "killed"
-print(f"{len(MUTANTS) - 1 - bad} of {len(MUTANTS) - 1} killed")
+print(f"{len(todo) - bad} of {len(todo)} killed")
 sys.exit(bool(bad))

@@ -120,6 +120,12 @@ run "refuses_another_region" {
   expect_failures = [var.azs]
 }
 
+run "refuses_both_hosts_in_one_zone" {
+  command = plan
+  variables { azs = { a = "eu-west-2a", b = "eu-west-2a" } }
+  expect_failures = [var.azs]
+}
+
 run "refuses_long_log_retention" {
   command = plan
   variables { log_days = 30 }
