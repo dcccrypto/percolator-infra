@@ -1,0 +1,49 @@
+#!/bin/bash
+# smoke.sh IMAGE KIND   (KIND = monitor | gateway). Runs the image the way a Fargate task does: read-only root filesystem, /data (monitor) and /tmp as the only writable paths,
+# all capabilities dropped, uid 10001, secrets as 0400 files owned by that user, a stub Sentry. Checks: the container stays up, /health answers 200, the Sentry "started" event
+# arrives (exactly once for the monitor over several passes), no secret in the logs, the container config env or any process environment. Needs docker, curl, node (sudo if present).
+set -u
+IMG=${1:?image}; KIND=${2:?kind}; HERE=$(cd "$(dirname "$0")" && pwd)
+SENTRY_PORT=18900; T=$(mktemp -d); chmod 755 "$T"; mkdir -p "$T/secrets" "$T/config"; NAME=smoke-$KIND-$$; SENTRY=""
+SUDO=""; sudo -n true 2>/dev/null && SUDO="sudo -n"
+cleanup() { docker rm -f "$NAME" >/dev/null 2>&1; [ -n "$SENTRY" ] && kill "$SENTRY" 2>/dev/null; [ -n "${ALERT:-}" ] && kill "$ALERT" 2>/dev/null; $SUDO rm -rf "$T"; }
+trap cleanup EXIT
+fail() { echo "SMOKE FAIL ($KIND): $*"; echo "--- container logs"; docker logs "$NAME" 2>&1 | tail -50; echo "--- sentry stub"; tail -10 "$T/sentry.log" 2>/dev/null; exit 1; }
+echo "http://smokekey@127.0.0.1:$SENTRY_PORT/1" > "$T/secrets/sentry-dsn"
+node "$HERE/obs/fake-sentry.mjs" $SENTRY_PORT "$T/sentry.log" >/dev/null 2>&1 & SENTRY=$!; sleep 0.5
+RO=(--read-only --tmpfs "/tmp:uid=10001,gid=10001,mode=1777" --cap-drop ALL --security-opt no-new-privileges --user 10001:10001)
+case "$KIND" in
+monitor)
+  cp "${SMOKE_MANIFEST:-$HERE/../hosts/manifest/devnet/stack-manifest.public.json}" "$T/config/stack-manifest.public.json"
+  node -e 'require("http").createServer((q,r)=>{let b="";q.on("data",d=>b+=d).on("end",()=>{require("fs").appendFileSync(process.argv[1],b+"\n");r.end("ok")})}).listen(18795)' "$T/alerts.log" & ALERT=$!
+  PORT=8090; WAIT=45
+  EXTRA=(--tmpfs "/data:uid=10001,gid=10001,mode=0755" -v "$T/config:/config:ro" -e MONITOR_RPC_URL=http://127.0.0.1:9 -e MONITOR_INTERVAL_S=10 -e "MONITOR_CHECKS=freshness,state,keeper,integrity" -e ALERT_WEBHOOK_URL=http://127.0.0.1:18795/alert)
+  STARTED="obs: monitor started" ;;
+gateway)
+  echo "http://127.0.0.1:9/secret-upstream-path-$RANDOM$RANDOM" > "$T/secrets/upstreams"
+  PORT=8821; WAIT=20
+  EXTRA=(-e "GW_PORT=$PORT" -e GW_UPSTREAMS=http://127.0.0.1:9 -e GW_WS=0 -e GW_UPSTREAM_FILE=/run/secrets/upstreams)
+  STARTED="obs: gateway started" ;;
+*) fail "unknown kind" ;;
+esac
+if [ -n "$SUDO" ]; then $SUDO chown -R 10001:10001 "$T/secrets" "$T/config"; $SUDO chmod 0400 "$T"/secrets/* "$T"/config/*; $SUDO chmod 0500 "$T/secrets" "$T/config"; else chmod 644 "$T"/secrets/* "$T"/config/*; fi
+docker run -d --name "$NAME" --network host "${RO[@]}" -v "$T/secrets:/run/secrets:ro" "${EXTRA[@]}" "$IMG" >/dev/null || fail "docker run"
+i=0; while [ $i -lt $WAIT ]; do sleep 1; i=$((i+1)); [ "$(docker inspect -f '{{.State.Running}}' "$NAME")" = true ] || fail "container exited after ${i}s (exit $(docker inspect -f '{{.State.ExitCode}}' "$NAME"))"; done
+c=$(curl -s -o "$T/h.json" -w '%{http_code}' -m 3 "http://127.0.0.1:$PORT/health" || true)
+[ "$c" = 200 ] || fail "/health answered HTTP $c: $(head -c 300 "$T/h.json" 2>/dev/null)"
+[ "$(docker inspect -f '{{.RestartCount}}' "$NAME")" = 0 ] || fail "container restarted"
+docker exec "$NAME" sh -c 'touch /app/probe 2>/dev/null' && fail "the root filesystem is writable"
+for _ in $(seq 1 10); do grep -q "$STARTED" "$T/sentry.log" 2>/dev/null && break; sleep 1; done
+grep -q "$STARTED" "$T/sentry.log" || fail "the Sentry started event never arrived"
+grep -q "key=MISSING" "$T/sentry.log" && fail "an event arrived without the DSN key"
+n=$(grep -c "$STARTED" "$T/sentry.log"); [ "$n" = 1 ] || fail "$n started events (expected exactly 1: a monitor pass must not send one)"
+docker logs "$NAME" > "$T/logs.txt" 2>&1
+docker inspect -f '{{json .Config.Env}}' "$NAME" > "$T/cfgenv.txt"
+docker exec "$NAME" sh -c 'for f in /proc/[0-9]*/environ; do tr "\0" "\n" < "$f" 2>/dev/null; done' > "$T/procenv.txt"
+[ -s "$T/procenv.txt" ] || fail "could not read the process environments (check cannot run)"
+for f in "$T"/secrets/*; do while read -r line; do [ ${#line} -ge 12 ] || continue
+  for w in logs cfgenv procenv; do grep -qF -- "$line" "$T/$w.txt" && fail "the content of $(basename "$f") is in $w"; done
+done < "$f"; done
+echo "VERIFIED smoke ($KIND): up ${WAIT}s read-only as uid 10001, /health 200 $(head -c 200 "$T/h.json"), sentry: $(grep "$STARTED" "$T/sentry.log" | head -1 | cut -c1-110)"
+[ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "- smoke \`$KIND\`: up ${WAIT}s read-only, /health 200, one Sentry started event" >> "$GITHUB_STEP_SUMMARY"
+exit 0
