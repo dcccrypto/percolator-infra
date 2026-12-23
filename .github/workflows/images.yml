@@ -1,59 +1,104 @@
-# Images built from OTHER repos at pinned SHAs (the source repo stays untouched). Published on push to main as ghcr.io/dcccrypto/<name>:<source sha>.
+# Images built from OTHER repos at pinned SHAs (the source repo stays untouched) or from this repo, published as ghcr.io/dcccrypto/<name>:<tag>.
+# Each image is built natively for amd64 (plain tag) and arm64 (tag suffix -arm64: AWS Fargate ARM runs those) and smoke-tested the way a Fargate task runs it: read-only root
+# filesystem, uid 10001, no capabilities, secrets as 0400 files, a stub Sentry (images/smoke.sh). Publishing happens only on a push to main, in a separate job, and pushes the very
+# image that was smoke-tested (saved as an artifact, loaded there): pull requests and dispatches build and test, never publish.
 name: images
 on:
   push: { branches: [main], paths: ["images/**", ".github/workflows/images.yml"] }
   pull_request: { paths: ["images/**", ".github/workflows/images.yml"] }
   workflow_dispatch:
-permissions: { contents: read, packages: write }
+permissions: { contents: read }
 env:
   LEAN_SHA: 2b0cf40cc16faf1382d5b158c14f11d4a229c5e5   # percolator-lean int/lean-1217 with #50 (paused markets) and #53 (heartbeat only after a full pass)
 jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { persist-credentials: false }
+      - name: Sentry module tests (the DSN is a file and never in the environment)
+        run: node --test images/obs/obs.test.mjs
+      - name: shell lint
+        run: sh -n images/monitor/run.sh && sh -n images/rpc-gateway/run.sh && bash -n images/smoke.sh && shellcheck -S warning images/monitor/run.sh images/rpc-gateway/run.sh images/smoke.sh
   monitor:
+    needs: check
     # amd64 keeps the plain tag; arm64 (AWS Fargate) gets the suffix -arm64
-    strategy: { matrix: { include: [{ runner: ubuntu-24.04, suffix: "" }, { runner: ubuntu-24.04-arm, suffix: "-arm64" }] } }
+    strategy: { fail-fast: false, matrix: { include: [{ arch: amd64, runner: ubuntu-24.04, suffix: "" }, { arch: arm64, runner: ubuntu-24.04-arm, suffix: "-arm64" }] } }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { persist-credentials: false }
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with: { repository: dcccrypto/percolator-lean, ref: "${{ env.LEAN_SHA }}", path: src-lean, sparse-checkout: ops, persist-credentials: false }
-      - name: "build context = percolator-lean ops/ + images/monitor"
-        run: mkdir -p ctx && cp -r src-lean/ops ctx/ops && cp images/monitor/* ctx/ && docker build -t lean-monitor:ci ctx
-      - name: "smoke (dead RPC): the container stays up, /health answers, a pass is recorded"
+      - name: "build context = percolator-lean ops/ + images/monitor + obs.mjs"
+        run: mkdir -p ctx && cp -r src-lean/ops ctx/ops && cp images/monitor/* images/obs/obs.mjs ctx/ && docker build --build-arg "GIT_SHA=$LEAN_SHA" -t lean-monitor:ci ctx
+      - name: the image is really ${{ matrix.arch }}
+        run: a=$(docker image inspect lean-monitor:ci -f '{{.Architecture}}'); echo "image architecture $a, host $(uname -m)"; [ "$a" = "${{ matrix.arch }}" ]
+      - name: "smoke (dead RPC): read-only, /health answers, one Sentry started event over several passes"
+        run: bash images/smoke.sh lean-monitor:ci monitor
+      - name: "a pass really ran (rc 0/1/2, not 64 = refused configuration)"
         run: |
-          mkdir -p cfg && cp hosts/manifest/devnet/stack-manifest.public.json cfg/
-          # a real alert sink is required with --alerts (the monitor exits 64 without one): a local webhook that records what it gets
-          node -e 'require("http").createServer((q,r)=>{let b="";q.on("data",d=>b+=d).on("end",()=>{require("fs").appendFileSync("alerts.log",b+"\n");r.end("ok")})}).listen(18795)' & 
-          docker run -d --name mon --network host -v "$PWD/cfg:/config:ro" --tmpfs /data:uid=10001,gid=10001 -e MONITOR_RPC_URL=http://127.0.0.1:9 -e MONITOR_INTERVAL_S=10 -e MONITOR_CHECKS=freshness,state,keeper,integrity -e ALERT_WEBHOOK_URL=http://127.0.0.1:18795/alert lean-monitor:ci
-          for _ in $(seq 1 45); do sleep 1; [ "$(docker inspect -f '{{.State.Running}}' mon)" = true ] || { docker logs mon | tail -40; exit 1; }; done
+          node -e 'require("http").createServer((q,r)=>{q.resume();r.end("ok")}).listen(18795)' &
+          docker run -d --name mon2 --network host --read-only --tmpfs /tmp --tmpfs /data:uid=10001,gid=10001 --cap-drop ALL -v "$PWD/hosts/manifest/devnet:/config:ro" -e MONITOR_RPC_URL=http://127.0.0.1:9 -e MONITOR_INTERVAL_S=10 -e MONITOR_CHECKS=freshness,state,keeper,integrity -e ALERT_WEBHOOK_URL=http://127.0.0.1:18795/alert lean-monitor:ci
+          for _ in $(seq 1 30); do sleep 1; [ "$(docker inspect -f '{{.State.Running}}' mon2)" = true ] || { docker logs mon2 | tail -40; exit 1; }; done
           c=$(curl -s -o h.json -w '%{http_code}' http://127.0.0.1:8090/health); echo "health HTTP $c $(cat h.json)"
-          docker exec mon sh -c 'wc -l /data/passes.jsonl; tail -c 400 /data/passes.jsonl; echo; cat /data/last.err | tail -5'
+          docker exec mon2 sh -c 'wc -l /data/passes.jsonl; tail -c 400 /data/passes.jsonl; echo; tail -5 /data/last.err'
           rc=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("h.json","utf8")).lastRc)')
-          # dead RPC: the pass must RUN (rc 0/1/2: findings, a CRIT for the dead endpoint is expected), not refuse its configuration (64)
           [ "$c" = 200 ] && [ "$rc" != 64 ] || { echo "monitor did not run a real pass (HTTP $c, rc $rc)"; exit 1; }
-          echo "alerts received by the test sink: $(grep -c . alerts.log 2>/dev/null || echo 0)"
-          echo "- monitor smoke: up 45 s, /health HTTP $c, last pass rc $rc (dead RPC), alerts to sink: $(grep -c . alerts.log 2>/dev/null || echo 0)" >> "$GITHUB_STEP_SUMMARY"
-      - name: publish (push to main only)
-        if: github.event_name != 'pull_request'
-        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
-        run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag lean-monitor:ci "ghcr.io/dcccrypto/percolator-lean-monitor:$LEAN_SHA${{ matrix.suffix }}" && docker push "ghcr.io/dcccrypto/percolator-lean-monitor:$LEAN_SHA${{ matrix.suffix }}" | tail -1
-          echo "- published ghcr.io/dcccrypto/percolator-lean-monitor:$LEAN_SHA${{ matrix.suffix }}" >> "$GITHUB_STEP_SUMMARY"
+      - name: keep the tested image (publishing pushes exactly this)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save lean-monitor:ci | gzip -1 > monitor-${{ matrix.arch }}.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with: { name: "image-monitor-${{ matrix.arch }}", path: "monitor-${{ matrix.arch }}.tar.gz", retention-days: 2, if-no-files-found: error }
   rpc-gateway:
-    strategy: { matrix: { include: [{ runner: ubuntu-24.04, suffix: "" }, { runner: ubuntu-24.04-arm, suffix: "-arm64" }] } }
+    needs: check
+    strategy: { fail-fast: false, matrix: { include: [{ arch: amd64, runner: ubuntu-24.04, suffix: "" }, { arch: arm64, runner: ubuntu-24.04-arm, suffix: "-arm64" }] } }
     runs-on: ${{ matrix.runner }}
-    env: { IMAGE: "ghcr.io/dcccrypto/percolator-rpc-gateway:${{ github.sha }}${{ matrix.suffix }}" }
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-      - run: docker build -t gw:ci images/rpc-gateway
-      - name: smoke with the limits of the AWS task (read-only root, no capabilities, uid 10001)
+        with: { persist-credentials: false }
+      - name: "build context = images/rpc-gateway + obs.mjs"
+        run: mkdir -p ctx && cp images/rpc-gateway/* images/obs/obs.mjs ctx/ && docker build --build-arg "GIT_SHA=${{ github.sha }}" -t gw:ci ctx
+      - name: the image is really ${{ matrix.arch }}
+        run: a=$(docker image inspect gw:ci -f '{{.Architecture}}'); echo "image architecture $a, host $(uname -m)"; [ "$a" = "${{ matrix.arch }}" ]
+      - name: the gateway is the file the devnet Mac runs (sha256 in the Dockerfile header)
         run: |
-          docker run -d --name gw --network host --read-only --cap-drop ALL --user 10001:10001 -e GW_PORT=8821 -e GW_UPSTREAMS=http://127.0.0.1:9 gw:ci
-          for _ in $(seq 1 20); do curl -fsS -m 2 http://127.0.0.1:8821/health && exit 0; sleep 1; done; docker logs gw; exit 1
-      - name: publish (push to main only)
-        if: github.event_name != 'pull_request'
+          want=$(grep -o 'sha256 [0-9a-f]\{64\}' images/rpc-gateway/Dockerfile | head -1 | cut -d' ' -f2); have=$(sha256sum images/rpc-gateway/gateway.mjs | cut -d' ' -f1)
+          echo "want $want have $have"; [ -n "$want" ] && [ "$want" = "$have" ]
+      - name: smoke with the limits of the AWS task (read-only root, no capabilities, uid 10001, secret files, stub Sentry)
+        run: bash images/smoke.sh gw:ci gateway
+      - name: the gateway refuses to start when a named secret file is not readable
+        run: |
+          set +e; out=$(docker run --rm --read-only --user 10001:10001 -e GW_UPSTREAM_FILE=/run/secrets/missing gw:ci 2>&1); rc=$?
+          echo "rc=$rc: $out"; [ "$rc" = 2 ]
+      - name: keep the tested image (publishing pushes exactly this)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save gw:ci | gzip -1 > gateway-${{ matrix.arch }}.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with: { name: "image-gateway-${{ matrix.arch }}", path: "gateway-${{ matrix.arch }}.tar.gz", retention-days: 2, if-no-files-found: error }
+  publish:
+    # the only job with a registry token; pushes the artifacts of the jobs above
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [monitor, rpc-gateway]
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: write }
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { path: images-in, pattern: "image-*", merge-multiple: true }
+      - name: push (a failed push fails the job)
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
+          set -euo pipefail
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker tag gw:ci "$IMAGE" && docker push "$IMAGE" | tail -1
-          echo "- published $IMAGE" >> "$GITHUB_STEP_SUMMARY"
+          for arch in amd64 arm64; do
+            sfx=""; [ "$arch" = arm64 ] && sfx="-arm64"
+            for kind in monitor gateway; do
+              gunzip -c "images-in/$kind-$arch.tar.gz" | docker load > load.txt; src=$(sed -n 's/^Loaded image: //p' load.txt)
+              if [ "$kind" = monitor ]; then name=ghcr.io/dcccrypto/percolator-lean-monitor; tags="$LEAN_SHA$sfx infra-${{ github.sha }}$sfx"; else name=ghcr.io/dcccrypto/percolator-rpc-gateway; tags="${{ github.sha }}$sfx"; fi
+              for t in $tags; do docker tag "$src" "$name:$t"; docker push "$name:$t" | tee push.log; done
+              d=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' push.log | tail -1); [ -n "$d" ] || { echo "no digest in the push output"; exit 1; }
+              echo "- $kind $arch: \`$name@$d\` (tags: $tags)" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
