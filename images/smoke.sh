@@ -47,6 +47,7 @@ for _ in $(seq 1 10); do grep -q "$STARTED" "$T/sentry.log" 2>/dev/null && break
 grep -q "$STARTED" "$T/sentry.log" || fail "the Sentry started event never arrived"
 grep -q "key=MISSING" "$T/sentry.log" && fail "an event arrived without the DSN key"
 n=$(grep -c "$STARTED" "$T/sentry.log"); [ "$n" = 1 ] || fail "$n started events (expected exactly 1: a monitor pass must not send one)"
+if [ "$KIND" = monitor ]; then e=$(grep -c " error " "$T/sentry.log" || true); [ "$e" = 0 ] || fail "$e error events from monitor passes (a pass reports crashes only; its findings go to the alert sinks)"; fi
 # secrets: not in the logs, the container's configured env, the Sentry payloads, and (except the keyed rpc url, which entry.sh puts in the service env) not in any process env
 docker logs "$NAME" > "$T/logs.txt" 2>&1
 docker inspect -f '{{json .Config.Env}}' "$NAME" > "$T/cfgenv.txt"

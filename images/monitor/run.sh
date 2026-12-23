@@ -4,7 +4,8 @@
 set -u
 set +x
 # Sentry: the DSN is a file (SENTRY_DSN_FILE, default /run/secrets/sentry-dsn when it exists); obs.mjs reads it in-process, it is never put in the environment. A DSN given as an env value is dropped.
-# Only health.mjs (long-lived) and check.mjs (one process per pass) report; a "started" event is sent by health.mjs only (a check pass every minute must not).
+# Only health.mjs (long-lived) and check.mjs (one process per pass) report. A check pass reports CRASHES only (OBS_GLOBAL_MAX=0 drops its console.error lines: the monitor's own
+# findings go to its alert sinks, and a fresh process per pass would send one Sentry event per minute through a persistent outage); a "started" event is sent by health.mjs only.
 SECRETS_DIR=${SECRETS_DIR:-/run/secrets}
 unset SENTRY_DSN SENTRY_AUTH_TOKEN
 if [ -z "${SENTRY_DSN_FILE:-}" ] && [ -r "$SECRETS_DIR/sentry-dsn" ]; then SENTRY_DSN_FILE="$SECRETS_DIR/sentry-dsn"; export SENTRY_DSN_FILE; fi
@@ -20,7 +21,7 @@ while :; do
   [ -n "${MONITOR_INDEXER_URL:-}" ] && set -- "$@" --indexer "$MONITOR_INDEXER_URL"
   [ -n "${MONITOR_CHECKS:-}" ] && set -- "$@" --checks "$MONITOR_CHECKS"   # a second container runs conservation on its own, slower cycle
   for f in $(echo "${KEEPER_HEALTH_FILES:-}" | tr ',' ' '); do set -- "$@" --keeper-health-file "$f"; done
-  out=$(OBS_START_MARKER=0 node /app/ops/monitor/check.mjs "$@" 2>/data/last.err); rc=$?
+  out=$(OBS_START_MARKER=0 OBS_GLOBAL_MAX=0 node /app/ops/monitor/check.mjs "$@" 2>/data/last.err); rc=$?
   printf '{"at":"%s","rc":%s,"result":%s}\n' "$(date -u +%FT%TZ)" "$rc" "$(printf '%s' "$out" | tail -c 200000 | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{try{process.stdout.write(JSON.stringify(JSON.parse(s)))}catch{process.stdout.write(JSON.stringify({unparsed:s.slice(-2000)}))}})')" >> /data/passes.jsonl
   [ "$(wc -c < /data/passes.jsonl)" -gt 50000000 ] && mv -f /data/passes.jsonl /data/passes.jsonl.1
   kill -0 $HP 2>/dev/null || exit 1
