@@ -4,7 +4,7 @@
 # image that was smoke-tested (saved as an artifact, loaded there): pull requests and dispatches build and test, never publish.
 name: images
 on:
-  push: { branches: [main], paths: ["images/**", ".github/workflows/images.yml"] }
+  push: { branches: [main, images-arm64-sentry], paths: ["images/**", ".github/workflows/images.yml"] }
   pull_request: { paths: ["images/**", ".github/workflows/images.yml"] }
   workflow_dispatch:
 permissions: { contents: read }
@@ -46,10 +46,10 @@ jobs:
           rc=$(node -e 'console.log(JSON.parse(require("fs").readFileSync("h.json","utf8")).lastRc)')
           [ "$c" = 200 ] && [ "$rc" != 64 ] || { echo "monitor did not run a real pass (HTTP $c, rc $rc)"; exit 1; }
       - name: keep the tested image (publishing pushes exactly this)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/images-arm64-sentry')
         run: docker save lean-monitor:ci | gzip -1 > monitor-${{ matrix.arch }}.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/images-arm64-sentry')
         with: { name: "image-monitor-${{ matrix.arch }}", path: "monitor-${{ matrix.arch }}.tar.gz", retention-days: 2, if-no-files-found: error }
   rpc-gateway:
     needs: check
@@ -73,14 +73,14 @@ jobs:
           set +e; out=$(docker run --rm --read-only --user 10001:10001 -e GW_UPSTREAM_FILE=/run/secrets/missing gw:ci 2>&1); rc=$?
           echo "rc=$rc: $out"; [ "$rc" = 2 ]
       - name: keep the tested image (publishing pushes exactly this)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/images-arm64-sentry')
         run: docker save gw:ci | gzip -1 > gateway-${{ matrix.arch }}.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/images-arm64-sentry')
         with: { name: "image-gateway-${{ matrix.arch }}", path: "gateway-${{ matrix.arch }}.tar.gz", retention-days: 2, if-no-files-found: error }
   publish:
     # the only job with a registry token; pushes the artifacts of the jobs above
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/images-arm64-sentry')
     needs: [monitor, rpc-gateway]
     runs-on: ubuntu-24.04
     permissions: { contents: read, packages: write }
