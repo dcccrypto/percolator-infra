@@ -14,5 +14,7 @@ DC=(docker compose --env-file release.env -f compose.yml); [ -f compose.override
   litestream restore -config /etc/litestream.yml ${AT:+-timestamp $AT} /data/lean.sqlite && ls -l /data/lean.sqlite"
 [ -z "${RESTORE_HOOK:-}" ] || bash -c "$RESTORE_HOOK"
 "${DC[@]}" up -d indexer litestream
-for _ in $(seq 1 60); do curl -fsS -m 5 http://127.0.0.1:8791/health && echo && exit 0; sleep 5; done
-echo "indexer not healthy after restore"; exit 1
+# /health turns 200 after the first full pass: 2-3 min on the free devnet RPC as a rule, over 5 min when that is slow
+end=$((SECONDS + 900))
+while [ $SECONDS -lt $end ]; do curl -fsS -m 5 http://127.0.0.1:8791/health && echo && exit 0; sleep 5; done
+echo "indexer not healthy 15 min after the restore:"; curl -sS -m 5 http://127.0.0.1:8791/health || true; exit 1

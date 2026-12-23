@@ -11,6 +11,9 @@ locals {
     health       = "fetch('http://127.0.0.1:8821/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
   } }
 
+  # Alive = it answers, and its last finished pass is under 30 min old (or it is still in its first pass). Its own /health turns 503 after 5 min
+  # without a finished pass, which a slow free RPC does by itself; restarting it then would only start the pass again.
+  indexer_alive = "fetch('http://127.0.0.1:8791/health').then(r=>r.json()).then(h=>process.exit(h.lastPassAgeSec===null||h.lastPassAgeSec<1800?0:1)).catch(()=>process.exit(1))"
   # Alive = the relay keeper still writes its health file (every 5 s). A stale price feed or a slow RPC must NOT restart the keeper (it would
   # only add silence); the monitor alerts on those. First start: discovery takes 3-10 min, so 5 min of grace plus 10 failed checks.
   keeper_alive = "process.exit(Date.now()-require('fs').statSync('/data/run/health-relay.json').mtimeMs<120000?0:1)"
@@ -290,7 +293,7 @@ module "indexer" {
       plain_files  = { "stack-manifest.public.json" = local.manifest }
       volumes      = { indexer = "/data" }
       after        = { restore = "SUCCESS", gateway = "HEALTHY" }
-      health       = "fetch('http://127.0.0.1:8791/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      health       = local.indexer_alive
       health_grace = 300
       health_tries = 10
     }

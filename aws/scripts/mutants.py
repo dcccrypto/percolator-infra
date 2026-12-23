@@ -15,6 +15,7 @@ MUTANTS = [
     ("a pusher failure stops the keeper", S, "essential    = false # its failure", "essential    = true # its failure"),
     ("a monitor failure stops the keeper", S, "image        = var.monitor_image\n    essential    = false", "image        = var.monitor_image\n    essential    = true"),
     ("keeper health depends on the feed", S, "health       = local.keeper_alive", "health       = \"fetch('http://127.0.0.1:8080/health')\""),
+    ("a slow RPC restarts the indexer", S, "health       = local.indexer_alive", "health       = \"fetch('http://127.0.0.1:8791/health').then(r=>process.exit(r.ok?0:1))\""),
     ("indexer starts before the restore", S, 'after        = { restore = "SUCCESS", gateway = "HEALTHY" }', 'after        = { gateway = "HEALTHY" }'),
     ("a dead task raises no alarm", S, 'treat_missing_data  = "breaching"', 'treat_missing_data  = "notBreaching"'),
     ("extra egress port", S, 'tunnel_udp = "udp:7844" }', 'tunnel_udp = "udp:7844", ssh = "tcp:22" }'),

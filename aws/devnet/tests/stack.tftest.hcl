@@ -63,6 +63,11 @@ run "everything_running" {
     condition     = alltrue([for c in jsondecode(module.keeper_a.containers_json) : c.name != "keeper" || (strcontains(c.healthCheck.command[3], "health-relay.json") && !strcontains(c.healthCheck.command[3], "fetch(") && c.healthCheck.retries == 10 && c.healthCheck.startPeriod == 300)])
     error_message = "keeper liveness = its health file is being written; long first start allowed"
   }
+  # a slow RPC must not restart the indexer: judged by the age of its last pass (30 min), not by the 503 it gives after 5 min
+  assert {
+    condition     = alltrue([for c in jsondecode(module.indexer.containers_json) : c.name != "indexer" || (strcontains(c.healthCheck.command[3], "lastPassAgeSec<1800") && !strcontains(c.healthCheck.command[3], "r.ok"))])
+    error_message = "indexer liveness = it answers and finished a pass within 30 min"
+  }
   assert {
     condition     = alltrue([for c in jsondecode(module.indexer.containers_json) : c.name != "indexer" || contains([for d in c.dependsOn : "${d.containerName}:${d.condition}"], "restore:SUCCESS")])
     error_message = "the indexer starts only after the database restore"
