@@ -291,6 +291,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "indexer" {
     status = "Enabled"
     filter {}
     noncurrent_version_expiration { noncurrent_days = 7 }
+    # litestream deletes thousands of files a day: without this the delete markers pile up and every listing gets slower
+    expiration { expired_object_delete_marker = true }
     abort_incomplete_multipart_upload { days_after_initiation = 7 }
   }
 }

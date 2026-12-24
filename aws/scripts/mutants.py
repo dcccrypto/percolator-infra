@@ -35,6 +35,7 @@ MUTANTS = [
     ("reads every parameter", S, "Resource = sort(values(local.secret_arns))", 'Resource = ["arn:aws:ssm:eu-west-2:${var.account_id}:parameter/*"]'),
     ("the container may read parameters", S, '{ Effect = "Allow", Action = ["s3:ListBucket",', '{ Effect = "Allow", Action = ["ssm:GetParameters"], Resource = ["*"] },\n      { Effect = "Allow", Action = ["s3:ListBucket",'),
     ("the copy is not versioned", S, 'versioning_configuration { status = "Enabled" }', 'versioning_configuration { status = "Suspended" }'),
+    ("delete markers pile up", S, "expired_object_delete_marker = true", "expired_object_delete_marker = false"),
     ("the task may delete old versions", S, '"s3:DeleteObject"]', '"s3:DeleteObject", "s3:DeleteObjectVersion"]'),
     ("logs kept 30 days", V, "[1, 3, 5, 7, 14]", "[1, 3, 5, 7, 14, 30]"),
     # --- inside the container
