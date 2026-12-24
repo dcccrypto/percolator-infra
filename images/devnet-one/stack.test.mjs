@@ -132,3 +132,18 @@ test("the restart rules of each process", (t) => {
   assert.ok(s.spec("indexer").graceMs >= 300_000 && s.spec("indexer").failures >= 5);
   assert.ok(s.spec("keeper").graceMs >= 300_000 && s.spec("keeper").alive);
 });
+
+test("new-keys.mjs: two different 0600 key files, only addresses printed, nothing overwritten", async (t) => {
+  const { execFileSync } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "keys-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = new URL("../../aws/scripts/new-keys.mjs", import.meta.url).pathname;
+  const run = () => execFileSync(process.execPath, [script, dir], { encoding: "utf8" });
+  const out = run(), files = ["keeper-keypair", "pusher-keypair"].map((n) => readFileSync(join(dir, n), "utf8"));
+  for (const [i, n] of ["keeper-keypair", "pusher-keypair"].entries()) {
+    assert.equal(statSync(join(dir, n)).mode & 0o777, 0o600);
+    assert.ok(out.includes(`${n}: ${pubkeyOf(files[i])}`));
+    assert.ok(!out.includes(files[i].slice(1, 40)));
+  }
+  assert.notEqual(files[0], files[1]);
+  assert.equal(run(), out, "a second run keeps the keys");
+});

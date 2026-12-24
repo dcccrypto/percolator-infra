@@ -64,16 +64,17 @@ for p in gateway:10001 keeper:10002 pusher:10003 indexer:10004 litestream:10004;
   pid=$(field "${p%:*}" pid); uid=$(docker exec "$NAME" sh -c "grep '^Uid:' /proc/$pid/status | awk '{print \$2}'")
   [ "$uid" = "${p#*:}" ] || fail "${p%:*} runs as uid $uid"
 done
-docker exec -u 10002 "$NAME" cat /run/sup/secrets/keeper/keypair.json > /dev/null || fail "the keeper cannot read its key"
+docker exec -u 10002:10002 "$NAME" cat /run/sup/secrets/keeper/keypair.json > /dev/null || fail "the keeper cannot read its key"
 for who in 10002:pusher/keypair.json 10003:keeper/keypair.json 10004:keeper/keypair.json 10005:pusher/hermes.key 10001:tunnel/tunnel.token; do
-  docker exec -u "${who%%:*}" "$NAME" cat "/run/sup/secrets/${who#*:}" > /dev/null 2>&1 && fail "uid ${who%%:*} can read ${who#*:}"
+  docker exec -u "${who%%:*}:${who%%:*}" "$NAME" cat "/run/sup/secrets/${who#*:}" > /dev/null 2>&1 && fail "uid ${who%%:*} can read ${who#*:}"
 done
-docker exec -u 10002 "$NAME" sh -c 'cat /proc/1/environ > /dev/null 2>&1' && fail "a child can read the supervisor's environment (it holds the secrets)"
+docker exec -u 10002:10002 "$NAME" sh -c 'cat /proc/1/environ > /dev/null 2>&1' && fail "a child can read the supervisor's environment (it holds the secrets)"
 # no secret in the logs or in the environment of any non-root process
 docker logs "$NAME" > "$T/logs" 2>&1
-docker exec "$NAME" sh -c 'for d in /proc/[0-9]*; do u=$(grep "^Uid:" $d/status 2>/dev/null | awk "{print \$2}"); [ "$u" != 0 ] && tr "\0" "\n" < $d/environ 2>/dev/null; done; true' > "$T/penv" || true
-[ -s "$T/penv" ] || docker exec -u 10002 "$NAME" sh -c 'tr "\0" "\n" < /proc/$$/environ' > /dev/null
-for p in keeper pusher indexer; do docker exec -u "$(docker exec "$NAME" sh -c "grep '^Uid:' /proc/$(field $p pid)/status | awk '{print \$2}'")" "$NAME" sh -c "tr '\\0' '\\n' < /proc/$(field $p pid)/environ" >> "$T/penv"; done
+: > "$T/penv"
+for p in gateway:10001 keeper:10002 pusher:10003 indexer:10004 litestream:10004; do # as that user AND group: the kernel wants both to match
+  docker exec -u "${p#*:}:${p#*:}" "$NAME" sh -c "tr '\\0' '\\n' < /proc/$(field "${p%:*}" pid)/environ" >> "$T/penv" || fail "cannot read the environment of ${p%:*}"
+done
 grep -q '^LEAN_CLUSTER=devnet' "$T/penv" || fail "could not read the process environments: the check would prove nothing"
 while IFS= read -r v; do
   grep -qF -- "$v" "$T/logs" && fail "a secret is in the logs"
