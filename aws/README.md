@@ -1,30 +1,58 @@
-# Devnet on AWS, London only (eu-west-2)
+# Devnet on AWS, London only (eu-west-2): one container
 
-Three Fargate tasks (ARM), each with its own public IP and no inbound rule. No NAT gateway, load balancer or RDS.
+One Fargate task (ARM, 0.5 vCPU, 4 GB) with **one container**, `images/devnet-one`, for the new (rewritten Core) stack. No inbound rule, no NAT gateway, load balancer or RDS. `RUNBOOK.md`: switch on and way back.
 
-| Task | Zone | Containers |
-|---|---|---|
-| `keeper-a` | 2a | keeper (relay, rc, crank, liquidator), Pyth pusher, rpc-gateway |
-| `keeper-b` | 2b | the same with its own keys, plus the chain monitor and the conservation job |
-| `indexer` | 2a | indexer, rpc-gateway, cloudflared, Litestream |
+## Inside the container
+| Process | What | Restarted when | Stops |
+|---|---|---|---|
+| gateway | rpc-gateway, the only HTTP path to the RPC | it ends, or `/health` fails 4 times | last |
+| keeper | rewrite keeper (finds markets on chain) | it ends, or its health file is 3 min old (5 min grace) | first |
+| pusher | Pyth BTC, SOL, ETH | it ends, or its health file is 10 min old | first |
+| restore | database from S3 before anything writes | until it succeeds once | - |
+| indexer | waits for `restore` and the gateway | it ends, stops answering, or has had no finished pass for 30 min. **Never during its first pass** | second |
+| litestream | copies the database to S3 (10 s behind, 7 days) | it ends | third |
+| tunnel | cloudflared | it ends | first |
+| pushfeed | long-tail pusher, **off** | - | - |
 
-- **Two keepers, both always active, no lease.** Each has its own key, takeover portfolio and gateway. `apply` changes A first and waits until it is healthy before it touches B.
-- **Indexer storage: SQLite on the task's disk, copied to S3 by Litestream (10 s behind, 7 days of history).** SQLite's write-ahead log does not work on a network filesystem ([sqlite.org/wal.html](https://www.sqlite.org/wal.html)), which rules out EFS. The Lean indexer has no Postgres support, and RDS would add 16 USD a month for a 10 MB database that can be rebuilt from the chain.
-- **Secrets:** one Secrets Manager secret per task. Only a short init container receives the values; it writes them as 0400 files that only the right container can see. OpenTofu never sees a value. No KMS: the keeper on `ops/v22-fresh-keeper-1106` cannot sign with it.
-- **Restarts:** a crashed container restarts in place and keeps its files. A keeper is replaced only when it stops writing its health file, never because a feed or the RPC is slow.
-- **Alerts:** the monitor posts to Discord. CloudWatch e-mails when a task is missing for 5 minutes.
-- Logs are kept 14 days.
+- `supervisor.mjs`: each restarts alone with 1 to 60 s backoff; a new copy starts only after the old one has exited.
+- The ECS health check reads the supervisor's heartbeat only, so a slow indexer or one crashing process never replaces the task. Because ECS cannot see a dead process inside one container, the supervisor logs `ALERT devnet-one ...` and a CloudWatch alarm e-mails it. Other alarms: no task for 5 minutes, memory above 85%.
+- An indexer that hangs in its very first pass is not restarted; after 60 minutes it raises the ALERT and a person decides.
 
-`RUNBOOK.md`: cut-over, going back, operations. Checks without AWS: `scripts/test-init.sh`, `scripts/offline-plan.sh`, `scripts/mutants.py`, and in `devnet/` `tofu test -var-file=devnet.tfvars -var-file=tests/running.tfvars -var account_id=000000000000`. CI runs these and never applies.
+## Keys
+- SSM Parameter Store **SecureString**, four names under `/percolator-devnet/`: `keeper-keypair`, `pusher-keypair`, `hermes-key`, `tunnel-token`. ECS reads them at start with this task's execution role, which may read exactly those. No other role made here can; an account admin always can. The container's own role can only use the database bucket.
+- They reach the supervisor as environment variables, are written to 0400 files, one directory and one user per process, and are removed from what children get. Not in the image, the task definition, the OpenTofu state or the logs (output is redacted too).
+- Refused twice (plan and container): a key of the Mac, one key for two processes, any admin, funder or upgrade key of the manifest, and a key other than the address in `devnet.tfvars`. Upgrade, guardian and admin keys never go to AWS.
+- Limit of one container: processes are separated by Linux users, not by containers. Code running as root in the container would see every key.
 
-## Cost a month (AWS price list for eu-west-2 of 10 Dec 2026, 730 h, without VAT)
-| Item | USD |
+| Store | 4 secrets a month |
 |---|---:|
-| keeper-a, 0.25 vCPU / 2 GB | 12.77 |
-| keeper-b, 0.25 vCPU / 2 GB | 12.77 |
-| indexer, 0.25 vCPU / 1 GB | 9.78 |
-| 3 public IPv4 addresses | 10.95 |
-| 3 secrets | 1.20 |
-| S3 (1 GB and 100,000 writes, assumed) | 0.55 |
-| Logs (about 1 GB, assumed), 6 alarms, e-mail, data out: inside the always-free amounts | 0.00 |
-| **Total** | **48.03** |
+| **Parameter Store, standard SecureString, AWS-managed KMS key** | **0.00** (chosen) |
+| Secrets Manager (0.40 each) | 1.60 |
+
+## Cost a month, USD, without VAT (730 h)
+| Item | USD | Source |
+|---|---:|---|
+| Fargate ARM 0.5 vCPU at 0.03725 an hour | 13.60 | [1] |
+| Fargate ARM 4 GB at 0.00409 per GB-hour | 11.94 | [1] |
+| 1 public IPv4 at 0.005 an hour | 3.65 | [2] |
+| S3: 1 GB and one upload every 10 s all month (upper bound, **assumed**) | 0 to 1.42 | [3] |
+| Parameter Store (standard: no charge), KMS decrypts (20,000 free) | 0.00 | [4] [5] |
+| Logs about 0.1 GB (measured rate on the Mac, **assumed** for AWS; 5 GB free), 3 alarms and 1 metric (10 free each), e-mail, budget, data out (100 GB free) | 0.00 | [6] |
+| **Total** | **29.19 to 30.61** | with 20% VAT up to 36.73; a 100 USD credit lasts about 3 months |
+
+Other sizes: 0.5 vCPU / 2 GB 24.63; 0.25 / 2 GB 17.84; 1 / 4 GB 44.20. Measured on a Mac the processes use about 0.7 GB together, so 2 GB would probably do: change `memory` after watching the real task.
+
+Sources: AWS public price list for eu-west-2, published 10 Dec 2026, from `https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/<service>/current/eu-west-2/index.csv`: [1] AmazonECS, [2] AmazonVPC, [3] AmazonS3, [5] awskms. [4] https://aws.amazon.com/systems-manager/pricing/ (read 24 Dec). [6] the always-free amounts at https://aws.amazon.com/free/ (not re-read for this table).
+
+## What only a real start can prove
+1. The task starts on Fargate ARM: image pull, Parameter Store values arriving, the roles, the dropped capabilities.
+2. Litestream writes and restores on real S3 with the task role (CI does it with a file instead).
+3. The free devnet RPC accepts our rate from an AWS address, and the websocket from there.
+4. The tunnel connects and `/health` is reachable through Cloudflare.
+5. 0.5 vCPU is enough (first start of four Node processes, keeper round time).
+6. Hermes answers the pusher with our key from AWS; transactions land with `live = true`.
+7. How long the keeper is away when the task is replaced, and that ECS replaces a failed one.
+8. The alarms and the budget e-mail arrive.
+
+## Checks without AWS
+`node --test images/devnet-one/*.test.mjs`, `images/devnet-one/smoke.sh <image>` (CI, ARM runner), in `devnet/`: `tofu test -var-file=devnet.tfvars -var-file=tests/running.tfvars -var account_id=000000000000`, then `scripts/offline-plan.sh` and `scripts/mutants.py`. CI runs all of them and never applies.

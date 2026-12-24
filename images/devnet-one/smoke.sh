@@ -99,7 +99,8 @@ docker rm "$NAME" > /dev/null
 run; up
 again=$(health | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).backfilled))')
 [ "$again" = "$first" ] || fail "the database was not restored: backfilled $first before, $again after"
-docker logs "$NAME" 2>&1 | grep -qF 'sup: restore done' || fail "no restore"
+docker logs "$NAME" > "$T/logs2" 2>&1 # a file: grep -q on a pipe would end the writer and fail the pipeline
+grep -qF 'sup: restore done' "$T/logs2" || fail "no restore"
 echo "VERIFIED: one container up read-only; own users and secrets; the keeper restarts alone; stop ${took}s; database restored (backfilled $again)"
 [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "- smoke devnet-one: verified, stop ${took}s" >> "$GITHUB_STEP_SUMMARY"
 exit 0
