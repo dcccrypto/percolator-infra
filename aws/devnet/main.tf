@@ -263,7 +263,7 @@ resource "aws_ecs_service" "stack" {
     security_groups  = [aws_security_group.task.id]
     assign_public_ip = true
   }
-  depends_on = [terraform_data.ready, aws_iam_role_policy.exec, aws_iam_role_policy.task, aws_s3_bucket_public_access_block.indexer,
+  depends_on = [terraform_data.ready, aws_iam_role_policy.exec, aws_iam_role_policy.task, aws_s3_bucket_public_access_block.indexer, aws_s3_bucket_versioning.indexer,
   aws_route_table_association.public, aws_vpc_security_group_egress_rule.task]
 }
 
@@ -276,6 +276,23 @@ resource "aws_s3_bucket_public_access_block" "indexer" {
   block_public_policy     = true
   ignore_public_acls      = true
   restrict_public_buckets = true
+}
+
+# the task may delete objects (the copy's own retention does), so old versions are kept 7 days: a fault or a bad process cannot wipe the history
+resource "aws_s3_bucket_versioning" "indexer" {
+  bucket = aws_s3_bucket.indexer.id
+  versioning_configuration { status = "Enabled" }
+}
+resource "aws_s3_bucket_lifecycle_configuration" "indexer" {
+  bucket     = aws_s3_bucket.indexer.id
+  depends_on = [aws_s3_bucket_versioning.indexer]
+  rule {
+    id     = "old-versions"
+    status = "Enabled"
+    filter {}
+    noncurrent_version_expiration { noncurrent_days = 7 }
+    abort_incomplete_multipart_upload { days_after_initiation = 7 }
+  }
 }
 
 # ---- alarms (inside the always-free 10 alarms and 10 metrics) and the budget ---------------------------------------------------------------

@@ -9,20 +9,23 @@ One Fargate task (ARM, 0.5 vCPU, 4 GB) with **one container**, `images/devnet-on
 | keeper | rewrite keeper (finds markets on chain) | it ends, or its health file is 3 min old (5 min grace) | first |
 | pusher | Pyth BTC, SOL, ETH | it ends, or its health file is 10 min old | first |
 | restore | database from S3 before anything writes | until it succeeds once | - |
-| indexer | waits for `restore` and the gateway | it ends, stops answering, or has had no finished pass for 30 min. **Never during its first pass** | second |
+| indexer | waits for `restore` and the gateway | it ends, stops answering, or has had no finished pass for 30 min. **Never while it is in its first pass, reading history or catching up** | second |
 | litestream | copies the database to S3 (10 s behind, 7 days) | it ends | third |
 | tunnel | cloudflared | it ends | first |
 | pushfeed | long-tail pusher, **off** | - | - |
 
 - `supervisor.mjs`: each restarts alone with 1 to 60 s backoff; a new copy starts only after the old one has exited.
 - The ECS health check reads the supervisor's heartbeat only, so a slow indexer or one crashing process never replaces the task. Because ECS cannot see a dead process inside one container, the supervisor logs `ALERT devnet-one ...` and a CloudWatch alarm e-mails it. Other alarms: no task for 5 minutes, memory above 85%.
-- An indexer that hangs in its very first pass is not restarted; after 60 minutes it raises the ALERT and a person decides.
+- ALERT also for: 3 restarts in an hour, a restart by the liveness check, a keeper reporting a fault for 10 minutes, 10 pusher failures in a row, an indexer not up to date for 60 minutes. A hung first pass or history read is therefore never restarted: a person decides.
+- The database bucket keeps overwritten and deleted objects for 7 days (versioning).
+- A replaced task starts with an empty disk: the database comes back from S3; the keeper's takeover journal does not.
 
 ## Keys
 - SSM Parameter Store **SecureString**, four names under `/percolator-devnet/`: `keeper-keypair`, `pusher-keypair`, `hermes-key`, `tunnel-token`. ECS reads them at start with this task's execution role, which may read exactly those. No other role made here can; an account admin always can. The container's own role can only use the database bucket.
 - They reach the supervisor as environment variables, are written to 0400 files, one directory and one user per process, and are removed from what children get. Not in the image, the task definition, the OpenTofu state or the logs (output is redacted too).
 - Refused twice (plan and container): a key of the Mac, one key for two processes, any admin, funder or upgrade key of the manifest, and a key other than the address in `devnet.tfvars`. Upgrade, guardian and admin keys never go to AWS.
-- Limit of one container: processes are separated by Linux users, not by containers. Code running as root in the container would see every key.
+- Limit of one container: processes are separated by Linux users, not by containers. Code running as root in the container would see every key. The indexer shares its user with litestream, so it could use the database credentials (old versions survive a delete).
+- The guardian key is not named in the manifest; only the expected-address check catches it. Before long-tail pushers are ever turned on, add the Mac's PushFeed keys to `mac_pubkeys`.
 
 | Store | 4 secrets a month |
 |---|---:|

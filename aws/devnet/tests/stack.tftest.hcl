@@ -58,6 +58,10 @@ run "running" {
     condition     = alltrue(flatten([for s in jsondecode(aws_iam_role_policy.task.policy).Statement : [for a in s.Action : startswith(a, "s3:")]])) && alltrue(flatten([for s in jsondecode(aws_iam_role_policy.task.policy).Statement : [for r in s.Resource : startswith(r, "arn:aws:s3:::percolator-devnet-indexer-")]]))
     error_message = "the container may only use the database bucket: no secret is readable from inside it"
   }
+  assert {
+    condition     = aws_s3_bucket_versioning.indexer.versioning_configuration[0].status == "Enabled" && alltrue(flatten([for s in jsondecode(aws_iam_role_policy.task.policy).Statement : [for a in s.Action : !strcontains(a, "Version") && !strcontains(a, "*") && a != "s3:DeleteBucket"]]))
+    error_message = "the task cannot destroy the copy's history: versions are kept and it may not delete them"
+  }
   # the health check judges the supervisor only
   assert {
     condition = alltrue([for c in jsondecode(aws_ecs_task_definition.stack.container_definitions) :

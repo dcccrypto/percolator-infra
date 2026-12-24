@@ -16,8 +16,8 @@ export class Supervisor {
    * specs: { name, cmd: [bin, ...args], env, cwd?, uid?, after?: [names that must have been ready once], oneShot?, stopPhase? (0 stops first),
    *          ready?: async () => bool, alive?: async ({ startedAt }) => bool, refused?: "reason" (never started), + any key of DEFAULTS }
    */
-  constructor(specs, { log = (l) => console.log(l), redact = (l) => l, tickMs = 500, alertEveryMs = 300_000, notes = () => [] } = {}) {
-    this.log = log; this.redact = redact; this.tickMs = tickMs; this.alertEveryMs = alertEveryMs; this.notes = notes;
+  constructor(specs, { log = (l) => console.log(l), redact = (l) => l, tickMs = 500, alertEveryMs = 300_000, checkEveryMs = 30_000, notes = () => [] } = {}) {
+    this.log = log; this.redact = redact; this.tickMs = tickMs; this.alertEveryMs = alertEveryMs; this.checkEveryMs = checkEveryMs; this.notes = notes; this.nextCheck = 0;
     this.stopping = false; this.lastAlert = 0;
     const names = new Set(specs.map((s) => s.name));
     for (const s of specs) for (const d of s.after ?? []) if (!names.has(d)) throw new Error(`${s.name} waits for unknown process ${d}`);
@@ -74,7 +74,7 @@ export class Supervisor {
     if (spec.oneShot && code === 0) { p.state = "done"; p.everReady = true; this.log(`sup: ${spec.name} done`); return; }
     if (p.startedAt && now - p.startedAt > spec.stableMs) p.attempts = 0;
     const delay = Math.min(spec.backoffMaxMs, spec.backoffMinMs * 2 ** Math.min(p.attempts, 20));
-    p.attempts++; p.restarts = [...p.restarts.filter((t) => now - t < 900_000), now];
+    p.attempts++; p.restarts = [...p.restarts.filter((t) => now - t < 3_600_000), now];
     p.state = "backoff"; p.nextAt = now + delay;
     this.log(`sup: ${spec.name} ended (${why}), again in ${Math.round(delay / 1000)} s`);
   }
@@ -122,13 +122,14 @@ export class Supervisor {
           p.probing = false;
           if (p.child !== child || this.stopping) return;
           p.failures = ok ? 0 : p.failures + 1;
-          if (p.failures >= spec.failures) { this.log(`sup: ${spec.name} is not alive (${p.failures} failed checks), stopping it`); p.failures = 0; void this.#kill(p); }
+          if (p.failures >= spec.failures) { this.log(`ALERT devnet-one process=${spec.name} was not alive (${p.failures} failed checks), restarting it`); p.failures = 0; void this.#kill(p); }
         });
       }
     }
-    if (now - this.lastAlert >= this.alertEveryMs) {
-      const found = this.alerts(now);
-      if (found.length) { this.lastAlert = now; for (const a of found) this.log(`ALERT devnet-one ${a}`); }
+    if (now >= this.nextCheck) {
+      this.nextCheck = now + this.checkEveryMs;
+      const found = this.alerts(now); // every time, so that "bad for 10 minutes" can be measured
+      if (found.length && now - this.lastAlert >= this.alertEveryMs) { this.lastAlert = now; for (const a of found) this.log(`ALERT devnet-one ${a}`); }
     }
   }
 
@@ -136,9 +137,9 @@ export class Supervisor {
   alerts(now = Date.now()) {
     const out = [];
     for (const p of this.procs.values()) {
-      const n = p.spec.name, recent = p.restarts.filter((t) => now - t < 900_000).length;
+      const n = p.spec.name, recent = p.restarts.filter((t) => now - t < 3_600_000).length;
       if (p.state === "refused") out.push(`process=${n} refused: ${p.spec.refused}`);
-      else if (recent >= 3) out.push(`process=${n} restarted ${recent} times in 15 min (last: ${p.lastExit})`);
+      else if (recent >= 3) out.push(`process=${n} restarted ${recent} times in 1 h (last: ${p.lastExit})`);
       else if ((p.state === "waiting" || p.state === "backoff") && now - p.since > 300_000) out.push(`process=${n} not running for 5 min`);
       else if (p.spec.oneShot && p.state === "running" && now - p.since > 900_000) out.push(`process=${n} still running after 15 min`);
     }
@@ -146,7 +147,7 @@ export class Supervisor {
   }
 
   status() {
-    return Object.fromEntries([...this.procs.values()].map((p) => [p.spec.name, { state: p.state, pid: p.child?.pid ?? null, restarts15m: p.restarts.length, ready: p.everReady, lastExit: p.lastExit }]));
+    return Object.fromEntries([...this.procs.values()].map((p) => [p.spec.name, { state: p.state, pid: p.child?.pid ?? null, restarts1h: p.restarts.length, ready: p.everReady, lastExit: p.lastExit }]));
   }
 
   /** Stops phase by phase (stopPhase 0 first), each phase in parallel, so the database copy outlives its writer. */

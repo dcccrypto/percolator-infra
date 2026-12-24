@@ -10,6 +10,7 @@ set -euo pipefail
 set +x
 D=${1:?directory with the files}
 D=$(cd "$D" && pwd)
+node "$(dirname "$0")/check-keys.mjs" "$D" # a Mac or admin key is stopped here, before it leaves the machine
 found=0
 for n in keeper-keypair pusher-keypair hermes-key tunnel-token rpc-urls sentry-dsn pushfeed-keypair; do
   [ -e "$D/$n" ] || continue

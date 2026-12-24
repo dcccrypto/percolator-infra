@@ -1,0 +1,22 @@
+#!/usr/bin/env node
+// Before anything is uploaded: check-keys.mjs DIR [variables.tf] [manifest]. Refuses a key of the Mac, an admin, funder or upgrade key, and one
+// key used twice, for every *-keypair file in DIR. Prints addresses only. (The plan and the container check the same again.)
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { adminKeys, pubkeyOf, refusal } from "../../images/devnet-one/stack.mjs";
+
+const here = (p) => new URL(p, import.meta.url).pathname;
+const [dir, vars = here("../devnet/variables.tf"), manifest = here("../../hosts/manifest/devnet2/stack-manifest.public.json")] = process.argv.slice(2);
+if (!dir) { console.error("usage: check-keys.mjs DIR"); process.exit(2); }
+const list = /variable "mac_pubkeys"[\s\S]*?default = \[([\s\S]*?)\]/.exec(readFileSync(vars, "utf8"));
+const deny = new Set([...(list?.[1] ?? "").matchAll(/"([1-9A-HJ-NP-Za-km-z]{32,44})"/g)].map((m) => m[1]));
+if (!deny.size) { console.error(`no mac_pubkeys found in ${vars}`); process.exit(2); }
+const admin = adminKeys(JSON.parse(readFileSync(manifest, "utf8"))), used = [];
+let bad = 0;
+for (const name of ["keeper-keypair", "pusher-keypair", "pushfeed-keypair"]) {
+  const path = join(dir, name);
+  if (!existsSync(path)) continue;
+  const text = readFileSync(path, "utf8").trim(), why = refusal(text, { deny, admin, others: used });
+  if (why) { console.error(`${name} refused: ${why}`); bad++; } else { used.push(pubkeyOf(text)); console.log(`${name}: ${pubkeyOf(text)} ok`); }
+}
+process.exit(bad ? 1 : 0);

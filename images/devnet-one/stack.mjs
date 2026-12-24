@@ -63,12 +63,31 @@ export const fileFresh = (path, maxAgeMs) => ({ startedAt }) => {
   try { t = statSync(path).mtimeMs; } catch { /* not written yet */ }
   return Date.now() - Math.max(t, startedAt) < maxAgeMs; // a file left by the previous run counts from this start
 };
-/** The indexer: it answers, and it finished a pass in the last 30 min, or is still in its FIRST pass (that one can take very long on a free RPC
- *  and starting again would only start the pass again). Its own /health turns 503 after 5 min, so the status code is not used. */
+/** The indexer: it answers, and it finished a pass in the last 30 min, or it is still reading history (first pass, backfill not finished, or
+ *  catching up: such a pass can take very long on a free RPC and a restart would only start it again). Its own /health turns 503 after 5 min,
+ *  so the status code is not used. What this leaves alone, `watchWork` reports. */
 export const indexerAlive = (body) => {
   const h = JSON.parse(body);
-  return h.lastPassAgeSec === null || h.lastPassAgeSec < 1800;
+  return h.lastPassAgeSec === null || h.backfilled === null || h.behind === true || h.lastPassAgeSec < 1800;
 };
+
+/** Processes that run but do no work: said in the log (an e-mail), never restarted for it. */
+export function watchWork({ keeperHealth, pusherHealth, born = Date.now() }) {
+  let upToDate = born, keeperBad = null;
+  const json = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+  return {
+    indexer(h, now = Date.now()) { if (h && h.backfilled !== null && h.behind !== true && h.lastPassAgeSec !== null && h.lastPassAgeSec < 1800) upToDate = now; },
+    notes(now) {
+      const out = [];
+      if (now - upToDate > 3_600_000) out.push("process=indexer has not been up to date for 60 min (still reading history, or stuck)");
+      const k = json(keeperHealth)?.health;
+      if (k?.code >= 2) { keeperBad ??= now; if (now - keeperBad >= 600_000) out.push(`process=keeper has reported a fault for 10 min: ${String(k.reasons?.[0] ?? "").slice(0, 200)}`); } else keeperBad = null;
+      const p = json(pusherHealth);
+      if (p?.consecutiveFails >= 10) out.push(`process=pusher failed ${p.consecutiveFails} times in a row: ${String(p.lastError).slice(0, 200)}`);
+      return out;
+    },
+  };
+}
 
 // ---- the process table ----------------------------------------------------------------------------------------------------------------------
 /** Writes the files and returns { specs, secrets, notes }. `env` is the container's environment, `root` the writable root (tests use a temp dir). */
@@ -192,12 +211,9 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   const token = secret("tunnel", "tunnel.token", need("TUNNEL_TOKEN").trim());
   specs.push({ name: "tunnel", uid: UID.tunnel, cmd: [bin.cloudflared ?? "cloudflared", "tunnel", "--no-autoupdate", "run", "--token-file", token], env: base, stopPhase: 0 });
 
-  // the one thing the restart rules deliberately leave alone: an indexer that never finishes its first pass. Say it, do not restart.
-  const born = Date.now();
-  let firstPassDone = false;
-  const watch = setInterval(() => { void fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(8_000) }).then((r) => r.json()).then((h) => { if (h.lastPassAgeSec !== null) firstPassDone = true; }).catch(() => {}); }, 60_000);
-  watch.unref();
-  const notes = (now) => (!firstPassDone && now - born > 3_600_000 ? ["process=indexer has not finished its first pass after 60 min (not restarted: that would start it again)"] : []);
+  const watch = watchWork({ keeperHealth: join(keeperData, "health.json"), pusherHealth: join(pusherData, "health.json") });
+  setInterval(() => { void fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(8_000) }).then((r) => r.json()).then((h) => watch.indexer(h)).catch(() => {}); }, 60_000).unref();
+  const notes = (now) => watch.notes(now);
 
   return { specs, secrets, notes };
 }

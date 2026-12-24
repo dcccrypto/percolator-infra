@@ -53,8 +53,8 @@ run; up
 sleep 20
 echo "status: $(status)"
 [ "$(field restore state)" = "done" ] || fail "the restore did not finish"
-for p in gateway keeper pusher indexer litestream; do [ "$(field "$p" restarts15m)" = 0 ] || fail "$p restarted"; done
-[ "$(field tunnel restarts15m)" -ge 2 ] || fail "the tunnel with a bad token was expected to fail and be retried (restarts: $(field tunnel restarts15m))"
+for p in gateway keeper pusher indexer litestream; do [ "$(field "$p" restarts1h)" = 0 ] || fail "$p restarted"; done
+[ "$(field tunnel restarts1h)" -ge 2 ] || fail "the tunnel with a bad token was expected to fail and be retried (restarts: $(field tunnel restarts1h))"
 docker exec "$NAME" node -e "process.exit(Date.now()-require('fs').statSync('/run/sup/heartbeat').mtimeMs<60000?0:1)" || fail "the ECS health check command fails"
 docker exec "$NAME" test -s /data/keeper/health.json || fail "no keeper health file"
 docker exec "$NAME" sh -c 'touch /app/probe 2>/dev/null' && fail "the root filesystem is writable"

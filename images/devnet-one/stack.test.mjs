@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { adminKeys, base58, buildStack, fileFresh, indexerAlive, pubkeyOf, SECRET_ENV, UID } from "./stack.mjs";
+import { adminKeys, base58, buildStack, fileFresh, indexerAlive, pubkeyOf, SECRET_ENV, UID, watchWork } from "./stack.mjs";
 
 const key = () => {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -117,6 +117,9 @@ test("liveness: a slow first indexer pass is alive, a silent keeper is not", (t)
   assert.equal(indexerAlive('{"lastPassAgeSec":null,"ok":false}'), true);
   assert.equal(indexerAlive('{"lastPassAgeSec":1700,"ok":false}'), true);
   assert.equal(indexerAlive('{"lastPassAgeSec":1801}'), false);
+  assert.equal(indexerAlive('{"lastPassAgeSec":1860,"backfilled":null,"behind":false}'), true, "a pass stopped early: the history is still being read");
+  assert.equal(indexerAlive('{"lastPassAgeSec":1860,"backfilled":"2026-12-24","behind":true}'), true, "catching up");
+  assert.equal(indexerAlive('{"lastPassAgeSec":1860,"backfilled":"2026-12-24","behind":false}'), false);
   const dir = mkdtempSync(join(tmpdir(), "fresh-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const f = join(dir, "health.json"), alive = fileFresh(f, 60_000);
   assert.equal(alive({ startedAt: Date.now() }), true, "just started, no file yet");
@@ -146,4 +149,43 @@ test("new-keys.mjs: two different 0600 key files, only addresses printed, nothin
   }
   assert.notEqual(files[0], files[1]);
   assert.equal(run(), out, "a second run keeps the keys");
+});
+
+test("a process that runs but does no work is reported", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "work-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const keeperHealth = join(dir, "k.json"), pusherHealth = join(dir, "p.json");
+  const w = watchWork({ keeperHealth, pusherHealth, born: 0 });
+  assert.deepEqual(w.notes(1_000_000), [], "no files yet");
+  assert.match(w.notes(3_600_001)[0], /indexer has not been up to date/);
+  w.indexer({ backfilled: "x", behind: true, lastPassAgeSec: 1 }, 3_600_000);
+  assert.equal(w.notes(3_600_001).length, 1, "catching up is not up to date");
+  w.indexer({ backfilled: "x", behind: false, lastPassAgeSec: 1 }, 3_600_000);
+  assert.deepEqual(w.notes(3_600_001), []);
+  writeFileSync(keeperHealth, JSON.stringify({ health: { code: 2, reasons: ["payer low"] } }));
+  writeFileSync(pusherHealth, JSON.stringify({ consecutiveFails: 9, lastError: "HTTP 401" }));
+  assert.deepEqual(w.notes(3_700_000), [], "not yet 10 minutes, not yet 10 failures");
+  writeFileSync(pusherHealth, JSON.stringify({ consecutiveFails: 10, lastError: "HTTP 401" }));
+  const out = w.notes(4_300_000);
+  assert.ok(out.some((x) => x.includes("keeper") && x.includes("payer low")) && out.some((x) => x.includes("pusher") && x.includes("HTTP 401")), out.join("; "));
+  writeFileSync(keeperHealth, JSON.stringify({ health: { code: 1, reasons: [] } }));
+  assert.ok(!w.notes(4_400_000).some((x) => x.includes("keeper")));
+});
+
+test("check-keys.mjs refuses a Mac key, an admin key and one key twice, before anything is uploaded", async (t) => {
+  const { spawnSync } = await import("node:child_process");
+  const dir = mkdtempSync(join(tmpdir(), "check-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const script = new URL("../../aws/scripts/check-keys.mjs", import.meta.url).pathname;
+  const vars = join(dir, "variables.tf"), man = join(dir, "manifest.json");
+  writeFileSync(vars, `variable "mac_pubkeys" {\n  type = list(string)\n  default = [\n    "${MAC.pub}",\n  ]\n}\n`);
+  writeFileSync(man, JSON.stringify({ funder: ADMIN.pub }));
+  const run = (keeper, pusher) => {
+    writeFileSync(join(dir, "keeper-keypair"), keeper.text); writeFileSync(join(dir, "pusher-keypair"), pusher.text);
+    return spawnSync(process.execPath, [script, dir, vars, man], { encoding: "utf8" });
+  };
+  assert.equal(run(KEEPER, PUSHER).status, 0);
+  for (const [k, p, why] of [[MAC, PUSHER, /key of the Mac/], [KEEPER, ADMIN, /admin, funder or upgrade/], [KEEPER, KEEPER, /already used/]]) {
+    const r = run(k, p);
+    assert.equal(r.status, 1); assert.match(r.stderr, why);
+    assert.ok(!(r.stdout + r.stderr).includes(k.text.slice(1, 40)));
+  }
 });

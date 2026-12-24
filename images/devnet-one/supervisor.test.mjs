@@ -20,9 +20,9 @@ test("a crash loop restarts alone: the other processes keep their pid", async ()
   await t.run(async () => {
     await until(() => t.st("keeper").pid && t.st("indexer").pid, "start");
     const before = [t.st("keeper").pid, t.st("indexer").pid];
-    await until(() => t.st("bad").restarts15m >= 4, "bad restarts");
+    await until(() => t.st("bad").restarts1h >= 4, "bad restarts");
     assert.deepEqual([t.st("keeper").pid, t.st("indexer").pid], before);
-    assert.equal(t.st("keeper").restarts15m + t.st("indexer").restarts15m, 0);
+    assert.equal(t.st("keeper").restarts1h + t.st("indexer").restarts1h, 0);
     assert.ok(t.sup.alerts().some((a) => a.startsWith("process=bad restarted")));
     assert.ok(!t.sup.alerts().some((a) => a.includes("process=keeper")));
   });
@@ -34,7 +34,7 @@ test("a dependent waits until the one-shot SUCCEEDED, however often it fails", a
   const { writeFileSync, rmSync } = await import("node:fs");
   const t = make([{ name: "restore", oneShot: true, cmd: node(`process.exit(require('fs').existsSync('${flag}')?0:1)`) }, { name: "indexer", after: ["restore"], cmd: forever }]);
   await t.run(async () => {
-    await until(() => t.st("restore").restarts15m >= 3, "restore retries");
+    await until(() => t.st("restore").restarts1h >= 3, "restore retries");
     assert.equal(t.st("indexer").pid, null);
     assert.equal(t.st("indexer").state, "waiting");
     writeFileSync(flag, ""); ok = true;
@@ -69,17 +69,22 @@ test("a failed liveness check restarts that process only, after its grace time a
     await until(() => t.st("indexer").pid && t.st("indexer").pid !== first, "restarted");
     assert.ok(checks >= 3);
     assert.equal(t.st("keeper").pid, keeper);
+    assert.ok(t.lines.some((l) => l.startsWith("ALERT devnet-one process=indexer was not alive")), "a liveness restart is said out loud");
   });
 });
 
 test("one good check resets the failure count", async () => {
   let n = 0;
   const t = make([{ name: "x", cmd: forever, alive: async () => ++n % 3 === 0, graceMs: 0, everyMs: 10, failures: 3 }]);
-  await t.run(async () => { await until(() => n > 12, "checks"); assert.equal(t.st("x").restarts15m, 0); });
+  await t.run(async () => { await until(() => n > 12, "checks"); assert.equal(t.st("x").restarts1h, 0); });
 });
 
 test("never two copies: the new one starts only after the old one is gone, also when it ignores SIGTERM", async () => {
-  const t = make([{ name: "keeper", cmd: node("process.on('SIGTERM',()=>{});setInterval(()=>{},1000);console.log('up')"), alive: async () => false, graceMs: 100, everyMs: 20, failures: 1, stopMs: 300 }]);
+  // the check fails only once the current copy has said "up", i.e. its SIGTERM handler is installed, however slow the machine is
+  let lines = [];
+  const alive = async () => lines.filter((l) => l === "[keeper] up").length < lines.filter((l) => l.startsWith("sup: keeper started")).length;
+  const t = make([{ name: "keeper", cmd: node("process.on('SIGTERM',()=>{});setInterval(()=>{},1000);console.log('up')"), alive, graceMs: 0, everyMs: 20, failures: 1, stopMs: 300 }]);
+  lines = t.lines;
   const overlaps = [];
   await t.run(async () => {
     const seen = [];
@@ -143,7 +148,17 @@ test("alerts name what is stuck, and nothing when all is well", async () => {
 test("a command that does not exist is retried, not fatal", async () => {
   const t = make([{ name: "tunnel", cmd: ["/nonexistent-binary"] }, { name: "keeper", cmd: forever }]);
   await t.run(async () => {
-    await until(() => t.st("tunnel").restarts15m >= 2, "retries");
+    await until(() => t.st("tunnel").restarts1h >= 2, "retries");
     assert.ok(t.st("keeper").pid);
+  });
+});
+
+test("slow restarts count over an hour, not 15 minutes", async () => {
+  const t = make([{ name: "pusher", cmd: forever }]);
+  await t.run(async () => {
+    await until(() => t.st("pusher").pid, "start");
+    const now = Date.now();
+    t.sup.procs.get("pusher").restarts = [now - 1_800_000, now - 1_200_000, now - 600_000]; // one every 10 minutes
+    assert.match(t.sup.alerts(now)[0], /process=pusher restarted 3 times/);
   });
 });
