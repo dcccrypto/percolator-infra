@@ -57,6 +57,7 @@ export function makeGateway(opts = {}) {
     sigWsWaitMs: opts.sigWsWaitMs ?? 3000,   // with the websocket up: "not yet" is answered locally for at most this long after the send, then polls go upstream again
     sigLocalMs: opts.sigLocalMs ?? 3000,     // a confirmed (not finalized) answer built from the notification is served for at most this long, then upstream answers (finalized)
     gpaSupersetMs: opts.gpaSupersetMs ?? 20_000, // one upstream getProgramAccounts(program, dataSize) serves every per-market memcmp variant of it for this long
+    acctAdmitReads: opts.acctAdmitReads ?? 3, acctAdmitWindowMs: opts.acctAdmitWindowMs ?? 120_000, acctEvictIdleMs: opts.acctEvictIdleMs ?? 30_000, clockWaitMs: opts.clockWaitMs ?? 400,
     acctMax: opts.acctMax ?? num("GW_ACCT_MAX", 200), // most accounts kept subscribed (the free endpoint allows 250 subscriptions per connection in total)
     acctVerifyMs: opts.acctVerifyMs ?? 30_000, // a cached account is served only if a real HTTP read confirmed it this recently (a lost subscription can never freeze a value for longer)
     acctIdleMs: opts.acctIdleMs ?? 180_000,  // an account nobody read for this long is unsubscribed
@@ -159,6 +160,7 @@ export function makeGateway(opts = {}) {
   // ---- websocket plane (one connection to the primary, non-keyed upstream) ----
   const wsp = { ws: null, up: false, confirmedSlot: 0, confirmedAt: 0, rootSlot: 0, rootAt: 0, nextId: 1, reqs: new Map(), subSig: new Map(), retryMs: 1000, retryTimer: null, openedAt: 0, reconnects: 0, notifs: 0, lastErr: "" };
   const clockBySlot = new Map(); // bank slot -> Clock sysvar unix_timestamp (what getBlockTime answers), from accountSubscribe on the Clock sysvar
+  const clockWaiters = new Map(); // slot -> [fn(ts)]
   const CLOCK_ID = "SysvarC1ock11111111111111111111111111111111";
   const sigs = new Map(); // signature -> { sentAt, subscribed, notif: { at, slot, err } | null }
   const wsUrlKeyed = () => { try { return cfg.wsUrlFile ? (fs.readFileSync(cfg.wsUrlFile, "utf8").split(/\r?\n/)[0].trim() || null) : null; } catch { return null; } };
@@ -172,6 +174,7 @@ export function makeGateway(opts = {}) {
     const t = cfg.now();
     if (j.id !== undefined && j.method === undefined) {
       const tag = wsp.reqs.get(j.id); wsp.reqs.delete(j.id);
+      if (tag?.k === "clock" && typeof j.result === "number") wsp.clockSub = j.result;
       if (tag?.k === "acct" && typeof j.result === "number") acctOnAck(tag.key, j.result);
       if (tag?.k === "acct" && j.error) { accts.delete(tag.key); wsp.acctFullUntil = t + 60_000; acctStat.refused++; if (acctStat.refused === 1 || acctStat.refused % 50 === 0) cfg.log(`wsAccounts: subscription refused (${String(j.error.message).slice(0, 70)}); no new account subscriptions for 60 s`); }
       if (tag?.k === "sig" && typeof j.result === "number") { wsp.subSig.set(j.result, tag.sig); const r = sigs.get(tag.sig); if (r) r.subscribed = true; }
@@ -181,11 +184,11 @@ export function makeGateway(opts = {}) {
     if (j.method === "slotsUpdatesNotification" && res) {
       if (res.type === "optimisticConfirmation" && typeof res.slot === "number" && res.slot >= wsp.confirmedSlot) { wsp.confirmedSlot = res.slot; wsp.confirmedAt = t; }
       else if (res.type === "root" && typeof res.slot === "number" && res.slot >= wsp.rootSlot) { wsp.rootSlot = res.slot; wsp.rootAt = t; }
-    } else if (j.method === "accountNotification" && accSubId.has(j.params?.subscription)) {
+    } else if (j.method === "accountNotification" && accSubId.has(j.params?.subscription) && j.params.subscription !== wsp.clockSub) {
       acctOnNote(j.params.subscription, res);
     } else if (j.method === "accountNotification" && res?.value?.data?.[0]) {
       const b = Buffer.from(res.value.data[0], "base64");
-      if (b.length >= 40) { const slot = Number(b.readBigUInt64LE(0)), ts = Number(b.readBigInt64LE(32)); if (Number.isSafeInteger(slot) && ts > 1_000_000_000) { clockBySlot.set(slot, ts); if (clockBySlot.size > 4096) clockBySlot.delete(clockBySlot.keys().next().value); } }
+      if (b.length >= 40) { const slot = Number(b.readBigUInt64LE(0)), ts = Number(b.readBigInt64LE(32)); if (Number.isSafeInteger(slot) && ts > 1_000_000_000) { wsp.clockNotes = (wsp.clockNotes ?? 0) + 1; wsp.clockAt = cfg.now(); wsp.clockSlot = slot; clockBySlot.set(slot, ts); const cw = clockWaiters.get(slot); if (cw) { clockWaiters.delete(slot); for (const f of cw) f(ts); } if (clockBySlot.size > 4096) clockBySlot.delete(clockBySlot.keys().next().value); } }
     } else if (j.method === "signatureNotification" && res) {
       const sig = wsp.subSig.get(j.params.subscription); wsp.subSig.delete(j.params.subscription); wsp.notifs++;
       const r = sig && sigs.get(sig); if (r) { r.notif = { at: t, slot: res.context?.slot ?? 0, err: res.value?.err ?? null }; if (!r.notif.err && cfg.sigAuditEvery > 0 && ++sigAudit.n % cfg.sigAuditEvery === 0) setTimeout(() => sigAuditRun(sig, r.notif.slot), cfg.sigAuditDelayMs); }
@@ -228,19 +231,25 @@ export function makeGateway(opts = {}) {
   // The answer's context slot is max(last confirmed slot - 1, newest slot among the accounts): never claimed newer than what the websocket has delivered.
   const accts = new Map(); // key -> { value, slot, ackAt, subId, seeded, verifiedAt, lastUse, pending }
   const accSubId = new Map(); // subscription id -> key
-  const acctStat = { refused: 0, partial: 0, notes: 0, changed: 0, served: 0, seeded: 0, reseeds: 0, reseedDiff: 0, missed: 0, delivered: 0, evicted: 0, subscribed: 0 };
+  const acctStat = { sharedId: 0, notAdmitted: 0, full: 0, refused: 0, partial: 0, notes: 0, changed: 0, served: 0, seeded: 0, reseeds: 0, reseedDiff: 0, missed: 0, delivered: 0, evicted: 0, subscribed: 0 };
   const acctSig = (v) => [v.data?.[0], v.lamports, v.owner, v.executable, String(v.rentEpoch?.rawJSON ?? v.rentEpoch ?? ""), v.space ?? ""].join("|");
   const acctShape = (params, single) => {
     const keys = single ? [params?.[0]] : params?.[0], o = params?.[1];
     if (!Array.isArray(keys) || keys.length === 0 || keys.length > 100 || !keys.every((k) => typeof k === "string" && k.length >= 32 && k.length <= 44)) return null;
     if (!o || typeof o !== "object" || params.length !== 2 || o.encoding !== "base64" || o.commitment !== "confirmed" || Object.keys(o).some((k) => k !== "encoding" && k !== "commitment")) return null;
+    if (keys.includes(CLOCK_ID)) return null; // the gateway's own clock subscription has the same (account, params): the server hands out ONE id for both
     return keys;
   };
+  const acctSeen = new Map(); // key -> { n, at }: reads of keys that are not subscribed (bulk scans must not churn the subscriptions)
   const acctSubscribe = (key) => {
     if (accts.has(key) || cfg.now() < (wsp.acctFullUntil ?? 0)) return;
-    if (accts.size >= cfg.acctMax) { // evict the least recently used
+    const t = cfg.now(); let sn = acctSeen.get(key);
+    if (!sn || t - sn.at > cfg.acctAdmitWindowMs) sn = { n: 0, at: t }; sn.n++; acctSeen.set(key, sn);
+    if (acctSeen.size > 20_000) { for (const [k, v] of acctSeen) if (t - v.at > cfg.acctAdmitWindowMs) acctSeen.delete(k); if (acctSeen.size > 20_000) acctSeen.clear(); }
+    if (sn.n < cfg.acctAdmitReads) { acctStat.notAdmitted++; return; }
+    if (accts.size >= cfg.acctMax) { // evict the least recently used, only if nobody read it for acctEvictIdleMs
       let old = null; for (const [k, e] of accts) if (!old || e.lastUse < accts.get(old).lastUse) old = k;
-      if (old && cfg.now() - accts.get(old).lastUse > 5000) acctDrop(old, true); else return;
+      if (old && t - accts.get(old).lastUse > cfg.acctEvictIdleMs) acctDrop(old, true); else { acctStat.full++; return; }
     }
     accts.set(key, { value: null, slot: 0, ackAt: 0, subId: null, seeded: false, verifiedAt: 0, lastUse: cfg.now(), pending: null });
     acctStat.subscribed++;
@@ -282,7 +291,11 @@ export function makeGateway(opts = {}) {
       e.verifiedAt = t;
     });
   };
-  const acctOnAck = (key, subId) => { const e = accts.get(key); if (!e) { if (wsp.up) wsSend("accountUnsubscribe", [subId], { k: "unsub" }); return; } e.subId = subId; e.ackAt = cfg.now(); accSubId.set(subId, key); };
+  const acctOnAck = (key, subId) => {
+    const e = accts.get(key);
+    // the server returns the same id for an identical subscription: an id someone else holds (the clock, another key) is never owned or unsubscribed here
+    if (subId === wsp.clockSub || accSubId.has(subId) || wsp.subSig.has(subId)) { if (e) { accts.delete(key); acctStat.sharedId++; } return; }
+    if (!e) { if (wsp.up) wsSend("accountUnsubscribe", [subId], { k: "unsub" }); return; } e.subId = subId; e.ackAt = cfg.now(); accSubId.set(subId, key); };
   const acctOnNote = (subId, res) => {
     const key = accSubId.get(subId), e = key && accts.get(key); if (!e || !res?.value || typeof res.context?.slot !== "number") return;
     const slot = res.context.slot, v = res.value; acctStat.notes++;
@@ -401,6 +414,13 @@ export function makeGateway(opts = {}) {
       const gs = gpaShape(params);
       if (gs) { gpaLocal(lab, gs).then((r) => { if (r !== undefined) { st.local[method] = (st.local[method] ?? 0) + 1; win(lab, method, "loc"); resolve({ result: r }); } else submit(lab, method, params, true).then(resolve); }, () => submit(lab, method, params, true).then(resolve)); return; }
     }
+    if (method === "getBlockTime" && !noSuperset && feat.wsClock && feat.ws && wsHealthy() && params?.length === 1 && Number.isSafeInteger(params[0]) && !clockBySlot.has(params[0]) && params[0] <= wsp.confirmedSlot + 1 && params[0] > wsp.confirmedSlot - 3) {
+      // the newest slot: its Clock notification trails the slot event by a few ms; wait for it instead of an upstream call
+      const slot = params[0];
+      new Promise((res) => { const l = clockWaiters.get(slot) ?? []; l.push(res); clockWaiters.set(slot, l); setTimeout(() => { const cur = clockWaiters.get(slot); if (cur) { const i = cur.indexOf(res); if (i >= 0) cur.splice(i, 1); if (!cur.length) clockWaiters.delete(slot); } res(undefined); }, cfg.clockWaitMs); })
+        .then((ts) => { if (ts !== undefined) { st.local[method] = (st.local[method] ?? 0) + 1; win(lab, method, "loc"); resolve({ result: ts }); } else submit(lab, method, params, true).then(resolve); });
+      return;
+    }
     let acctKeys = null;
     if (feat.wsAccounts && feat.ws && wsHealthy() && (method === "getMultipleAccounts" || method === "getAccountInfo")) {
       acctKeys = acctShape(params, method === "getAccountInfo");
@@ -463,7 +483,7 @@ export function makeGateway(opts = {}) {
     const per = {}, up = st.win.filter((w) => w[3] === "up").length;
     for (const w of st.win) { const k = w[2]; per[k] ??= { in: 0, up: 0, hit: 0, co: 0, loc: 0 }; per[k][w[3]]++; }
     return { at: new Date(t).toISOString(), ...st, win: undefined, queue: queue.length, inflight, upstreamPerSec60: +(up / 60).toFixed(2), clientPerSec60: +(st.win.filter((w) => w[3] === "in").length / 60).toFixed(2),
-      perMethod60: per, ws: { wanted: wsWanted(), up: wsp.up, healthy: wsHealthy(), confirmedSlot: wsp.confirmedSlot, confirmedAgeMs: wsp.confirmedAt ? t - wsp.confirmedAt : null, reconnects: wsp.reconnects, sigWatched: sigs.size, clockSlots: clockBySlot.size, gpa: { ...gpaStat, keys: gpaSup.size }, acct: { live: [...accts.values()].filter((e) => e.seeded).length, subscribed: accts.size, ...acctStat }, sigNotifs: wsp.notifs, sigAudit: { ...sigAudit }, lastErr: wsp.lastErr }, features: { ...feat }, upstreams: ups.map((u) => ({ host: hostOf(u.url), keyed: !!u.keyed, rate: u.rate, calls: u.calls, n429: u.n429, down: t < u.downUntil, paused: t < u.pauseUntil, why: u.why, labels: u.labels ? [...u.labels] : "all" })), cfg: { rate: cfg.rate, methodRate: cfg.methodRate, inflight: cfg.maxInflight, sockets: cfg.maxSockets } };
+      perMethod60: per, ws: { wanted: wsWanted(), up: wsp.up, healthy: wsHealthy(), confirmedSlot: wsp.confirmedSlot, confirmedAgeMs: wsp.confirmedAt ? t - wsp.confirmedAt : null, reconnects: wsp.reconnects, sigWatched: sigs.size, clockSlots: clockBySlot.size, clockNotes: wsp.clockNotes ?? 0, clockAgeMs: wsp.clockAt ? t - wsp.clockAt : null, clockSub: wsp.clockSub ?? null, gpa: { ...gpaStat, keys: gpaSup.size }, acct: { live: [...accts.values()].filter((e) => e.seeded).length, subscribed: accts.size, ...acctStat }, sigNotifs: wsp.notifs, sigAudit: { ...sigAudit }, lastErr: wsp.lastErr }, features: { ...feat }, upstreams: ups.map((u) => ({ host: hostOf(u.url), keyed: !!u.keyed, rate: u.rate, calls: u.calls, n429: u.n429, down: t < u.downUntil, paused: t < u.pauseUntil, why: u.why, labels: u.labels ? [...u.labels] : "all" })), cfg: { rate: cfg.rate, methodRate: cfg.methodRate, inflight: cfg.maxInflight, sockets: cfg.maxSockets } };
   };
   const server = http.createServer((req, res) => {
     if (req.method === "GET" && req.url === "/stats") { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(stats())); return; }

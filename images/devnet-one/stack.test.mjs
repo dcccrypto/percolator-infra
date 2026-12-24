@@ -1,0 +1,134 @@
+// The process table and the secret files of the one-container stack. Runs as a normal user (ownership is checked by smoke.sh in the image).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
+import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { gzipSync } from "node:zlib";
+import { adminKeys, base58, buildStack, fileFresh, indexerAlive, pubkeyOf, SECRET_ENV, UID } from "./stack.mjs";
+
+const key = () => {
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const seed = privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32), pub = publicKey.export({ format: "der", type: "spki" }).subarray(-32);
+  return { text: JSON.stringify([...seed, ...pub]), pub: base58(pub) };
+};
+const KEEPER = key(), PUSHER = key(), ADMIN = key(), MAC = key();
+const gz = (s) => gzipSync(s).toString("base64");
+const manifest = (extra = {}) => gz(JSON.stringify({ network: "devnet", genesisHash: "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG", protocolOwner: "OwnerX", programs: { percolator: { id: "P", upgradeAuthority: ADMIN.pub } }, ...extra }));
+const env = (over = {}) => ({
+  MANIFEST_GZ_B64: manifest(), LITESTREAM_GZ_B64: gz("dbs: []\n"), GW_UPSTREAMS: "http://127.0.0.1:9", KEEPER_KEYPAIR: KEEPER.text, KEEPER_PUBKEY: KEEPER.pub,
+  PUSHER_KEYPAIR: PUSHER.text, PUSHER_PUBKEY: PUSHER.pub, DENY_PUBKEYS: MAC.pub, HERMES_KEY: "hermes-secret-0123456789", TUNNEL_TOKEN: "tunnel-secret-0123456789",
+  AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: "/v2/credentials/abc", ...over,
+});
+const build = (t, e = env()) => {
+  const root = mkdtempSync(join(tmpdir(), "stack-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const out = buildStack(e, { run: join(root, "run"), data: join(root, "data"), tmp: join(root, "tmp"), app: "/app" });
+  return { ...out, root, spec: (n) => out.specs.find((s) => s.name === n) };
+};
+
+test("addresses: base58 and the key derivation", () => {
+  assert.equal(base58(new Uint8Array(32)), "1".repeat(32));
+  assert.equal(pubkeyOf(KEEPER.text), KEEPER.pub);
+  const a = JSON.parse(KEEPER.text); a[40] ^= 1;
+  assert.throws(() => pubkeyOf(JSON.stringify(a)), /do not match/);
+  assert.throws(() => pubkeyOf("[1,2,3]"), /64 bytes/);
+  assert.throws(() => pubkeyOf("secret"), /not JSON/);
+});
+
+test("the processes of the stack, and what waits for what", (t) => {
+  const s = build(t);
+  assert.deepEqual(s.specs.map((x) => x.name).sort(), ["gateway", "indexer", "keeper", "litestream", "pusher", "restore", "tunnel"]);
+  assert.deepEqual(s.spec("indexer").after, ["restore", "gateway"]);
+  assert.deepEqual(s.spec("litestream").after, ["restore"]);
+  assert.deepEqual(s.spec("keeper").after, ["gateway"]);
+  assert.ok(s.spec("restore").oneShot);
+  assert.ok(s.spec("litestream").stopPhase > s.spec("indexer").stopPhase, "the copy outlives the writer");
+  assert.ok(Math.max(...s.specs.map((x) => (x.stopMs ?? 20_000))) + 20_000 + 20_000 + 30_000 <= 110_000, "a stop fits into the task's stopTimeout");
+});
+
+test("secrets: one 0400 file for the one process that needs it, never in an environment or a command line", (t) => {
+  const e = env({ RPC_URLS: "https://rpc.example/v2/abcdefghijklmnopqrstuvwxyz", SENTRY_DSN: "https://k@sentry.example/1" }), s = build(t, e);
+  const f = (p) => join(s.root, "run/secrets", p);
+  const want = { "keeper/keypair.json": KEEPER.text, "pusher/keypair.json": PUSHER.text, "pusher/hermes.key": e.HERMES_KEY, "tunnel/tunnel.token": e.TUNNEL_TOKEN, "gateway/rpc.urls": e.RPC_URLS };
+  for (const [p, v] of Object.entries(want)) {
+    assert.equal(readFileSync(f(p), "utf8"), v, p);
+    assert.equal(statSync(f(p)).mode & 0o777, 0o400, p);
+    assert.equal(statSync(f(p.split("/")[0])).mode & 0o777, 0o700, p);
+  }
+  const visible = JSON.stringify(s.specs.map((x) => [x.cmd, x.env]));
+  for (const n of SECRET_ENV) if (e[n]) assert.ok(!visible.includes(e[n]), `${n} is in an environment or command line`);
+  for (const x of s.specs) {
+    for (const v of Object.values(x.env)) if (v.startsWith(join(s.root, "run/secrets"))) assert.ok(v.startsWith(f(`${x.name}/`)), `${x.name} is pointed at another process's secret`);
+    assert.equal(x.uid, x.name === "restore" || x.name === "litestream" ? UID.indexer : UID[x.name]);
+  }
+  for (const n of SECRET_ENV) if (e[n]) assert.ok(s.secrets.includes(e[n]), `${n} is not redacted`);
+  assert.ok(s.secrets.includes("abcdefghijklmnopqrstuvwxyz"), "the key inside an RPC url is redacted too");
+});
+
+test("only the database copy gets the task role's credentials", (t) => {
+  const s = build(t);
+  for (const x of s.specs) assert.equal("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI" in x.env, x.name === "restore" || x.name === "litestream", x.name);
+});
+
+test("nothing signs unless LIVE=on", (t) => {
+  for (const [value, live] of [[undefined, false], ["off", false], ["on", true]]) {
+    const s = build(t, env(value ? { LIVE: value } : {}));
+    for (const n of ["keeper", "pusher"]) assert.equal(s.spec(n).cmd.includes("--live"), live, `${n} LIVE=${value}`);
+  }
+  assert.throws(() => build(t, env({ LIVE: "1" })), /LIVE is on or off/);
+});
+
+test("a key of the Mac, an admin key, another key or a shared key is refused; the rest still runs", (t) => {
+  const refused = (over) => build(t, env(over)).spec("keeper").refused;
+  assert.equal(refused({}), null);
+  assert.match(refused({ KEEPER_KEYPAIR: MAC.text, KEEPER_PUBKEY: MAC.pub }), /key of the Mac/);
+  assert.match(refused({ KEEPER_KEYPAIR: ADMIN.text, KEEPER_PUBKEY: ADMIN.pub }), /admin, funder or upgrade/);
+  assert.match(refused({ KEEPER_PUBKEY: PUSHER.pub }), /settings expect/);
+  assert.match(build(t, env({ PUSHER_KEYPAIR: KEEPER.text, PUSHER_PUBKEY: KEEPER.pub })).spec("pusher").refused, /already used/);
+  assert.match(build(t, env({ PUSHER_KEYPAIR: MAC.text, PUSHER_PUBKEY: MAC.pub })).spec("pusher").refused, /key of the Mac/);
+  const s = build(t, env({ KEEPER_KEYPAIR: "garbage" }));
+  assert.match(s.spec("keeper").refused, /not JSON/);
+  assert.equal(s.spec("indexer").refused, undefined);
+});
+
+test("admin keys are read from the manifest", () => {
+  const m = { protocolOwner: "a", funder: "b", faucet: "c", relayRegistrar: "d", programs: { x: { upgradeAuthority: "e" } }, markets: { BTC: { guardian: "f", admin: "g", market: "no" } }, pythFeeds: { BTC: { owner: "no2" } } };
+  assert.deepEqual([...adminKeys(m)].sort(), ["a", "b", "c", "d", "e", "f", "g"]);
+});
+
+test("long-tail pushers: off by default; on only with a manifest that names the program", (t) => {
+  assert.equal(build(t).spec("pushfeed"), undefined);
+  assert.throws(() => build(t, env({ PUSHFEED: "on" })), /names no pushfeed program/);
+  const own = key();
+  const s = build(t, env({ PUSHFEED: "on", MANIFEST_GZ_B64: manifest({ programs: { pushfeed: { id: "F" } } }), PUSHFEED_KEYPAIR: own.text, PUSHFEED_PUBKEY: own.pub, PFP_PROGRAM_ID: "F", PFP_SET: "S" }));
+  assert.equal(s.spec("pushfeed").refused, null);
+  assert.equal(s.spec("pushfeed").env.PFP_PROGRAM_ID, "F");
+  assert.ok(!s.spec("pushfeed").cmd.includes("--live"));
+});
+
+test("devnet only", (t) => {
+  assert.throws(() => build(t, env({ MANIFEST_GZ_B64: manifest({ genesisHash: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" }) })), /devnet only/);
+  assert.throws(() => build(t, env({ MANIFEST_GZ_B64: manifest({ network: "mainnet-beta" }) })), /devnet only/);
+});
+
+test("liveness: a slow first indexer pass is alive, a silent keeper is not", (t) => {
+  assert.equal(indexerAlive('{"lastPassAgeSec":null,"ok":false}'), true);
+  assert.equal(indexerAlive('{"lastPassAgeSec":1700,"ok":false}'), true);
+  assert.equal(indexerAlive('{"lastPassAgeSec":1801}'), false);
+  const dir = mkdtempSync(join(tmpdir(), "fresh-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const f = join(dir, "health.json"), alive = fileFresh(f, 60_000);
+  assert.equal(alive({ startedAt: Date.now() }), true, "just started, no file yet");
+  assert.equal(alive({ startedAt: Date.now() - 61_000 }), false);
+  writeFileSync(f, "{}");
+  assert.equal(alive({ startedAt: Date.now() - 61_000 }), true);
+  utimesSync(f, new Date(Date.now() - 61_000), new Date(Date.now() - 61_000));
+  assert.equal(alive({ startedAt: Date.now() - 120_000 }), false);
+});
+
+test("the restart rules of each process", (t) => {
+  const s = build(t);
+  assert.ok(s.spec("indexer").graceMs >= 300_000 && s.spec("indexer").failures >= 5);
+  assert.ok(s.spec("keeper").graceMs >= 300_000 && s.spec("keeper").alive);
+});

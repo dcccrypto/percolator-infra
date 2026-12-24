@@ -1,62 +1,102 @@
 #!/usr/bin/env python3
-"""Does the test suite notice when a safety property is removed? Each mutant changes one line in a temp copy and must make `tofu test` fail.
-Four run at a time and share one provider cache; `mutants.py 2/4` runs the second quarter. Exit 1 when a mutant survives, its site is missing, or the unchanged copy does not pass."""
+"""Do the tests notice when a safety property is removed? Each mutant changes one place in a temp copy and must make the tests fail:
+`tofu test` for a change in the plan, `node --test` for a change in the container's supervisor. Four run at a time; `mutants.py 2/4` runs the
+second quarter. Exit 1 when a mutant survives, its site is missing, or an unchanged copy does not pass."""
 import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-S, M = "aws/devnet/main.tf", "aws/modules/task/main.tf"
+S, V = "aws/devnet/main.tf", "aws/devnet/variables.tf"
+P, T = "images/devnet-one/supervisor.mjs", "images/devnet-one/stack.mjs"
 MUTANTS = [
-    ("control (unchanged)", S, "", ""),
-    ("both hosts in one zone allowed", "aws/devnet/variables.tf", "length(distinct(values(var.azs))) == 2", "true"),
-    ("another Region allowed", "aws/devnet/variables.tf", "^eu-west-2[abc]$", "^eu-west-[12][abc]$"),
-    ("unpinned images allowed", S, "@sha256:[0-9a-f]{64}$", "."),
-    ("shared keeper key allowed", S, 'var.host["a"].fee_payer != var.host["b"].fee_payer', "true"),
-    ("keeper without a portfolio allowed", S, "length(var.host[h].liq_portfolios) > 0", "true"),
-    ("a pusher failure stops the keeper", S, "essential    = false # its failure", "essential    = true # its failure"),
-    ("a monitor failure stops the keeper", S, "image        = var.monitor_image\n    essential    = false", "image        = var.monitor_image\n    essential    = true"),
-    ("keeper health depends on the feed", S, "health       = local.keeper_alive", "health       = \"fetch('http://127.0.0.1:8080/health')\""),
-    ("a slow RPC restarts the indexer", S, "health       = local.indexer_alive", "health       = \"fetch('http://127.0.0.1:8791/health').then(r=>process.exit(r.ok?0:1))\""),
-    ("indexer starts before the restore", S, 'after        = { restore = "SUCCESS", gateway = "HEALTHY" }', 'after        = { gateway = "HEALTHY" }'),
+    ("control: tofu (unchanged)", S, "", ""),
+    ("control: node (unchanged)", P, "", ""),
+    # --- the plan
+    ("both subnets in one zone allowed", V, "length(distinct(values(var.azs))) == 2", "true"),
+    ("another Region allowed", V, "^eu-west-2[abc]$", "^eu-west-[12][abc]$"),
+    ("unpinned image allowed", S, "@sha256:[0-9a-f]{64}$", "."),
+    ("keeper and pusher share a key", S, "var.keeper_pubkey != var.pusher_pubkey", "true"),
+    ("a Mac key allowed", S, "!contains(var.mac_pubkeys, var.keeper_pubkey)", "true"),
+    ("an admin key allowed", S, "!contains(local.admin_keys, var.keeper_pubkey)", "true"),
+    ("keeper without a portfolio allowed", S, "length(var.liq_portfolios) > 0", "true"),
+    ("a Mac portfolio allowed", S, "length(setintersection(var.liq_portfolios, var.mac_portfolios)) == 0", "true"),
+    ("running without an alert address", S, "!var.run || var.alert_email != null", "var.run == var.run"),
+    ("long-tail pushers without their program", S, "can(local.m.programs.pushfeed) && can(", "can("),
+    ("long-tail pushers on by default", V, 'variable "longtail_pushers" {\n  type     = bool\n  default  = false', 'variable "longtail_pushers" {\n  type     = bool\n  default  = true'),
+    ("signs by default", V, 'variable "live" {\n  type     = bool\n  default  = false', 'variable "live" {\n  type     = bool\n  default  = true'),
+    ("two tasks at once during a deploy", S, "deployment_maximum_percent         = 100", "deployment_maximum_percent         = 200"),
+    ("health check on the indexer", S, "require('fs').statSync('/run/sup/heartbeat').mtimeMs<60000?0:1", "fetch('http://127.0.0.1:8791/health').then(r=>r.ok?0:1)"),
     ("a dead task raises no alarm", S, 'treat_missing_data  = "breaching"', 'treat_missing_data  = "notBreaching"'),
+    ("a stuck process raises no alarm", S, 'pattern        = "\\"ALERT devnet-one\\""', 'pattern        = "\\"NOTHING\\""'),
+    ("budget counts credits", S, "include_credit = false", "include_credit = true"),
     ("extra egress port", S, 'tunnel_udp = "udp:7844" }', 'tunnel_udp = "udp:7844", ssh = "tcp:22" }'),
-    ("secrets given to every container", M, "      logConfiguration       = local.log[c]\n", "      logConfiguration       = local.log[c]\n      secrets                = local.init.secrets\n"),
-    ("secret volume writable", M, 'containerPath = "/run/secrets", readOnly = true', 'containerPath = "/run/secrets", readOnly = false'),
-    ("containers keep capabilities", M, 'drop = ["ALL"]', 'drop = ["NET_RAW"]'),
-    ("no restart in place", M, "restartPolicy = { enabled = true", "restartPolicy = { enabled = false"),
-    ("logs kept 30 days", "aws/devnet/variables.tf", "[1, 3, 5, 7, 14]", "[1, 3, 5, 7, 14, 30]"),
+    ("root filesystem writable", S, "readonlyRootFilesystem = true", "readonlyRootFilesystem = false"),
+    ("keeps raw network capability", S, '"NET_RAW", ', ""),
+    ("a secret as a plain setting", S, 'LIVE              = var.live ? "on" : "off"', 'HERMES_KEY = "x"\n      LIVE              = var.live ? "on" : "off"'),
+    ("reads every parameter", S, "Resource = sort(values(local.secret_arns))", 'Resource = ["arn:aws:ssm:eu-west-2:${var.account_id}:parameter/*"]'),
+    ("the container may read parameters", S, '{ Effect = "Allow", Action = ["s3:ListBucket",', '{ Effect = "Allow", Action = ["ssm:GetParameters"], Resource = ["*"] },\n      { Effect = "Allow", Action = ["s3:ListBucket",'),
+    ("logs kept 30 days", V, "[1, 3, 5, 7, 14]", "[1, 3, 5, 7, 14, 30]"),
+    # --- inside the container
+    ("a process that ends is not restarted", P, 'p.state === "backoff" && now >= p.nextAt', "false"),
+    ("one failure stops everything", P, "    p.child = null; p.lastExit = why; p.since = now;", "    p.child = null; p.lastExit = why; p.since = now;\n    if (!this.stopping && code !== 0) void this.stop();"),
+    ("a new copy does not wait for the old one", P, "          if (p.failures >= spec.failures) { this.log(", "          if (p.failures >= spec.failures) { p.state = \"backoff\"; p.nextAt = 0; this.log("),
+    ("children inherit the environment", P, "env: spec.env ?? {}", "env: { ...process.env, ...spec.env }"),
+    ("logs not redacted", P, "const out = (line) => this.log(`[${name}] ${this.redact(line)}`);", "const out = (line) => this.log(`[${name}] ${line}`);"),
+    ("a dependent does not wait", P, "#depsReady(p) { return (p.spec.after ?? []).every((d) => this.procs.get(d).everReady); }", "#depsReady(p) { return true; }"),
+    ("stopped all at once", P, "(p.spec.stopPhase ?? 0) === phase", "true"),
+    ("indexer starts before the restore", T, 'after: ["restore", "gateway"]', 'after: ["gateway"]'),
+    ("copy starts before the restore", T, 'name: "litestream", uid: UID.indexer, after: ["restore"]', 'name: "litestream", uid: UID.indexer'),
+    ("a slow first pass restarts the indexer", T, "h.lastPassAgeSec === null || h.lastPassAgeSec < 1800", "h.lastPassAgeSec !== null && h.lastPassAgeSec < 1800"),
+    ("keeper liveness ignores its file", T, "return Date.now() - Math.max(t, startedAt) < maxAgeMs;", "return true;"),
+    ("secret files readable by all", T, "file(join(d, name), value, 0o400, UID[proc])", "file(join(d, name), value, 0o444, UID[proc])"),
+    ("secret directory open", T, "const d = dir(join(secretRoot, proc), 0o700);", "const d = dir(join(secretRoot, proc), 0o755);"),
+    ("a Mac key runs", T, "if (deny.has(pub)) return", "if (false) return"),
+    ("an admin key runs", T, "if (admin.has(pub)) return", "if (false) return"),
+    ("two processes share a key", T, "if (others.includes(pub)) return", "if (false) return"),
+    ("every process gets the role's credentials", T, 'const base = { PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",', 'const base = { AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ?? "", PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",'),
+    ("signs although off", T, 'const live = liveText === "on" ? ["--live"] : [];', 'const live = ["--live"];'),
 ]
 ENV = {**os.environ, "TF_PLUGIN_CACHE_DIR": os.environ.get("TF_PLUGIN_CACHE_DIR", str(pathlib.Path.home() / ".cache/tofu-plugins"))}
-CMD = ["tofu", "test", "-no-color", "-var-file=devnet.tfvars", "-var-file=tests/running.tfvars", "-var", "account_id=000000000000"]
+TOFU = ["tofu", "test", "-no-color", "-var-file=devnet.tfvars", "-var-file=tests/running.tfvars", "-var", "account_id=000000000000"]
 
 
 def one(m):
     name, file, old, new = m
     with tempfile.TemporaryDirectory() as t:
         t = pathlib.Path(t)
-        for d in ("aws", "hosts"):
+        for d in ("aws", "hosts", "images"):
             shutil.copytree(ROOT / d, t / d, ignore=shutil.ignore_patterns(".terraform"))
         p = t / file
         text = p.read_text()
         if old not in text:
             return name, "SITE-MISSING"
         p.write_text(text.replace(old, new, 1))
+        if file.startswith("images/"):
+            tests = sorted(str(x) for x in (t / "images/devnet-one").glob("*.test.mjs"))
+            try:
+                r = subprocess.run(["node", "--test", "--test-force-exit", "--test-timeout=20000", *tests], cwd=t, capture_output=True, text=True, timeout=180)
+            except subprocess.TimeoutExpired:
+                return name, "BROKEN (tests hang)"
+            asserted = "AssertionError" in r.stdout or "ERR_ASSERTION" in r.stdout
+            return name, "passes" if r.returncode == 0 else "killed" if asserted else "BROKEN (no assertion failed) " + r.stdout[-600:]
         cwd = t / "aws/devnet"
         i = subprocess.run(["tofu", "init", "-backend=false", "-input=false"], cwd=cwd, env=ENV, capture_output=True, text=True)
         if i.returncode:
             return name, "INIT-FAILED " + i.stderr[-300:]
-        r = subprocess.run(CMD, cwd=cwd, env=ENV, capture_output=True, text=True)
-        assertion = "Test assertion failed" in r.stdout + r.stderr or "Missing expected failure" in r.stdout + r.stderr
-        return name, "passes" if r.returncode == 0 else "killed" if assertion else "BROKEN (no assertion failed) " + (r.stdout + r.stderr)[-300:]
+        r = subprocess.run(TOFU, cwd=cwd, env=ENV, capture_output=True, text=True)
+        # a guard of the plan firing in a run that must pass counts too; a syntax or provider error does not
+        asserted = any(x in r.stdout + r.stderr for x in ("Test assertion failed", "Missing expected failure", "Resource precondition failed"))
+        return name, "passes" if r.returncode == 0 else "killed" if asserted else "BROKEN (no assertion failed) " + (r.stdout + r.stderr)[-300:]
 
 
 pathlib.Path(ENV["TF_PLUGIN_CACHE_DIR"]).mkdir(parents=True, exist_ok=True)
 part, parts = map(int, (sys.argv[1] if len(sys.argv) > 1 else "1/1").split("/"))
-todo = MUTANTS[1:][part - 1::parts]
+todo = MUTANTS[2:][part - 1::parts]
 bad = 0
-first = one(MUTANTS[0])  # alone, so that the provider cache is filled once
-print(f"{first[1]:8} {first[0]}", flush=True)
-if first[1] != "passes":
-    sys.exit(1)
+for control in MUTANTS[:2]:  # alone, so that the provider cache is filled once
+    verdict = one(control)[1]
+    print(f"{verdict:8} {control[0]}", flush=True)
+    if verdict != "passes":
+        sys.exit(1)
 with concurrent.futures.ThreadPoolExecutor(4) as ex:
     for name, verdict in ex.map(one, todo):
         print(f"{'SURVIVED' if verdict == 'passes' else verdict:8} {name}", flush=True)

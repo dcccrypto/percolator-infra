@@ -1,124 +1,86 @@
+# Devnet on AWS London: ONE Fargate task with ONE container (images/devnet-one) that runs the keeper, the Pyth pusher, the rpc-gateway, the
+# indexer, its database copy to S3 and the Cloudflare tunnel. No inbound rule, no NAT gateway, no load balancer.
 locals {
   prefix   = "percolator-devnet"
   region   = "eu-west-2"
-  manifest = file("${path.module}/../../hosts/manifest/devnet/stack-manifest.public.json")
+  manifest = file("${path.module}/../../hosts/manifest/devnet2/stack-manifest.public.json")
+  m        = jsondecode(local.manifest)
+  # addresses that must never sign here; the container checks them again against the key it actually loads
+  admin_keys = compact(concat(
+    [try(local.m.protocolOwner, ""), try(local.m.funder, ""), try(local.m.faucet, ""), try(local.m.relayRegistrar, "")],
+    [for p in values(local.m.programs) : try(p.upgradeAuthority, "")],
+  ))
+  address = "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
 
-  # each task has its own rpc-gateway on 127.0.0.1:8821, its own public IP and so its own free-RPC budget
-  gateway = { for k, upstreams in { a = var.host["a"].rpc_upstreams, b = var.host["b"].rpc_upstreams, indexer = var.indexer_rpc_upstreams } : k => {
-    image        = var.gateway_image
-    environment  = { GW_PORT = "8821", GW_UPSTREAMS = upstreams, GW_UPSTREAM_FILE = "/run/secrets/rpc.urls" }
-    secret_files = { "rpc.urls" = "rpc_urls" }
-    health       = "fetch('http://127.0.0.1:8821/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
-  } }
+  # secrets: SSM Parameter Store SecureString, written by the operator (scripts/put-secrets.sh). OpenTofu knows the NAMES only, so no value is in the state.
+  secret_names = merge(
+    { KEEPER_KEYPAIR = "keeper-keypair", PUSHER_KEYPAIR = "pusher-keypair", HERMES_KEY = "hermes-key", TUNNEL_TOKEN = "tunnel-token" },
+    var.keyed_rpc ? { RPC_URLS = "rpc-urls" } : {},
+    var.sentry ? { SENTRY_DSN = "sentry-dsn" } : {},
+    var.longtail_pushers ? { PUSHFEED_KEYPAIR = "pushfeed-keypair" } : {},
+  )
+  secret_arns = { for k, n in local.secret_names : k => "arn:aws:ssm:${local.region}:${var.account_id}:parameter/${local.prefix}/${n}" }
 
-  # Alive = it answers, and its last finished pass is under 30 min old (or it is still in its first pass). Its own /health turns 503 after 5 min
-  # without a finished pass, which a slow free RPC does by itself; restarting it then would only start the pass again.
-  indexer_alive = "fetch('http://127.0.0.1:8791/health').then(r=>r.json()).then(h=>process.exit(h.lastPassAgeSec===null||h.lastPassAgeSec<1800?0:1)).catch(()=>process.exit(1))"
-  # Alive = the relay keeper still writes its health file (every 5 s). A stale price feed or a slow RPC must NOT restart the keeper (it would
-  # only add silence); the monitor alerts on those. First start: discovery takes 3-10 min, so 5 min of grace plus 10 failed checks.
-  keeper_alive = "process.exit(Date.now()-require('fs').statSync('/data/run/health-relay.json').mtimeMs<120000?0:1)"
-
-  host = { for h in ["a", "b"] : h => {
-    gateway = local.gateway[h]
-    keeper = {
-      image   = var.keeper_image[h]
-      command = ["keeper"]
-      environment = merge(var.keeper_env, {
-        SVC_DIR               = "/data"
-        HEALTH_PORT           = "8080"
-        HEALTH_BIND           = "127.0.0.1"
-        LEAN_CLUSTER          = "devnet"
-        LEAN_STACK_MANIFEST   = "/config/stack-manifest.public.json"
-        LEAN_KEYPAIR          = "/run/secrets/keeper-keypair.json"
-        LEAN_RPC_URL          = "http://127.0.0.1:8821/keeper"
-        LEAN_RPC_FALLBACKS    = "off"
-        LEAN_RPC_HOST_SCALE   = "127.0.0.1=20"
-        LEAN_START_FROM_FILES = "1"
-        LIQ_PORTFOLIO_FILE    = "/config/liquidator-portfolios.txt"
-      })
-      secret_files = { "keeper-keypair.json" = "keeper_keypair" }
-      plain_files  = { "stack-manifest.public.json" = local.manifest, "liquidator-portfolios.txt" = join("\n", concat(var.host[h].liq_portfolios, [""])) }
-      volumes      = { keeper = "/data" }
-      after        = { gateway = "HEALTHY" }
-      health       = local.keeper_alive
-      health_grace = 300
-      health_tries = 10
-    }
-    pusher = {
-      image   = var.keeper_image[h]
-      command = ["pusher"]
-      environment = merge(var.pusher_env, {
-        SVC_DIR             = "/data"
-        HEALTH_PORT         = "8081"
-        HEALTH_BIND         = "127.0.0.1"
-        LEAN_CLUSTER        = "devnet"
-        LEAN_STACK_MANIFEST = "/config/stack-manifest.public.json"
-        LEAN_KEYPAIR        = "/run/secrets/pusher-keypair.json"
-        HERMES_KEY_FILE     = "/run/secrets/hermes.key"
-        LEAN_RPC_URL        = "http://127.0.0.1:8821/pusher"
-        LEAN_RPC_FALLBACKS  = "" # empty = none; this role would read "off" as a url
-        PUSH_START_DELAY_MS = h == "a" ? "0" : "15000"
-      })
-      secret_files = { "pusher-keypair.json" = "pusher_keypair", "hermes.key" = "hermes_key" }
-      plain_files  = { "stack-manifest.public.json" = local.manifest }
-      volumes      = { pusher = "/data" }
-      after        = { gateway = "HEALTHY" }
-      essential    = false # its failure must not stop the keeper; it restarts in place, and the other host pushes too
-    }
-  } }
-
-  # On host B only (two copies would send every alert twice). They read the chain; the keeper's own files are extra detail.
-  monitor_env = {
-    MONITOR_MANIFEST           = "/config/stack-manifest.public.json"
-    MONITOR_CLUSTER            = "devnet"
-    MONITOR_SERVED_FILE        = "/keeper/run/relay.json"
-    MONITOR_PAUSED_FILE        = "/config/paused-markets.txt"
-    ALERT_DISCORD_WEBHOOK_FILE = "/run/secrets/discord.url"
-  }
-  monitor_common = {
-    image        = var.monitor_image
-    essential    = false
-    secret_files = { "discord.url" = "discord_webhook" }
-    plain_files  = { "stack-manifest.public.json" = local.manifest, "paused-markets.txt" = file("${path.module}/config/paused-markets.txt") }
-    volumes_ro   = { keeper = "/keeper" }
-    after        = { gateway = "HEALTHY" }
-  }
-  monitors = {
-    monitor = merge(local.monitor_common, {
-      environment = merge(local.monitor_env, {
-        HEALTH_PORT           = "8090"
-        MONITOR_RPC_URL       = "http://127.0.0.1:8821/monitor"
-        MONITOR_CHECKS        = "freshness,state,keeper,integrity"
-        MONITOR_INTERVAL_S    = "60"
-        MONITOR_DEEP_EVERY    = "5"
-        MONITOR_INDEXER_URL   = var.public_indexer_url
-        KEEPER_HEALTH_FILES   = "/keeper/run/health-relay.json,/keeper/run/health-rc.json"
-        KEEPER_FEE_PAYER      = var.host["b"].fee_payer
-        KEEPER_SOL_FLOOR      = "0.5"
-        KEEPER_SOL_CRIT_FLOOR = "0.1"
-      })
-      volumes = { monitor = "/data" }
-    })
-    conservation = merge(local.monitor_common, {
-      environment = merge(local.monitor_env, {
-        HEALTH_PORT        = "8091"
-        MONITOR_RPC_URL    = "http://127.0.0.1:8821/keeper"
-        MONITOR_CHECKS     = "conservation"
-        MONITOR_INTERVAL_S = "900"
-        MONITOR_DEEP_EVERY = "1"
-      })
-      volumes = { conservation = "/data" }
-    })
-  }
-
-  indexer_bucket = "${local.prefix}-indexer-${var.account_id}"
+  bucket = "${local.prefix}-indexer-${var.account_id}"
   litestream_config = yamlencode({
     snapshot = { interval = "24h", retention = "168h" }
     dbs = [{
-      path    = "/data/lean.sqlite"
-      replica = { type = "s3", bucket = local.indexer_bucket, path = "lean.sqlite", region = local.region, "sync-interval" = "10s" }
+      path    = "/data/indexer/lean.sqlite"
+      replica = { type = "s3", bucket = local.bucket, path = "lean-rewrite.sqlite", region = local.region, "sync-interval" = "10s" }
     }]
   })
+
+  environment = merge(
+    {
+      LIVE              = var.live ? "on" : "off"
+      PUSHFEED          = var.longtail_pushers ? "on" : "off"
+      MANIFEST_GZ_B64   = base64gzip(local.manifest)
+      LITESTREAM_GZ_B64 = base64gzip(local.litestream_config)
+      KEEPER_PUBKEY     = var.keeper_pubkey
+      PUSHER_PUBKEY     = var.pusher_pubkey
+      DENY_PUBKEYS      = join(",", var.mac_pubkeys)
+      LIQ_PORTFOLIOS    = join(",", var.liq_portfolios)
+      GW_UPSTREAMS      = var.gw_upstreams
+      GW_RATE           = "1.9"
+      LEAN_RPC_PER_MIN  = "60"
+      LEAN_WS_URL       = var.indexer_ws_url
+      PUSH_FEEDS        = "BTC,SOL,ETH"
+      PUSH_EVERY_MS     = "30000"
+    },
+    var.longtail_pushers ? merge({ PUSHFEED_PUBKEY = var.pushfeed_pubkey }, var.pushfeed_env) : {},
+  )
+
+  # everything Docker grants by default, except what the supervisor needs to give each process its own user and files (it keeps
+  # CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL; a process loses all of them when it changes user). images/devnet-one/smoke.sh drops the same.
+  dropped_capabilities = ["AUDIT_WRITE", "FSETID", "MKNOD", "NET_BIND_SERVICE", "NET_RAW", "SETFCAP", "SETPCAP", "SYS_CHROOT"]
+
+  container = {
+    name                   = "stack"
+    image                  = var.image
+    essential              = true
+    user                   = "0"
+    readonlyRootFilesystem = true
+    linuxParameters        = { capabilities = { drop = local.dropped_capabilities } }
+    stopTimeout            = 110 # keeper 25 s, indexer 15 s, database copy 30 s, gateway 20 s
+    environment            = [for k in sort(keys(local.environment)) : { name = k, value = local.environment[k] }]
+    secrets                = [for k in sort(keys(local.secret_arns)) : { name = k, valueFrom = local.secret_arns[k] }]
+    mountPoints = [
+      { sourceVolume = "data", containerPath = "/data", readOnly = false },
+      { sourceVolume = "sup", containerPath = "/run/sup", readOnly = false },
+      { sourceVolume = "tmp", containerPath = "/tmp", readOnly = false },
+    ]
+    # judges the supervisor ONLY: a failing check replaces the whole task, and a slow first indexer pass or one crashing process must not do that
+    healthCheck = {
+      command     = ["CMD", "node", "-e", "process.exit(Date.now()-require('fs').statSync('/run/sup/heartbeat').mtimeMs<60000?0:1)"]
+      interval    = 30
+      timeout     = 10
+      retries     = 5
+      startPeriod = 60
+    }
+    logConfiguration = { logDriver = "awslogs", options = {
+      "awslogs-group" = aws_cloudwatch_log_group.stack.name, "awslogs-region" = local.region, "awslogs-stream-prefix" = "stack"
+    } }
+  }
 }
 
 # ---- refuse a start that is not ready -----------------------------------------------------------------------------------------------------
@@ -126,23 +88,38 @@ resource "terraform_data" "ready" {
   input = var.run
   lifecycle {
     precondition {
-      condition     = !anytrue(values(var.run)) || alltrue([for i in concat(values(var.keeper_image), [var.gateway_image, var.indexer_image, var.monitor_image, var.cloudflared_image, var.litestream_image]) : can(regex("@sha256:[0-9a-f]{64}$", i))])
-      error_message = "pin every image by digest (name@sha256:...) before a task runs."
+      condition     = !var.run || can(regex("@sha256:[0-9a-f]{64}$", var.image))
+      error_message = "pin the image by digest (name@sha256:...) before the task runs."
     }
     precondition {
-      condition = alltrue([for h in ["a", "b"] : !var.run[h] || (
-        can(regex("^[1-9A-HJ-NP-Za-km-z]{32,44}$", var.host[h].fee_payer)) && length(var.host[h].liq_portfolios) > 0 && alltrue([for p in var.host[h].liq_portfolios : can(regex("^[1-9A-HJ-NP-Za-km-z]{32,44}$", p))])
-      )])
-      error_message = "a keeper host needs its own fee payer and at least one takeover portfolio (runbook step 3)."
+      condition     = !var.run || (can(regex(local.address, var.keeper_pubkey)) && can(regex(local.address, var.pusher_pubkey)) && var.keeper_pubkey != var.pusher_pubkey)
+      error_message = "the keeper and the pusher each need their own new key (public address in devnet.tfvars)."
     }
     precondition {
-      condition     = !(var.run["a"] && var.run["b"]) || (var.host["a"].fee_payer != var.host["b"].fee_payer && length(setintersection(var.host["a"].liq_portfolios, var.host["b"].liq_portfolios)) == 0)
-      error_message = "the two keepers must not share a key or a takeover portfolio."
+      condition     = !contains(var.mac_pubkeys, var.keeper_pubkey) && !contains(var.mac_pubkeys, var.pusher_pubkey) && !(var.longtail_pushers && contains(var.mac_pubkeys, var.pushfeed_pubkey))
+      error_message = "a key of the Mac: AWS must have its own keys."
+    }
+    precondition {
+      condition     = !contains(local.admin_keys, var.keeper_pubkey) && !contains(local.admin_keys, var.pusher_pubkey) && !(var.longtail_pushers && contains(local.admin_keys, var.pushfeed_pubkey))
+      error_message = "an admin, funder or upgrade key never runs on AWS."
+    }
+    precondition {
+      condition = !var.run || (length(var.liq_portfolios) > 0 && alltrue([for p in var.liq_portfolios : can(regex(local.address, p))]) &&
+      length(setintersection(var.liq_portfolios, var.mac_portfolios)) == 0)
+      error_message = "the AWS keeper needs takeover portfolios of its own key, none of the Mac's."
+    }
+    precondition {
+      condition     = !var.run || var.alert_email != null
+      error_message = "set alert_email (local.auto.tfvars): the alarms and the budget alert need somewhere to go."
+    }
+    precondition {
+      condition     = !var.longtail_pushers || (can(local.m.programs.pushfeed) && can(var.pushfeed_env["PFP_PROGRAM_ID"]) && can(var.pushfeed_env["PFP_SET"]) && can(regex(local.address, var.pushfeed_pubkey)))
+      error_message = "long-tail pushers need a manifest that names the pushfeed program (the new stack does not yet), PFP_PROGRAM_ID, PFP_SET and their own key."
     }
   }
 }
 
-# ---- network: two public subnets, outbound only -------------------------------------------------------------------------------------------
+# ---- network: two public subnets (the task can come back in the other zone), outbound only ------------------------------------------------
 resource "aws_vpc" "this" {
   cidr_block           = "10.40.0.0/16"
   enable_dns_hostnames = true
@@ -190,6 +167,56 @@ resource "aws_vpc_security_group_egress_rule" "task" {
   cidr_ipv4         = "0.0.0.0/0"
 }
 
+# ---- who may read what --------------------------------------------------------------------------------------------------------------------
+locals {
+  assume = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "sts:AssumeRole"
+      Principal = { Service = "ecs-tasks.amazonaws.com" }
+      Condition = { StringEquals = { "aws:SourceAccount" = var.account_id } }
+    }]
+  })
+}
+# used by ECS to start this task: read exactly its parameters (SecureString with the AWS-managed key needs no kms grant), write its logs
+resource "aws_iam_role" "exec" {
+  name               = "${local.prefix}-one-exec"
+  assume_role_policy = local.assume
+}
+resource "aws_iam_role_policy" "exec" {
+  name = "own-parameters-and-logs"
+  role = aws_iam_role.exec.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = ["ssm:GetParameters"], Resource = sort(values(local.secret_arns)) },
+      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = ["${aws_cloudwatch_log_group.stack.arn}:*"] },
+    ]
+  })
+}
+# what the container itself may do in AWS: the database copy, nothing else
+resource "aws_iam_role" "task" {
+  name               = "${local.prefix}-one-task"
+  assume_role_policy = local.assume
+}
+resource "aws_iam_role_policy" "task" {
+  name = "indexer-copy"
+  role = aws_iam_role.task.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = ["s3:ListBucket", "s3:GetBucketLocation"], Resource = ["arn:aws:s3:::${local.bucket}"] },
+      { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource = ["arn:aws:s3:::${local.bucket}/*"] },
+    ]
+  })
+}
+
+# ---- the task -----------------------------------------------------------------------------------------------------------------------------
+resource "aws_cloudwatch_log_group" "stack" {
+  name              = "/${local.prefix}/one"
+  retention_in_days = var.log_days
+}
 resource "aws_ecs_cluster" "this" {
   name = local.prefix
   setting {
@@ -197,119 +224,51 @@ resource "aws_ecs_cluster" "this" {
     value = "disabled"
   }
 }
-
-# ---- the three tasks ----------------------------------------------------------------------------------------------------------------------
-module "keeper_a" {
-  source            = "../modules/task"
-  prefix            = local.prefix
-  name              = "keeper-a"
-  region            = local.region
-  account_id        = var.account_id
-  cluster_arn       = aws_ecs_cluster.this.arn
-  subnet_id         = aws_subnet.public["a"].id
-  security_group_id = aws_security_group.task.id
-  cpu               = var.keeper_cpu
-  memory            = var.keeper_memory
-  run               = var.run["a"]
-  wait              = true
-  init_image        = var.keeper_image["a"]
-  log_days          = var.log_days
-  containers        = local.host["a"]
-  depends_on        = [terraform_data.ready, aws_route_table_association.public, aws_vpc_security_group_egress_rule.task]
-}
-
-module "keeper_b" {
-  source            = "../modules/task"
-  prefix            = local.prefix
-  name              = "keeper-b"
-  region            = local.region
-  account_id        = var.account_id
-  cluster_arn       = aws_ecs_cluster.this.arn
-  subnet_id         = aws_subnet.public["b"].id
-  security_group_id = aws_security_group.task.id
-  cpu               = var.keeper_cpu
-  memory            = var.keeper_memory
-  run               = var.run["b"]
-  wait              = true
-  init_image        = var.keeper_image["b"]
-  log_days          = var.log_days
-  containers        = merge(local.host["b"], local.monitors)
-  depends_on        = [module.keeper_a] # one keeper at a time: B is touched only after A is healthy again
-}
-
-module "indexer" {
-  source            = "../modules/task"
-  prefix            = local.prefix
-  name              = "indexer"
-  region            = local.region
-  account_id        = var.account_id
-  cluster_arn       = aws_ecs_cluster.this.arn
-  subnet_id         = aws_subnet.public["a"].id
-  security_group_id = aws_security_group.task.id
-  cpu               = var.indexer_cpu
-  memory            = var.indexer_memory
-  run               = var.run["indexer"]
-  init_image        = var.indexer_image
-  log_days          = var.log_days
-  has_task_policy   = true
-  task_policy_json = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      { Effect = "Allow", Action = ["s3:ListBucket", "s3:GetBucketLocation"], Resource = ["arn:aws:s3:::${local.indexer_bucket}"] },
-      { Effect = "Allow", Action = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"], Resource = ["arn:aws:s3:::${local.indexer_bucket}/*"] },
-    ]
-  })
-  containers = {
-    gateway = local.gateway["indexer"]
-    # SQLite lives on the task's own disk; Litestream copies every change to S3 and this step brings it back when a new task starts
-    restore = {
-      image       = var.litestream_image
-      command     = ["restore", "-config", "/config/litestream.yml", "-if-db-not-exists", "-if-replica-exists", "/data/lean.sqlite"]
-      plain_files = { "litestream.yml" = local.litestream_config }
-      volumes     = { indexer = "/data" }
-      one_shot    = true
-    }
-    litestream = {
-      image       = var.litestream_image
-      command     = ["replicate", "-config", "/config/litestream.yml"]
-      plain_files = { "litestream.yml" = local.litestream_config }
-      volumes     = { indexer = "/data" }
-      after       = { restore = "SUCCESS" }
-      essential   = false
-    }
-    indexer = {
-      image = var.indexer_image
-      environment = {
-        NODE_ENV            = "development" # production makes @percolatorct/shared demand v2.2 settings the Lean indexer does not use
-        NETWORK             = "devnet"
-        PROGRAM_ID          = var.program_id
-        LEAN_DB             = "/data/lean.sqlite"
-        LEAN_STACK_MANIFEST = "/config/stack-manifest.public.json"
-        LEAN_INDEXER_HOST   = "127.0.0.1"
-        INDEXER_PORT        = "8791"
-        LEAN_RPC_URL        = "http://127.0.0.1:8821/indexer"
-        LEAN_RPC_FALLBACKS  = ""
-      }
-      plain_files  = { "stack-manifest.public.json" = local.manifest }
-      volumes      = { indexer = "/data" }
-      after        = { restore = "SUCCESS", gateway = "HEALTHY" }
-      health       = local.indexer_alive
-      health_grace = 300
-      health_tries = 10
-    }
-    cloudflared = {
-      image        = var.cloudflared_image
-      command      = ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/tunnel.token"]
-      uid          = 65532
-      secret_files = { "tunnel.token" = "tunnel_token" }
-      essential    = false
-    }
+resource "aws_ecs_task_definition" "stack" {
+  family                   = "${local.prefix}-one"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = var.cpu
+  memory                   = var.memory
+  execution_role_arn       = aws_iam_role.exec.arn
+  task_role_arn            = aws_iam_role.task.arn
+  container_definitions    = jsonencode([local.container])
+  runtime_platform {
+    cpu_architecture        = "ARM64"
+    operating_system_family = "LINUX"
   }
-  depends_on = [terraform_data.ready, aws_s3_bucket_public_access_block.indexer, aws_route_table_association.public, aws_vpc_security_group_egress_rule.task]
+  volume { name = "data" }
+  volume { name = "sup" }
+  volume { name = "tmp" }
+}
+# one task at most: the old one stops before a new one starts, so a key is never used by two keepers
+resource "aws_ecs_service" "stack" {
+  name                               = "${local.prefix}-one"
+  cluster                            = aws_ecs_cluster.this.arn
+  task_definition                    = aws_ecs_task_definition.stack.arn
+  desired_count                      = var.run ? 1 : 0
+  launch_type                        = "FARGATE"
+  enable_execute_command             = false
+  deployment_maximum_percent         = 100
+  deployment_minimum_healthy_percent = 0
+  availability_zone_rebalancing      = "DISABLED"
+  wait_for_steady_state              = var.run
+  propagate_tags                     = "SERVICE"
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+  network_configuration {
+    subnets          = [for k in sort(keys(var.azs)) : aws_subnet.public[k].id]
+    security_groups  = [aws_security_group.task.id]
+    assign_public_ip = true
+  }
+  depends_on = [terraform_data.ready, aws_iam_role_policy.exec, aws_iam_role_policy.task, aws_s3_bucket_public_access_block.indexer,
+  aws_route_table_association.public, aws_vpc_security_group_egress_rule.task]
 }
 
 resource "aws_s3_bucket" "indexer" {
-  bucket = local.indexer_bucket
+  bucket = local.bucket
 }
 resource "aws_s3_bucket_public_access_block" "indexer" {
   bucket                  = aws_s3_bucket.indexer.id
@@ -319,11 +278,7 @@ resource "aws_s3_bucket_public_access_block" "indexer" {
   restrict_public_buckets = true
 }
 
-# ---- alarms from outside the tasks (all inside the free tier: 6 alarms, e-mail) -----------------------------------------------------------
-locals {
-  services = { for k, n in { a = "keeper-a", b = "keeper-b", indexer = "indexer" } : k => "${local.prefix}-${n}" }
-  running  = { for k, s in local.services : k => s if var.run[k] }
-}
+# ---- alarms (inside the always-free 10 alarms and 10 metrics) and the budget ---------------------------------------------------------------
 resource "aws_sns_topic" "alerts" { name = "${local.prefix}-alerts" }
 resource "aws_sns_topic_subscription" "email" {
   count     = nonsensitive(var.alert_email != null) ? 1 : 0
@@ -333,12 +288,12 @@ resource "aws_sns_topic_subscription" "email" {
 }
 # no data = no running task: missing data counts as an alarm
 resource "aws_cloudwatch_metric_alarm" "down" {
-  for_each            = local.running
-  alarm_name          = "${each.value}-down"
-  alarm_description   = "no running task for 5 minutes (aws/RUNBOOK.md, a task is down)"
+  count               = var.run ? 1 : 0
+  alarm_name          = "${local.prefix}-down"
+  alarm_description   = "no running task for 5 minutes (aws/RUNBOOK.md)"
   namespace           = "AWS/ECS"
   metric_name         = "CPUUtilization"
-  dimensions          = { ClusterName = aws_ecs_cluster.this.name, ServiceName = each.value }
+  dimensions          = { ClusterName = aws_ecs_cluster.this.name, ServiceName = aws_ecs_service.stack.name }
   statistic           = "SampleCount"
   period              = 60
   evaluation_periods  = 5
@@ -349,12 +304,12 @@ resource "aws_cloudwatch_metric_alarm" "down" {
   ok_actions          = [aws_sns_topic.alerts.arn]
 }
 resource "aws_cloudwatch_metric_alarm" "memory" {
-  for_each            = local.running
-  alarm_name          = "${each.value}-memory"
-  alarm_description   = "memory above 85% for 15 minutes: raise the task's memory"
+  count               = var.run ? 1 : 0
+  alarm_name          = "${local.prefix}-memory"
+  alarm_description   = "memory above 85% for 15 minutes"
   namespace           = "AWS/ECS"
   metric_name         = "MemoryUtilization"
-  dimensions          = { ClusterName = aws_ecs_cluster.this.name, ServiceName = each.value }
+  dimensions          = { ClusterName = aws_ecs_cluster.this.name, ServiceName = aws_ecs_service.stack.name }
   statistic           = "Maximum"
   period              = 300
   evaluation_periods  = 3
@@ -362,4 +317,51 @@ resource "aws_cloudwatch_metric_alarm" "memory" {
   threshold           = 85
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+# one container hides a dead process from ECS, so the supervisor says it in the log and this turns it into an e-mail
+resource "aws_cloudwatch_log_metric_filter" "process" {
+  name           = "${local.prefix}-process-alert"
+  log_group_name = aws_cloudwatch_log_group.stack.name
+  pattern        = "\"ALERT devnet-one\""
+  metric_transformation {
+    name      = "process_alerts"
+    namespace = local.prefix
+    value     = "1"
+  }
+}
+resource "aws_cloudwatch_metric_alarm" "process" {
+  alarm_name          = "${local.prefix}-process"
+  alarm_description   = "a process inside the task is stuck or refused (log lines ALERT devnet-one)"
+  namespace           = local.prefix
+  metric_name         = "process_alerts"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+resource "aws_budgets_budget" "month" {
+  count        = nonsensitive(var.alert_email != null) ? 1 : 0
+  name         = "${local.prefix}-month"
+  budget_type  = "COST"
+  limit_amount = tostring(var.budget_usd)
+  limit_unit   = "USD"
+  time_unit    = "MONTHLY"
+  # count the usage BEFORE credits: with credits counted it would stay at zero and never warn
+  cost_types {
+    include_credit = false
+    include_refund = false
+  }
+  dynamic "notification" {
+    for_each = { actual80 = ["ACTUAL", 80], actual100 = ["ACTUAL", 100], forecast100 = ["FORECASTED", 100] }
+    content {
+      comparison_operator        = "GREATER_THAN"
+      notification_type          = notification.value[0]
+      threshold                  = notification.value[1]
+      threshold_type             = "PERCENTAGE"
+      subscriber_email_addresses = [var.alert_email]
+    }
+  }
 }

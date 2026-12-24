@@ -1,24 +1,21 @@
 #!/bin/bash
-# Fill one task's secret from local files. The operator runs it (needs AWS credentials); values go file -> stdin -> Secrets Manager and are never printed.
-# usage: put-secrets.sh keeper-a|keeper-b|indexer DIR
-#   DIR holds one file per key (mode 0600):
-#     keeper-a   keeper_keypair  pusher_keypair  hermes_key  rpc_urls
-#     keeper-b   the same four, plus discord_webhook
-#     indexer    rpc_urls  tunnel_token
-#   rpc_urls: keyed RPC urls, one per line (tried after the free endpoint). It may not be empty.
+# Store the AWS-only secrets as SSM Parameter Store SecureStrings (standard tier, free). The operator runs it with their own credentials.
+# Values go from the file to the API (file://): never on a command line, never printed.
+# usage: put-secrets.sh DIR
+#   DIR (mode 0700) holds one file each: keeper-keypair  pusher-keypair  hermes-key  tunnel-token
+#   and, only if the switch is on in devnet.tfvars: rpc-urls (keyed_rpc)  sentry-dsn (sentry)  pushfeed-keypair (longtail_pushers)
+# Only the files that are present are stored; all four of the first line must be there the first time (a task does not start without them).
+# Upgrade, guardian and admin keys NEVER go here (the container refuses them too).
 set -euo pipefail
 set +x
-T=${1:?keeper-a|keeper-b|indexer}; D=${2:?directory with the files}
-case "$T" in
-  keeper-a) KEYS="keeper_keypair pusher_keypair hermes_key rpc_urls" ;;
-  keeper-b) KEYS="keeper_keypair pusher_keypair hermes_key rpc_urls discord_webhook" ;;
-  indexer) KEYS="rpc_urls tunnel_token" ;;
-  *) echo "unknown task $T" >&2; exit 2 ;;
-esac
-for k in $KEYS; do [ -s "$D/$k" ] || { echo "missing or empty: $D/$k" >&2; exit 2; }; done
-python3 -I -c '
-import json, sys, pathlib
-d = pathlib.Path(sys.argv[1])
-print(json.dumps({k: (d / k).read_text().strip() for k in sys.argv[2:]}))' "$D" $KEYS \
-  | aws secretsmanager put-secret-value --region eu-west-2 --secret-id "percolator-devnet/$T" --secret-string file:///dev/stdin --query VersionId --output text
-echo "stored: $KEYS"
+D=${1:?directory with the files}
+D=$(cd "$D" && pwd)
+found=0
+for n in keeper-keypair pusher-keypair hermes-key tunnel-token rpc-urls sentry-dsn pushfeed-keypair; do
+  [ -e "$D/$n" ] || continue
+  [ -s "$D/$n" ] || { echo "empty file: $D/$n" >&2; exit 2; }
+  aws ssm put-parameter --region eu-west-2 --name "/percolator-devnet/$n" --type SecureString --overwrite --value "file://$D/$n" --query Version --output text > /dev/null
+  echo "stored: /percolator-devnet/$n"
+  found=$((found + 1))
+done
+[ "$found" -gt 0 ] || { echo "nothing to store in $D" >&2; exit 2; }

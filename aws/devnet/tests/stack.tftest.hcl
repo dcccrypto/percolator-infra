@@ -1,6 +1,5 @@
-# No cloud call: the AWS provider is mocked. Run: tofu test -var-file=devnet.tfvars -var-file=tests/running.tfvars -var account_id=000000000000
+# No cloud call: the provider is mocked. Run: tofu test -var-file=devnet.tfvars -var-file=tests/running.tfvars -var account_id=000000000000
 mock_provider "aws" {
-  mock_resource "aws_secretsmanager_secret" { defaults = { arn = "arn:aws:secretsmanager:eu-west-2:000000000000:secret:mock-AbCdEf" } }
   mock_resource "aws_iam_role" { defaults = { arn = "arn:aws:iam::000000000000:role/mock" } }
   mock_resource "aws_sns_topic" { defaults = { arn = "arn:aws:sns:eu-west-2:000000000000:mock" } }
   mock_resource "aws_ecs_cluster" { defaults = { arn = "arn:aws:ecs:eu-west-2:000000000000:cluster/mock" } }
@@ -8,7 +7,7 @@ mock_provider "aws" {
   mock_resource "aws_ecs_task_definition" { defaults = { arn = "arn:aws:ecs:eu-west-2:000000000000:task-definition/mock:1" } }
 }
 
-run "everything_running" {
+run "running" {
   command = apply
 
   assert {
@@ -24,113 +23,136 @@ run "everything_running" {
     error_message = "outbound 443 and 7844 only, nothing inbound"
   }
   assert {
-    condition     = toset([for c in jsondecode(module.keeper_a.containers_json) : c.name]) == toset(["init", "gateway", "keeper", "pusher"])
-    error_message = "host A: init, gateway, keeper, pusher"
+    condition     = aws_ecs_service.stack.desired_count == 1 && aws_ecs_service.stack.deployment_maximum_percent == 100 && aws_ecs_service.stack.deployment_minimum_healthy_percent == 0 && aws_ecs_service.stack.availability_zone_rebalancing == "DISABLED"
+    error_message = "never two tasks: the old one stops before the new one starts"
   }
   assert {
-    condition     = toset([for c in jsondecode(module.keeper_b.containers_json) : c.name]) == toset(["init", "gateway", "keeper", "pusher", "monitor", "conservation"])
-    error_message = "host B also runs the two monitor jobs"
-  }
-  # secrets: only the init container gets values; no other container has a `secrets` block or a key in its environment
-  assert {
-    condition = alltrue([for j in [module.keeper_a.containers_json, module.keeper_b.containers_json, module.indexer.containers_json] :
-    alltrue([for c in jsondecode(j) : c.name == "init" || length(try(c.secrets, [])) == 0])])
-    error_message = "secret values reach the init container only"
-  }
-  # a container mounts only its own secret volume
-  assert {
-    condition = alltrue([for j in [module.keeper_a.containers_json, module.keeper_b.containers_json, module.indexer.containers_json] :
-    alltrue([for c in jsondecode(j) : c.name == "init" || alltrue([for m in c.mountPoints : !startswith(m.sourceVolume, "sec-") || (m.sourceVolume == "sec-${c.name}" && m.readOnly)])])])
-    error_message = "a container must not see another container's secret files"
+    condition     = length(jsondecode(aws_ecs_task_definition.stack.container_definitions)) == 1 && aws_ecs_task_definition.stack.cpu == "512" && aws_ecs_task_definition.stack.memory == "4096" && one(aws_ecs_task_definition.stack.runtime_platform).cpu_architecture == "ARM64"
+    error_message = "one ARM container, 0.5 vCPU, 4 GB"
   }
   assert {
-    condition = alltrue([for j in [module.keeper_a.containers_json, module.keeper_b.containers_json, module.indexer.containers_json] :
-    alltrue([for c in jsondecode(j) : c.readonlyRootFilesystem && (c.name == "init" || (c.linuxParameters.capabilities.drop[0] == "ALL" && !startswith(c.user, "0")))])])
-    error_message = "read-only root, no capabilities, non-root"
+    condition = alltrue([for c in jsondecode(aws_ecs_task_definition.stack.container_definitions) :
+    c.readonlyRootFilesystem && !can(c.privileged) && !can(c.linuxParameters.capabilities.add) && length(setsubtract(["AUDIT_WRITE", "FSETID", "MKNOD", "NET_BIND_SERVICE", "NET_RAW", "SETFCAP", "SETPCAP", "SYS_CHROOT"], c.linuxParameters.capabilities.drop)) == 0])
+    error_message = "read-only root, no extra capability"
   }
-  # only the keeper, its gateway and the indexer may take a task down
+  # secrets come from exactly these parameters and nowhere else
   assert {
-    condition = toset(flatten([for j in [module.keeper_a.containers_json, module.keeper_b.containers_json, module.indexer.containers_json] :
-    [for c in jsondecode(j) : c.name if c.essential]])) == toset(["gateway", "keeper", "indexer"])
-    error_message = "a sidecar failure must not stop a keeper"
-  }
-  assert {
-    condition     = alltrue([for c in jsondecode(module.keeper_b.containers_json) : c.name == "init" || try(c.restartPolicy.enabled, false)])
-    error_message = "containers restart in place"
-  }
-  # the keeper's liveness must not depend on feeds or RPC
-  assert {
-    condition     = alltrue([for c in jsondecode(module.keeper_a.containers_json) : c.name != "keeper" || (strcontains(c.healthCheck.command[3], "health-relay.json") && !strcontains(c.healthCheck.command[3], "fetch(") && c.healthCheck.retries == 10 && c.healthCheck.startPeriod == 300)])
-    error_message = "keeper liveness = its health file is being written; long first start allowed"
-  }
-  # a slow RPC must not restart the indexer: judged by the age of its last pass (30 min), not by the 503 it gives after 5 min
-  assert {
-    condition     = alltrue([for c in jsondecode(module.indexer.containers_json) : c.name != "indexer" || (strcontains(c.healthCheck.command[3], "lastPassAgeSec<1800") && !strcontains(c.healthCheck.command[3], "r.ok"))])
-    error_message = "indexer liveness = it answers and finished a pass within 30 min"
+    condition = toset([for s in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].secrets : "${s.name}=${s.valueFrom}"]) == toset([
+      "HERMES_KEY=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/hermes-key",
+      "KEEPER_KEYPAIR=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/keeper-keypair",
+      "PUSHER_KEYPAIR=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/pusher-keypair",
+      "TUNNEL_TOKEN=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/tunnel-token",
+    ])
+    error_message = "four secrets, from Parameter Store"
   }
   assert {
-    condition     = alltrue([for c in jsondecode(module.indexer.containers_json) : c.name != "indexer" || contains([for d in c.dependsOn : "${d.containerName}:${d.condition}"], "restore:SUCCESS")])
-    error_message = "the indexer starts only after the database restore"
+    condition     = alltrue([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : !contains(["KEEPER_KEYPAIR", "PUSHER_KEYPAIR", "PUSHFEED_KEYPAIR", "HERMES_KEY", "TUNNEL_TOKEN", "RPC_URLS", "SENTRY_DSN"], e.name)])
+    error_message = "no secret as a plain environment value"
   }
   assert {
-    condition     = alltrue([for c in jsondecode(module.indexer.containers_json) : !strcontains(jsonencode(c), "TUNNEL_TOKEN")])
-    error_message = "the tunnel token is a file"
+    condition = alltrue([for s in jsondecode(aws_iam_role_policy.exec.policy).Statement :
+    !contains(s.Action, "ssm:GetParameters") || (length(s.Resource) == 4 && alltrue([for r in s.Resource : startswith(r, "arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/") && !strcontains(r, "*")]))])
+    error_message = "the role reads exactly its own parameters"
   }
   assert {
-    condition     = length(aws_cloudwatch_metric_alarm.down) == 3 && alltrue([for a in aws_cloudwatch_metric_alarm.down : a.treat_missing_data == "breaching"])
+    condition     = alltrue(flatten([for s in jsondecode(aws_iam_role_policy.task.policy).Statement : [for a in s.Action : startswith(a, "s3:")]])) && alltrue(flatten([for s in jsondecode(aws_iam_role_policy.task.policy).Statement : [for r in s.Resource : startswith(r, "arn:aws:s3:::percolator-devnet-indexer-")]]))
+    error_message = "the container may only use the database bucket: no secret is readable from inside it"
+  }
+  # the health check judges the supervisor only
+  assert {
+    condition = alltrue([for c in jsondecode(aws_ecs_task_definition.stack.container_definitions) :
+    strcontains(c.healthCheck.command[3], "/run/sup/heartbeat") && !strcontains(c.healthCheck.command[3], "fetch(") && !strcontains(c.healthCheck.command[3], "http") && c.stopTimeout >= 100])
+    error_message = "health = the supervisor's heartbeat; a slow indexer or one crashing process must not replace the task"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "on" && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PUSHFEED"]) == "off"
+    error_message = "signs only with live = true; long-tail pushers off"
+  }
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.down) == 1 && aws_cloudwatch_metric_alarm.down[0].treat_missing_data == "breaching"
     error_message = "a missing task raises an alarm"
+  }
+  assert {
+    condition     = strcontains(aws_cloudwatch_log_metric_filter.process.pattern, "ALERT devnet-one") && aws_cloudwatch_metric_alarm.process.metric_name == "process_alerts" && aws_cloudwatch_metric_alarm.process.threshold == 1 && length(aws_cloudwatch_metric_alarm.process.alarm_actions) == 1
+    error_message = "a stuck process inside the task raises an alarm"
+  }
+  assert {
+    condition     = length(aws_budgets_budget.month) == 1 && aws_budgets_budget.month[0].limit_amount == "60" && !one(aws_budgets_budget.month[0].cost_types).include_credit && length(aws_budgets_budget.month[0].notification) == 3
+    error_message = "a 60 USD budget alert on usage before credits"
   }
 }
 
-run "nothing_runs_by_default" {
+run "nothing_runs_and_nothing_signs_by_default" {
   command = plan
-  variables { run = { a = false, b = false, indexer = false } }
+  variables { # null = the default of variables.tf, whatever the var files say
+    run              = null
+    live             = null
+    longtail_pushers = null
+  }
   assert {
-    condition     = length(aws_cloudwatch_metric_alarm.down) == 0
-    error_message = "no alarms for tasks that are off"
+    condition     = aws_ecs_service.stack.desired_count == 0 && length(aws_cloudwatch_metric_alarm.down) == 0
+    error_message = "no task, no task alarm"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "off" && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PUSHFEED"]) == "off"
+    error_message = "dry and no long-tail pushers by default"
   }
 }
 
 run "refuses_unpinned_image" {
   command = plan
-  variables { indexer_image = "ghcr.io/dcccrypto/percolator-lean-indexer:latest" }
+  variables { image = "ghcr.io/dcccrypto/percolator-devnet-one:latest" }
   expect_failures = [terraform_data.ready]
 }
-
-run "refuses_a_shared_key" {
+run "refuses_a_mac_key" {
   command = plan
-  variables {
-    host = {
-      a = { fee_payer = "CvSivycoF6LGmpqtuhb7FwUBRwHE1E56dZrHpNo4riYE", liq_portfolios = ["E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd"], rpc_upstreams = "https://x" }
-      b = { fee_payer = "CvSivycoF6LGmpqtuhb7FwUBRwHE1E56dZrHpNo4riYE", liq_portfolios = ["DdPgeMUwWteU7rQF7XqehhrSmoWs2vE7hV8JkBUuhKDy"], rpc_upstreams = "https://x" }
-    }
-  }
+  variables { keeper_pubkey = "CaRitkB3TRkZJoPuRbSYm5ChqBriDU1W3pqXBXwBnpBd" }
   expect_failures = [terraform_data.ready]
 }
-
+run "refuses_one_key_for_keeper_and_pusher" {
+  command = plan
+  variables { pusher_pubkey = "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd" }
+  expect_failures = [terraform_data.ready]
+}
+run "refuses_an_admin_key" {
+  command = plan
+  variables { keeper_pubkey = "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm" } # upgrade authority in the manifest
+  expect_failures = [terraform_data.ready]
+}
 run "refuses_a_keeper_without_portfolio" {
   command = plan
+  variables { liq_portfolios = [] }
+  expect_failures = [terraform_data.ready]
+}
+run "refuses_a_mac_portfolio" {
+  command = plan
+  variables { liq_portfolios = ["A8BcdWSqiNZUGG3beLsAPF76PppcrUN9giXMVa1r4zKz"] }
+  expect_failures = [terraform_data.ready]
+}
+run "refuses_to_run_without_an_alert_address" {
+  command = plan
+  variables { alert_email = null }
+  expect_failures = [terraform_data.ready]
+}
+run "refuses_longtail_pushers_on_this_stack" {
+  command = plan
   variables {
-    host = {
-      a = { fee_payer = "CvSivycoF6LGmpqtuhb7FwUBRwHE1E56dZrHpNo4riYE", liq_portfolios = [], rpc_upstreams = "https://x" }
-      b = { fee_payer = "7E8WKNgm12bJ9BPxYXzAf5rUWx5Xzjqa4SssfEmvAN28", liq_portfolios = ["DdPgeMUwWteU7rQF7XqehhrSmoWs2vE7hV8JkBUuhKDy"], rpc_upstreams = "https://x" }
-    }
+    longtail_pushers = true
+    pushfeed_pubkey  = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    pushfeed_env     = { PFP_PROGRAM_ID = "x", PFP_SET = "y" }
   }
   expect_failures = [terraform_data.ready]
 }
-
 run "refuses_another_region" {
   command = plan
   variables { azs = { a = "eu-west-2a", b = "eu-west-1a" } }
   expect_failures = [var.azs]
 }
-
-run "refuses_both_hosts_in_one_zone" {
+run "refuses_one_zone_twice" {
   command = plan
   variables { azs = { a = "eu-west-2a", b = "eu-west-2a" } }
   expect_failures = [var.azs]
 }
-
 run "refuses_long_log_retention" {
   command = plan
   variables { log_days = 30 }

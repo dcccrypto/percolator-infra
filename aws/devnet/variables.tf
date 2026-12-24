@@ -19,61 +19,87 @@ variable "azs" {
   }
 }
 
-# phase switches: false = the resources exist, no task runs (and Fargate costs nothing)
+# phase switches. run=false: everything exists, no task runs (Fargate costs nothing). live=false: the keeper and the pusher run DRY and sign nothing.
 variable "run" {
-  type        = map(bool)
-  default     = { a = false, b = false, indexer = false }
-  description = "which tasks run: a, b (keeper hosts), indexer"
+  type     = bool
+  default  = false
+  nullable = false
+}
+variable "live" {
+  type     = bool
+  default  = false
+  nullable = false
+}
+variable "image" {
+  type        = string
+  description = "the one-container image, name@sha256:... (images/devnet-one)"
+}
+
+# the AWS keys are new ones made for AWS; these are their PUBLIC addresses
+variable "keeper_pubkey" { type = string }
+variable "pusher_pubkey" { type = string }
+variable "liq_portfolios" {
+  type        = list(string)
+  description = "takeover portfolios owned by the AWS keeper key"
+}
+# public addresses of the Mac's signing keys and of its takeover portfolios: none may appear on AWS
+variable "mac_pubkeys" {
+  type = list(string)
+  default = [
+    "CaRitkB3TRkZJoPuRbSYm5ChqBriDU1W3pqXBXwBnpBd",
+    "CvSivycoF6LGmpqtuhb7FwUBRwHE1E56dZrHpNo4riYE",
+    "7E8WKNgm12bJ9BPxYXzAf5rUWx5Xzjqa4SssfEmvAN28",
+    "B8WKsN9shHtSMZ4fmuGP5F8cqGtfz7wahxK2yD7KtDYc",
+  ]
   validation {
-    condition     = toset(keys(var.run)) == toset(["a", "b", "indexer"])
-    error_message = "keys: a, b, indexer"
+    condition     = length(var.mac_pubkeys) > 0
+    error_message = "name the Mac's keys: without them nothing stops one from being used twice"
+  }
+}
+variable "mac_portfolios" {
+  type    = list(string)
+  default = ["A8BcdWSqiNZUGG3beLsAPF76PppcrUN9giXMVa1r4zKz", "AYdZdUVwzRhgKD5hBUkcWtKo7fjrbkSdPanAcxA9Uxah"]
+}
+
+variable "gw_upstreams" {
+  type        = string
+  description = "keyless RPC endpoints of the gateway, in order (the Mac's value)"
+}
+variable "indexer_ws_url" { type = string }
+variable "keyed_rpc" {
+  type    = bool
+  default = false # true: the parameter rpc-urls holds keyed endpoints
+}
+variable "sentry" {
+  type    = bool
+  default = false # true: the parameter sentry-dsn exists
+}
+variable "longtail_pushers" {
+  type     = bool
+  default  = false
+  nullable = false
+}
+variable "pushfeed_pubkey" {
+  type    = string
+  default = ""
+}
+variable "pushfeed_env" {
+  type    = map(string)
+  default = {}
+  validation {
+    condition     = alltrue([for k in keys(var.pushfeed_env) : startswith(k, "PFP_") && !contains(["PFP_KEYPAIR", "PFP_RPC_URL", "PFP_EXPECT_GENESIS"], k)])
+    error_message = "PFP_ settings only; the key, the RPC and the genesis hash are set by the container"
   }
 }
 
-# full references with digest. The keeper image is per host so that a new release goes to A first, then to B.
-variable "keeper_image" { type = map(string) }
-variable "gateway_image" { type = string }
-variable "indexer_image" { type = string }
-variable "monitor_image" { type = string }
-variable "cloudflared_image" { type = string }
-variable "litestream_image" { type = string }
-
-variable "host" {
-  type = map(object({
-    fee_payer      = string       # public key of this host's keeper key
-    liq_portfolios = list(string) # takeover portfolios owned by that key
-    rpc_upstreams  = string       # keyless endpoints of the gateway, in order; keyed ones go into the secret
-  }))
-  description = "a and b: everything that must differ between the two keeper hosts (public values only)"
-  validation {
-    condition     = toset(keys(var.host)) == toset(["a", "b"])
-    error_message = "keys: a, b"
-  }
-}
-variable "indexer_rpc_upstreams" { type = string }
-variable "keeper_env" {
-  type        = map(string)
-  description = "settings shared by both keepers"
-}
-variable "pusher_env" { type = map(string) }
-variable "program_id" { type = string }
-variable "public_indexer_url" { type = string }
-
-variable "keeper_cpu" {
+# 0.5 vCPU allows 1 to 4 GB
+variable "cpu" {
   type    = number
-  default = 256
+  default = 512
 }
-variable "keeper_memory" {
+variable "memory" {
   type    = number
-  default = 2048
-}
-variable "indexer_cpu" {
-  type    = number
-  default = 256
-}
-variable "indexer_memory" {
-  type    = number
-  default = 1024
+  default = 4096
 }
 variable "log_days" {
   type    = number
@@ -83,9 +109,13 @@ variable "log_days" {
     error_message = "devnet keeps logs for at most 14 days"
   }
 }
+variable "budget_usd" {
+  type    = number
+  default = 60
+}
 variable "alert_email" {
   type        = string
   default     = null
   sensitive   = true
-  description = "gets the AWS-side alarms (a task is down, memory). Put it in local.auto.tfvars (git-ignored), not in the repo."
+  description = "gets the alarms and the budget alert. Put it in local.auto.tfvars (git-ignored), not in the repo."
 }

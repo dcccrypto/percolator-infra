@@ -1,0 +1,234 @@
+{
+ "schema": "percolator-lean-stack/1",
+ "network": "devnet",
+ "coreRules": "rewrite-v1",
+ "coreRev": "78333d06",
+ "coreBranch": "rw/devnet-pin2",
+ "leanSvmRev": "74adc5bc",
+ "generatedAt": "2026-12-24T14:28:20.023Z",
+ "genesisHash": "EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG",
+ "mint": "4Fqp7hm2voyEWo8RZHgCPRiyBsCmynyfCZCk5vtbMnYz",
+ "dex": "FXKoieh3ogURuCGwxtv3JtFF4sgbrHaRQeMGhrY7K1tY",
+ "pythPushProgram": "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT",
+ "pythReceiver": "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ",
+ "relayRegistrar": "6uZjdVyPEZMDifDChodjktWniVeuTKzy7zjoCeZyKTQP",
+ "protocolOwner": "6uZjdVyPEZMDifDChodjktWniVeuTKzy7zjoCeZyKTQP",
+ "funder": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
+ "faucet": "kmbpMq4ziGDHqz3ata1d35nr3ejEymvUJHgpt2wvGi8",
+ "singletons": {
+  "dex": "FXKoieh3ogURuCGwxtv3JtFF4sgbrHaRQeMGhrY7K1tY",
+  "dexVault": "9iBpDxCD9FrvYDTERXP5QyT2KF2FQDZKL1BTqjYYzW6R",
+  "quoteMint": "4Fqp7hm2voyEWo8RZHgCPRiyBsCmynyfCZCk5vtbMnYz",
+  "betaGateCfg": null,
+  "launcherCfg": "91cEFHsh3Cv1X251SSbtkD6raDJHpQyKcZ2bijyeh3Ab",
+  "launcherFeedRegistry": "ER3jviYac2QV3oH7pKY4bU4orXZJvJvrkXyxRty3TY7f",
+  "launcherVersion": 11,
+  "launcherProtocolBps": 2000,
+  "launcherBufferBps": 1200,
+  "launcherBufCooldown": 0,
+  "launcherBufDelay": 0,
+  "relayRoot": "J2ruAXLP5GTz3qyv1VH3tFg9tKdGDbtnEQj32CKwMB8n",
+  "custodyCfg": "FLjA7ZVcpKgXXoBwnCQPpZxoT5UpGY7G3ZDN8aQYjxWU",
+  "btranchePins": "GFZAy2vdK1DWCNekdFFBgkR8737xYYQA3EQviDvck5Vy"
+ },
+ "pythFeeds": {
+  "SOL": {
+   "feedId": "ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d",
+   "pda": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+   "bump": 252,
+   "shard": 0,
+   "pushProgram": "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT",
+   "owner": "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ",
+   "mode": "devnet-sponsored"
+  },
+  "BTC": {
+   "feedId": "e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43",
+   "pda": "4cSM2e6rvbGQUFiJbqytoVMi5GgghSMr8LwVrT9VPSPo",
+   "bump": 254,
+   "shard": 0,
+   "pushProgram": "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT",
+   "owner": "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ",
+   "mode": "devnet-sponsored"
+  },
+  "ETH": {
+   "feedId": "ff61491a931112ddf1bd8147cd1b641375f79f5825126d665480874634fd0ace",
+   "pda": "42amVS4KgzR9rA28tkVYqVXjq9Qa8dcZQMbH5EYFX6XC",
+   "bump": 255,
+   "shard": 0,
+   "pushProgram": "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT",
+   "owner": "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ",
+   "mode": "devnet-sponsored"
+  }
+ },
+ "markets": {
+  "BTC": {
+   "market": "8Wp8hxcYX1Qm49b727hkhsBNDhSYmnrWifgRu9UTsMTf",
+   "marketId": "1",
+   "feed": "4cSM2e6rvbGQUFiJbqytoVMi5GgghSMr8LwVrT9VPSPo",
+   "oracle": "feed_relay",
+   "relayCfg": "D1Z2gmqEa7GCUoCUDatbovqzUdm7Pa7ti194JYANofUt",
+   "record": "GmLtt1AgjfB6WKUZBNA4bs74Jox79Np6v1Ey6YqYF8fG",
+   "bufPool": "iKrgjgFx4fS8WcsKmsa3PjyY1SXoY3CHjEc1HJ44i7f",
+   "bufCooldownSlots": "0",
+   "bufWithdrawDelaySlots": "0",
+   "riskCfg": "3UfaLWoogZbUnxhjYNXBgMUpNNdbyvDBEfUPPZJurUo9",
+   "riskLp": "C52NenDuj9prbGb2W8rDZ1X7zGwbxLbYPgBtHrCRH5P6",
+   "rcPda": "ESwbp46pstq4R1JLt1qEW3ri2YwMkFvGKuo2423uu51v",
+   "tranche": "GsrNQAyJP4gY2NAcus1zxrr6948cAJJrY1SjV2sbZGXL"
+  },
+  "SOL": {
+   "market": "8NtXCMPRV3v1QatdAqE2GEZ8pm1HDZDun8x3LpiUH2ty",
+   "marketId": "2",
+   "feed": "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE",
+   "oracle": "feed_relay",
+   "relayCfg": "8Kerni9nwFqia4bvTR3sbGwGE197wzRpfLFXy1qnAXDp",
+   "record": "B2TYCXji7CYfxnt3113oat5E3gP5eozj8SBMidN7FFmD",
+   "bufPool": "9yGGkjaAfjjNver32CHXJq1Bd18MfsinA3ikPpNTv34v",
+   "bufCooldownSlots": "0",
+   "bufWithdrawDelaySlots": "0",
+   "riskCfg": "3ACUguiLqGa5bx769prwN17qJHjurC12KvknFGbPGPhd",
+   "riskLp": "Si3nLiuFvRQA9sRq76pg8SiJABLpK9evRqMmFQx1BSB",
+   "rcPda": "FyG3h2yc4UqCor8F8uUCs1rgfTpFiTbTmzbbA8qHmSj2",
+   "tranche": "84vA7yFRPUQrRfyoV3dGvYQd62aR1Kprk6NBG2AT8tpR"
+  },
+  "ETH": {
+   "market": "FApt5qSB6w22Dg9zPC1nCyJ3rPdzszxUge5wpGEQmdsk",
+   "marketId": "3",
+   "feed": "42amVS4KgzR9rA28tkVYqVXjq9Qa8dcZQMbH5EYFX6XC",
+   "oracle": "feed_relay",
+   "relayCfg": "AWe3GQJKXXh9gvsUVbvPYK1aGQ4t1bwawLDEWoorA7hH",
+   "record": "BNeVgJpTjXJUvQsbvS8rxhDBdR655sdb7mbtZ1D4QX4X",
+   "bufPool": "6Z9oww63iva1oqrAbhMvzJRQuTT6UpfG6HrAp4BK1iM4",
+   "bufCooldownSlots": "0",
+   "bufWithdrawDelaySlots": "0",
+   "riskCfg": "GXrCF9FGW6QqDafC9K67pEjwkHRp5gCWGV5iqxXbQgWm",
+   "riskLp": "4v2QSsagCA3vzimaD7sWbxWTvf6kXvJA2PgMkzuHdmkG",
+   "rcPda": "BiE4rTCuwmRSR7cGSstpYRXVSDj9jpS69zdp2MyJNQxQ",
+   "tranche": "3aSSQHgiZuBLkiHjZtgXm2FQ9FWhQwmCLysoLjLycdZb"
+  }
+ },
+ "maker": {
+  "portfolio": "E7fAdXvkgtnL1HRM12paJ99NjgaWsJXnEKGoD8Ga5bKR",
+  "ctx": "E1r3S6XzpQAXTz91cyiND2NgqiMKd2rrheq8RiEnBZqZ"
+ },
+ "adapterCfgSize": 472,
+ "relayKUnitsFromSlot": 0,
+ "programs": {
+  "percolator": {
+   "id": "4Az46WvF3DG3pDQjrGQtZcrxMPyrhdUd4BcJGjmwSjKa",
+   "sha256": "889a3327d78bde5fda4e2f08abfb36f994b93f9999133c42616e748fe20f8ee0",
+   "len": 244504,
+   "role": "core",
+   "programData": "3kE3QU38Q4oA6LG3z9gUSvRUpcEU4HdHHYhd9SuTQoQi",
+   "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
+   "certifiedBy": "SHA256SUMS of the certified build"
+  },
+  "oracle_adapter": {
+   "id": "heyLXkJDH1eSEDGB9a1eUrZ8Ra9n4LWAjsb7qKvzGez",
+   "sha256": "51208560e6885952cf21046446ed3ea68bff462ad888ee1e8c9c1e94d367587e",
+   "len": 69448,
+   "role": "core",
+   "programData": "5ZZxAbvinxmas6o7DP9DXyZnUUrtLWa9w18ziMre68b1",
+   "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
+   "certifiedBy": "SHA256SUMS of the certified build"
+  },
+  "reward_module": {
+   "id": "7kcqBp7iWNY622jAJnZU7s2FZKM25cR3CMi6Y9hzkj9M",
+   "sha256": "93d033e7fd219c386f15534156644795fe4ffd83cf1fd1fdee65f585dfcc866c",
+   "len": 36752,
+   "role": "core",
+   "programData": "GenJZx2P2cLaC66d38REJkSjYSR3sGXQ3jS9C42EsrUr",
+   "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
+   "certifiedBy": "SHA256SUMS of the certified build"
+  },
+  "insurance_module": {
+   "id": "FwTt7tJtuLGCjj3wP5ZooQod6kSHsdfJzWQensPKk4Ku",
+   "sha256": "9c4d01fa3585b64f334c6bffa59105fbedf78e4e9278c44e01e4fc8e405a7cdb",
+   "len": 46640,
+   "role": "core",
+   "programData": "CqdPtuGNo1dZtzpTmV4G1Kd5kPbbejZjf4tZs3Ay7kgS",
+   "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
+   "certifiedBy": "SHA256SUMS of the certified build"
+  },
+  "propamm": {
+   "id": "6CcJ95XqoAFLVBwgeaPSSghG8BHr38i4SKMB5SJZwj97",
+   "sha256": "034f6545c924ad90d0b814487cdcbaf87975618d6d8ba8273e7c760cee81ca65",
+   "len": 13656,
+   "role": "core",
+   "programData": "9X38pSCr2MPZCUW3v4rT7MsKcF2oVnUaEqLUJSUrZyQ9",
+   "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
+   "certifiedBy": "SHA256SUMS of the certified build"
+  },
+  "feed_relay": {
+   "id": "4jFuWmjNRanhsMtB1bPUDXR6xJ51WfRpTd2EoV8su76f",
+   "sha256": "74c50cd7fd43f823f314ee217afcd356fe15fb512a0d7599ba9781512a427dd5",
+   "len": 55632,
+   "role": "companion",
+   "programData": "3D9K1Cy6RmPMuobPLwMxFmYUJroHoGWTr3dWiwHEpoLD",
+   "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
+   "certifiedBy": "SHA256SUMS of the certified build"
+  },
+  "launcher": {
+   "id": "AcJrdUVAEEvxg7StF7LvyWf6ALH2wY7kKf7vkxR2T5Rt",
+   "sha256": "338149ef6ae78859ad1a66946b27140dd025fa1a45fab8b666af4c77da0525bd",
+   "len": 66992,
+   "role": "companion",
+   "programData": "7ZJJExEQg2VS4BTNByMGAgFc5rwqaytVUURLt6j5Qv8Y",
+   "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
+   "certifiedBy": "SHA256SUMS of the certified build"
+  },
+  "risk_controller": {
+   "id": "CNK9TRcxGBmPXWontqQniA2fYgefdQPBmamFQCzmfVL1",
+   "sha256": "b431e4949055e240fc7d44beb1091d39f3489471f54ee70f30955f13382029b8",
+   "len": 66784,
+   "role": "companion",
+   "programData": "FN9cdHkKXphvqk7Gcopk6m5dgeDcdnE68bPhyb5R1zDA",
+   "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
+   "certifiedBy": "SHA256SUMS of the certified build"
+  },
+  "position_custody": {
+   "id": "4p9iXbod1jeSv81NGmXZn2KhSfSxvWLZ8ggKyi4jxKvB",
+   "sha256": "dffeea7b28ba92528250a4782d193bec606e98ae43566dfd1551a004d7d293cd",
+   "len": 53792,
+   "role": "companion",
+   "programData": "EgSafWX5rCmk9VXykyAeiaxb5G4hZRgsX3hpomN5GKvq",
+   "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
+   "certifiedBy": "SHA256SUMS of the certified build"
+  },
+  "buffer_tranche": {
+   "id": "BSMVFJfwQGW28KVoBcQ66SWYqPBELUBsLcN2K2FwLBsX",
+   "sha256": "21b235e8cc607026ff71a352ac3996f29a3dc82c2dc90782a31bfa6e5e0065df",
+   "len": 61920,
+   "role": "companion",
+   "programData": "26LPxQrmh7KEkpcrQViTUUVmLzQhFiHg4v1cXCgBYM1Y",
+   "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
+   "certifiedBy": "SHA256SUMS of the certified build"
+  }
+ },
+ "legacy": {
+  "commit": "78333d06",
+  "percolator": "4Az46WvF3DG3pDQjrGQtZcrxMPyrhdUd4BcJGjmwSjKa",
+  "oracleAdapter": "heyLXkJDH1eSEDGB9a1eUrZ8Ra9n4LWAjsb7qKvzGez",
+  "rewardModule": "7kcqBp7iWNY622jAJnZU7s2FZKM25cR3CMi6Y9hzkj9M",
+  "insuranceModule": "FwTt7tJtuLGCjj3wP5ZooQod6kSHsdfJzWQensPKk4Ku",
+  "propAmm": "6CcJ95XqoAFLVBwgeaPSSghG8BHr38i4SKMB5SJZwj97",
+  "dex": "FXKoieh3ogURuCGwxtv3JtFF4sgbrHaRQeMGhrY7K1tY",
+  "usdc": "4Fqp7hm2voyEWo8RZHgCPRiyBsCmynyfCZCk5vtbMnYz"
+ },
+ "release": {
+  "name": "devnet-rewrite-78333d06",
+  "set": [
+   "percolator",
+   "oracle_adapter",
+   "reward_module",
+   "insurance_module",
+   "propamm",
+   "feed_relay",
+   "launcher",
+   "risk_controller",
+   "position_custody",
+   "buffer_tranche"
+  ],
+  "notDeployed": []
+ }
+}
