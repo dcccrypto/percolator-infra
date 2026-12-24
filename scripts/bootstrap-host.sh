@@ -8,6 +8,10 @@ HOST_NAME=${1:?host name, e.g. perc-a}
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -q
 apt-get install -y -q ca-certificates curl ufw unattended-upgrades jq
+# time sync: the lease arbiter refuses requests whose timestamp is > 30 s off, so a host with a bad clock can't lead (fails closed).
+# chrony slews and steps only at boot (makestep 1.0 3); bootstrap fails if the clock is not synced within ~60 s.
+apt-get install -y -q chrony && systemctl enable --now chrony
+chronyc waitsync 30 0.5 0 2 || { echo "clock not synced (chrony): fix before running the keeper" >&2; exit 4; }
 # Docker from Docker's apt repo (pinned major via apt preferences is overkill for now; compose v2 plugin)
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
