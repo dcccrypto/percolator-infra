@@ -8,10 +8,11 @@ import { redactor, Supervisor } from "./supervisor.mjs";
 const RUN = process.env.SUP_RUN_DIR ?? "/run/sup";
 let sup;
 try {
-  const { specs, secrets, notes } = buildStack(process.env, { run: RUN, data: process.env.SUP_DATA_DIR ?? "/data" });
+  const { specs, secrets, notes, skipped } = buildStack(process.env, { run: RUN, data: process.env.SUP_DATA_DIR ?? "/data" });
   for (const n of SECRET_ENV) delete process.env[n];
   const redact = redactor(secrets);
   sup = new Supervisor(specs, { redact, notes, log: (l) => process.stdout.write(`${redact(l)}\n`) });
+  for (const s of skipped) process.stdout.write(`sup: ${s}\n`);
 } catch (e) {
   // the message names a setting, never a value
   process.stdout.write(`ALERT devnet-one process=supervisor cannot start: ${e.message}\n`);

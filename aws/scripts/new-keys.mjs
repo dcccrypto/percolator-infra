@@ -1,15 +1,16 @@
 #!/usr/bin/env node
-// Make the NEW signer keys for AWS: node new-keys.mjs DIR. Writes DIR/keeper-keypair and DIR/pusher-keypair (Solana key file format, mode 0600),
-// prints only the public addresses, and never overwrites a key.
+// Make the NEW signer keys for AWS: node new-keys.mjs DIR [keeper-keypair] [pusher-keypair]. Default: the keeper's only. Writes DIR/<name> (Solana key file
+// format, mode 0600), prints only the public addresses, and never overwrites a key.
 import { generateKeyPairSync } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pubkeyOf } from "../../images/devnet-one/stack.mjs";
 
-const dir = process.argv[2];
-if (!dir) { console.error("usage: new-keys.mjs DIR"); process.exit(2); }
+const [dir, ...asked] = process.argv.slice(2);
+const names = asked.length ? asked : ["keeper-keypair"];
+if (!dir || !names.every((n) => n === "keeper-keypair" || n === "pusher-keypair")) { console.error("usage: new-keys.mjs DIR [keeper-keypair] [pusher-keypair]"); process.exit(2); }
 mkdirSync(dir, { recursive: true, mode: 0o700 });
-for (const name of ["keeper-keypair", "pusher-keypair"]) {
+for (const name of names) {
   const path = join(dir, name);
   if (!existsSync(path)) {
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");

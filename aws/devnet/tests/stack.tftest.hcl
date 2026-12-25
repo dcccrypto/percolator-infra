@@ -27,31 +27,29 @@ run "running" {
     error_message = "never two tasks: the old one stops before the new one starts"
   }
   assert {
-    condition     = length(jsondecode(aws_ecs_task_definition.stack.container_definitions)) == 1 && aws_ecs_task_definition.stack.cpu == "512" && aws_ecs_task_definition.stack.memory == "4096" && one(aws_ecs_task_definition.stack.runtime_platform).cpu_architecture == "ARM64"
-    error_message = "one ARM container, 0.5 vCPU, 4 GB"
+    condition     = length(jsondecode(aws_ecs_task_definition.stack.container_definitions)) == 1 && aws_ecs_task_definition.stack.cpu == "512" && aws_ecs_task_definition.stack.memory == "2048" && one(aws_ecs_task_definition.stack.runtime_platform).cpu_architecture == "ARM64"
+    error_message = "one ARM container, 0.5 vCPU, 2 GB"
   }
   assert {
     condition = alltrue([for c in jsondecode(aws_ecs_task_definition.stack.container_definitions) :
     c.readonlyRootFilesystem && !can(c.privileged) && !can(c.linuxParameters.capabilities.add) && length(setsubtract(["AUDIT_WRITE", "FSETID", "MKNOD", "NET_BIND_SERVICE", "NET_RAW", "SETFCAP", "SETPCAP", "SYS_CHROOT"], c.linuxParameters.capabilities.drop)) == 0])
     error_message = "read-only root, no extra capability"
   }
-  # secrets come from exactly these parameters and nowhere else
+  # secrets come from exactly these parameters and nowhere else; a first start needs two
   assert {
     condition = toset([for s in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].secrets : "${s.name}=${s.valueFrom}"]) == toset([
-      "HERMES_KEY=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/hermes-key",
       "KEEPER_KEYPAIR=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/keeper-keypair",
-      "PUSHER_KEYPAIR=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/pusher-keypair",
-      "TUNNEL_TOKEN=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/tunnel-token",
+      "RPC_URLS=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/rpc-urls",
     ])
-    error_message = "four secrets, from Parameter Store"
+    error_message = "the keeper key and the keyed RPC url, from Parameter Store"
   }
   assert {
-    condition     = alltrue([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : !contains(["KEEPER_KEYPAIR", "PUSHER_KEYPAIR", "PUSHFEED_KEYPAIR", "HERMES_KEY", "TUNNEL_TOKEN", "RPC_URLS", "SENTRY_DSN"], e.name)])
+    condition     = alltrue([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : !contains(["KEEPER_KEYPAIR", "PUSHER_KEYPAIR", "PUSHFEED_KEYPAIR", "HERMES_KEY", "TUNNEL_TOKEN", "RPC_URLS", "INDEXER_WS_URL", "SENTRY_DSN"], e.name)])
     error_message = "no secret as a plain environment value"
   }
   assert {
     condition = alltrue([for s in jsondecode(aws_iam_role_policy.exec.policy).Statement :
-    !contains(s.Action, "ssm:GetParameters") || (length(s.Resource) == 4 && alltrue([for r in s.Resource : startswith(r, "arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/") && !strcontains(r, "*")]))])
+    !contains(s.Action, "ssm:GetParameters") || (length(s.Resource) == 2 && alltrue([for r in s.Resource : startswith(r, "arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/") && !strcontains(r, "*")]))])
     error_message = "the role reads exactly its own parameters"
   }
   assert {
@@ -73,8 +71,8 @@ run "running" {
     error_message = "health = the supervisor's heartbeat; a slow indexer or one crashing process must not replace the task"
   }
   assert {
-    condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "on" && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PUSHFEED"]) == "off"
-    error_message = "signs only with live = true; long-tail pushers off"
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "on" && alltrue([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value == "off" if contains(["PUSHFEED", "PYTH_PUSHER", "KEEPER_WS_URL"], e.name)])
+    error_message = "signs only with live = true; price pushers off; the second keeper has no websocket"
   }
   assert {
     condition     = length(aws_cloudwatch_metric_alarm.down) == 1 && aws_cloudwatch_metric_alarm.down[0].treat_missing_data == "breaching"
@@ -96,14 +94,38 @@ run "nothing_runs_and_nothing_signs_by_default" {
     run              = null
     live             = null
     longtail_pushers = null
+    pyth_pusher      = null
+    tunnel           = null
+    indexer_own_key  = null
   }
   assert {
     condition     = aws_ecs_service.stack.desired_count == 0 && length(aws_cloudwatch_metric_alarm.down) == 0
     error_message = "no task, no task alarm"
   }
   assert {
-    condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "off" && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PUSHFEED"]) == "off"
-    error_message = "dry and no long-tail pushers by default"
+    condition     = alltrue([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value == "off" if contains(["LIVE", "PUSHFEED", "PYTH_PUSHER"], e.name)])
+    error_message = "dry and no price pushers by default"
+  }
+  assert {
+    condition     = toset([for s in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].secrets : s.name]) == toset(["KEEPER_KEYPAIR", "RPC_URLS"])
+    error_message = "no switch on by default"
+  }
+}
+
+run "each_switch_adds_its_parameters" {
+  command = apply
+  variables {
+    tunnel          = true
+    indexer_own_key = true
+    pyth_pusher     = true
+  }
+  assert {
+    condition     = toset([for s in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].secrets : s.name]) == toset(["KEEPER_KEYPAIR", "RPC_URLS", "TUNNEL_TOKEN", "INDEXER_WS_URL", "PUSHER_KEYPAIR", "HERMES_KEY"])
+    error_message = "tunnel, own indexer key and Pyth pusher"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PYTH_PUSHER"]) == "on" && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PUSHER_PUBKEY"]) == "DdPgeMUwWteU7rQF7XqehhrSmoWs2vE7hV8JkBUuhKDy"
+    error_message = "the pusher is switched on with its address"
   }
 }
 
@@ -119,7 +141,10 @@ run "refuses_a_mac_key" {
 }
 run "refuses_one_key_for_keeper_and_pusher" {
   command = plan
-  variables { pusher_pubkey = "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd" }
+  variables {
+    pyth_pusher   = true
+    pusher_pubkey = "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd"
+  }
   expect_failures = [terraform_data.ready]
 }
 run "refuses_an_admin_key" {
@@ -127,26 +152,48 @@ run "refuses_an_admin_key" {
   variables { keeper_pubkey = "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm" } # upgrade authority in the manifest
   expect_failures = [terraform_data.ready]
 }
-run "refuses_a_keeper_without_portfolio" {
+run "refuses_the_guard_keeper_of_the_mac" {
   command = plan
-  variables { liq_portfolios = [] }
+  variables { keeper_pubkey = "EYuzNkhCuWmZGa8Vzh8HWZtrKRBZMXEjUPH4Pcjbp5aN" }
   expect_failures = [terraform_data.ready]
 }
-run "refuses_a_mac_portfolio" {
+run "refuses_a_mac_key_for_the_pusher" {
   command = plan
-  variables { liq_portfolios = ["A8BcdWSqiNZUGG3beLsAPF76PppcrUN9giXMVa1r4zKz"] }
+  variables {
+    pyth_pusher   = true
+    pusher_pubkey = "B8WKsN9shHtSMZ4fmuGP5F8cqGtfz7wahxK2yD7KtDYc"
+  }
   expect_failures = [terraform_data.ready]
+}
+run "refuses_a_keyed_upstream_as_a_setting" {
+  command = plan
+  variables { gw_upstreams = "https://devnet.helius-rpc.com/?api-key=not-a-real-key" }
+  expect_failures = [var.gw_upstreams]
+}
+run "refuses_a_keyed_websocket_as_a_setting" {
+  command = plan
+  variables { keeper_ws_url = "wss://devnet.helius-rpc.com/?api-key=not-a-real-key" }
+  expect_failures = [var.keeper_ws_url]
 }
 run "refuses_to_run_without_an_alert_address" {
   command = plan
   variables { alert_email = null }
   expect_failures = [terraform_data.ready]
 }
-run "refuses_longtail_pushers_on_this_stack" {
+run "refuses_longtail_pushers_without_their_settings" {
   command = plan
   variables {
     longtail_pushers = true
     pushfeed_pubkey  = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
+    pushfeed_env     = { PFP_PROGRAM_ID = "x" }
+  }
+  expect_failures = [terraform_data.ready]
+}
+run "refuses_a_mac_pusher_for_longtail" {
+  command = plan
+  variables {
+    longtail_pushers = true
+    pushfeed_pubkey  = "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt"
     pushfeed_env     = { PFP_PROGRAM_ID = "x", PFP_SET = "y" }
   }
   expect_failures = [terraform_data.ready]

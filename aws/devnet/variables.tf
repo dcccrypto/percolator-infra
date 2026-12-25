@@ -19,7 +19,7 @@ variable "azs" {
   }
 }
 
-# phase switches. run=false: everything exists, no task runs (Fargate costs nothing). live=false: the keeper and the pusher run DRY and sign nothing.
+# phase switches. run=false: everything exists, no task runs (Fargate costs nothing). live=false: the keeper (and a pusher) runs DRY and signs nothing.
 variable "run" {
   type     = bool
   default  = false
@@ -37,12 +37,43 @@ variable "image" {
 
 # the AWS keys are new ones made for AWS; these are their PUBLIC addresses
 variable "keeper_pubkey" { type = string }
-variable "pusher_pubkey" { type = string }
-variable "liq_portfolios" {
-  type        = list(string)
-  description = "takeover portfolios owned by the AWS keeper key"
+variable "pusher_pubkey" {
+  type    = string
+  default = "" # only with pyth_pusher
 }
-# public addresses of the Mac's signing keys and of its takeover portfolios: none may appear on AWS
+
+# what runs beside the keeper and the indexer. Each switch adds its parameters to what the task needs.
+variable "tunnel" {
+  type     = bool
+  default  = false
+  nullable = false # true: the parameter tunnel-token exists
+}
+variable "indexer_own_key" {
+  type     = bool
+  default  = false
+  nullable = false # true: the parameter indexer-ws-url holds the indexer's own keyed websocket url; false: it uses the gateway's key
+}
+variable "pyth_pusher" {
+  type     = bool
+  default  = false
+  nullable = false # the closed dex reads Pyth's sponsored devnet feeds: not needed
+}
+
+# the launch keeper on the Mac uses about 27 requests a minute of its 240
+variable "keeper_rpc_per_min" {
+  type    = number
+  default = 240
+}
+variable "keeper_ws_url" {
+  type    = string
+  default = "off" # the second keeper finds a price in its next round, after the Mac's has moved the mark
+  validation {
+    condition     = var.keeper_ws_url == "off" || (startswith(var.keeper_ws_url, "wss://") && !can(regex("[?@]", var.keeper_ws_url)))
+    error_message = "off or a keyless wss:// url: a key never goes into a setting"
+  }
+}
+
+# public addresses of the Mac's signing keys: none may appear on AWS
 variable "mac_pubkeys" {
   type = list(string)
   default = [
@@ -50,25 +81,23 @@ variable "mac_pubkeys" {
     "CvSivycoF6LGmpqtuhb7FwUBRwHE1E56dZrHpNo4riYE",
     "7E8WKNgm12bJ9BPxYXzAf5rUWx5Xzjqa4SssfEmvAN28",
     "B8WKsN9shHtSMZ4fmuGP5F8cqGtfz7wahxK2yD7KtDYc",
+    "EYuzNkhCuWmZGa8Vzh8HWZtrKRBZMXEjUPH4Pcjbp5aN", # the guard keeper of the closed dex
+    "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", # long-tail pushers 0, 1, 2
+    "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2",
+    "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC",
   ]
   validation {
     condition     = length(var.mac_pubkeys) > 0
     error_message = "name the Mac's keys: without them nothing stops one from being used twice"
   }
 }
-variable "mac_portfolios" {
-  type    = list(string)
-  default = ["A8BcdWSqiNZUGG3beLsAPF76PppcrUN9giXMVa1r4zKz", "AYdZdUVwzRhgKD5hBUkcWtKo7fjrbkSdPanAcxA9Uxah"]
-}
-
 variable "gw_upstreams" {
   type        = string
-  description = "keyless RPC endpoints of the gateway, in order (the Mac's value)"
-}
-variable "indexer_ws_url" { type = string }
-variable "keyed_rpc" {
-  type    = bool
-  default = false # true: the parameter rpc-urls holds keyed endpoints
+  description = "keyless RPC endpoints of the gateway, in order (the Mac's value); the keyed one comes from Parameter Store"
+  validation {
+    condition     = !can(regex("[?@]|api[-_]?key", var.gw_upstreams))
+    error_message = "keyless urls only: a key never goes into a setting"
+  }
 }
 variable "sentry" {
   type    = bool
@@ -92,14 +121,14 @@ variable "pushfeed_env" {
   }
 }
 
-# 0.5 vCPU allows 1 to 4 GB
+# 0.5 vCPU allows 1 to 4 GB; they used about 3% of one Mac core together
 variable "cpu" {
   type    = number
   default = 512
 }
 variable "memory" {
   type    = number
-  default = 4096
+  default = 2048 # gateway, keeper and indexer together hold about 0.8 GB on the Mac
 }
 variable "log_days" {
   type    = number

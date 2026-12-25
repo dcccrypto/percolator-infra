@@ -1,4 +1,5 @@
-// Answers just enough JSON-RPC for the stack to boot with nothing on chain. Devnet genesis, empty results.
+// Answers just enough JSON-RPC for the stack to boot with nothing on chain. Devnet genesis, empty results. A websocket is refused, and its path printed:
+// that shows which url a client was given.
 import { createServer } from "node:http";
 const port = Number(process.argv[2] ?? 18899); let slot = 1000;
 const ctx = (value) => ({ context: { slot }, value });
@@ -16,8 +17,10 @@ const answer = (m, p) => {
   if (m === "getSignatureStatuses") return ctx((p?.[0] ?? []).map(() => null));
   return null;
 };
-createServer((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => {
+const server = createServer((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => {
   let j; try { j = JSON.parse(b); } catch { r.end("ok"); return; }
   const one = (x) => ({ jsonrpc: "2.0", id: x.id, result: answer(x.method, x.params) });
   r.setHeader("content-type", "application/json"); r.end(JSON.stringify(Array.isArray(j) ? j.map(one) : one(j)));
-}); }).listen(port, "127.0.0.1");
+}); });
+server.on("upgrade", (q, socket) => { console.log(`upgrade ${q.url}`); socket.destroy(); });
+server.listen(port, "127.0.0.1");
