@@ -13,6 +13,7 @@ import https from "node:https";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { makeGpaComplete } from "./gpa-complete.mjs"; // data-app-1224: complete lists from the paid node (feature gpaComplete, off unless features.json says so)
 // rpc-diet-1223 (23 Dec 2026): fewer upstream requests for the same answers. A websocket plane (ONE connection to the primary upstream, never to a keyed one) feeds
 //   * getSlot("confirmed"/"finalized") from slotsUpdatesSubscribe / rootSubscribe (no HTTP call; the answer is never newer than what the node itself reported)
 //   * getSignatureStatuses for signatures this gateway just forwarded in a sendTransaction: signatureSubscribe tells when it is confirmed, so the polls in between are answered
@@ -43,10 +44,14 @@ export function makeGateway(opts = {}) {
     upstreamTimeoutMs: opts.upstreamTimeoutMs ?? num("GW_UPSTREAM_TIMEOUT_MS", 12_000),
     ttl: { getLatestBlockhash: 1500, getSlot: 1000, getSignatureStatuses: 1200, getBlockHeight: 800, getGenesisHash: 3_600_000, getVersion: 3_600_000, getBlockTime: 600_000, getMinimumBalanceForRentExemption: 600_000, getEpochInfo: 5000,
       getAccountInfo: 600, getMultipleAccounts: 600, getBalance: 600, getTokenAccountBalance: 1000, getProgramAccounts: 20_000, getRecentPrioritizationFees: 5000, getRecentPerformanceSamples: 30_000, getFeeForMessage: 5000,
-      ...(opts.ttl ?? {}) },
-    labelPrio: { keeper: 1, rc: 1, relay: 1, pusher: 0, pusherb: 2, monitor: 2, indexer: 1, sampler: 3, bot: 4, ...(opts.labelPrio ?? {}) },
+      ...(env.GW_GPA_TTL_MS ? { getProgramAccounts: num("GW_GPA_TTL_MS", 20_000) } : {}), ...(opts.ttl ?? {}) },
+    // infra-harden-1224: per-consumer budgets. GW_LABEL_RATES="keeper=20,relay=8,indexer=6" = most upstream calls a second that label may use (unset label = unlimited, as before). A label over its budget waits in the queue (and expires at the deadline) while the others go on; with a paid key this protects the monthly credit allowance from a runaway consumer.
+    labelRate: Object.fromEntries(String(opts.labelRates ?? env.GW_LABEL_RATES ?? "").split(",").map((x) => x.trim().split("=")).filter((x) => x.length === 2 && Number(x[1]) > 0).map(([k, v]) => [k, Number(v)])),
+    labelPrio: { orders: 0, keeper: 1, rc: 1, relay: 1, pusher: 0, pusherb: 2, monitor: 2, indexer: 1, sampler: 3, bot: 4, ...(opts.labelPrio ?? {}) },
     burstCap: opts.burstCap ?? num("GW_BURST_CAP", 3),            // token-bucket burst; 3 suits the free endpoint, raise it with a paid plan
     methodRateOverride: { getProgramAccounts: opts.gpaRate ?? num("GW_GPA_RATE", 0.3), ...(opts.methodRateOverride ?? {}) },
+    gpaPaidRate: opts.gpaPaidRate ?? num("GW_GPA_PAID_RATE", 3), // lists / s asked of the upstream marked notmethods=getProgramAccounts (its lists can be short), only with the feature gpaComplete
+    gpaComplete: opts.gpaComplete ?? {}, // times and caps of gpa-complete.mjs (tests)
     now: opts.now ?? Date.now, log: opts.log ?? ((l) => console.log(`${new Date().toISOString()} ${l}`)),
     batchMs: opts.batchMs ?? num("GW_BATCH_MS", 40),
     request: opts.request, // test seam: async (upstreamUrl, bodyString) => { status, text }
@@ -57,6 +62,7 @@ export function makeGateway(opts = {}) {
     sigWsWaitMs: opts.sigWsWaitMs ?? 3000,   // with the websocket up: "not yet" is answered locally for at most this long after the send, then polls go upstream again
     sigLocalMs: opts.sigLocalMs ?? 3000,     // a confirmed (not finalized) answer built from the notification is served for at most this long, then upstream answers (finalized)
     gpaSupersetMs: opts.gpaSupersetMs ?? 20_000, // one upstream getProgramAccounts(program, dataSize) serves every per-market memcmp variant of it for this long
+    acctAdmitReads: opts.acctAdmitReads ?? 3, acctAdmitWindowMs: opts.acctAdmitWindowMs ?? 120_000, acctEvictIdleMs: opts.acctEvictIdleMs ?? 30_000, clockWaitMs: opts.clockWaitMs ?? 400,
     acctMax: opts.acctMax ?? num("GW_ACCT_MAX", 200), // most accounts kept subscribed (the free endpoint allows 250 subscriptions per connection in total)
     acctVerifyMs: opts.acctVerifyMs ?? 30_000, // a cached account is served only if a real HTTP read confirmed it this recently (a lost subscription can never freeze a value for longer)
     acctIdleMs: opts.acctIdleMs ?? 180_000,  // an account nobody read for this long is unsubscribed
@@ -66,7 +72,8 @@ export function makeGateway(opts = {}) {
     const [url, ...kv] = spec.split(";").map((x) => x.trim()), o = Object.fromEntries(kv.map((x) => x.split("=")).filter((x) => x.length === 2));
     const rate = Number(o.rate ?? cfg.rate);
     return { url, keyed, rate, burst: Math.max(1, Math.min(cfg.burstCap, rate * 2)), n: Math.max(1, Math.min(cfg.burstCap, rate)), last: cfg.now(), perM: new Map(), pauseUntil: 0, backoffMs: 0, downUntil: 0, why: "",
-      labels: o.labels ? new Set(o.labels.split(",")) : null, methods: o.methods ? new Set(o.methods.split(",")) : null, calls: 0, n429: 0 };
+      labels: o.labels ? new Set(o.labels.split(",")) : null, methods: o.methods ? new Set(o.methods.split(",")) : null, not: new Set(o.notmethods ? o.notmethods.split("+") : []), // "notmethods=a+b": never sent there. Helius devnet, 25 Dec 04:50Z: 4 of 95 accounts missing in 10 of 25 getProgramAccounts answers, no error
+      calls: 0, n429: 0 };
   };
   let ups = cfg.upstreams.map((u) => mkUp(u));
   // keyed (paid) upstreams from the file, never logged. One per line or comma separated; a line may carry its own options: "url;rate=150;methods=..;labels=.." (default rate=1).
@@ -79,7 +86,7 @@ export function makeGateway(opts = {}) {
   const st = { startedAt: new Date(cfg.now()).toISOString(), upstreamCalls: 0, upstream429: 0, upstreamErr: 0, socketsOpened: 0, cacheHits: 0, coalesced: 0, sent: 0, expired: 0, pausedMs: 0, batched: 0, byLabel: {}, upByLabel: {}, local: {}, win: [] };
   const win = (label, method, kind) => { st.win.push([cfg.now(), label, method, kind]); };
   // runtime switches (features.json). Defaults: all on. {"ws":false} turns the whole websocket plane off.
-  const feat = { ws: true, wsSlot: true, wsClock: true, sigWait: true, sigLocal: true, sigHold: true, wsAccounts: false, gpaSuperset: true };
+  const feat = { ws: true, wsSlot: true, wsClock: true, sigWait: true, sigLocal: true, sigHold: true, wsAccounts: false, gpaSuperset: true, gpaComplete: false };
   let featMtime = -1;
   const loadFeatures = () => {
     try {
@@ -103,13 +110,17 @@ export function makeGateway(opts = {}) {
   });
   const request = cfg.request ?? defaultRequest;
 
+  const lbk = new Map(); // label -> { n, rate, cap, last, throttled }
+  const labelBucket = (l) => { const rate = cfg.labelRate[l]; if (!rate) return null; let b = lbk.get(l); if (!b) { b = { n: Math.max(2, rate), rate, cap: Math.max(2, rate * 2), last: cfg.now(), throttled: 0 }; lbk.set(l, b); } return b; };
+  const refillLabels = () => { const t = cfg.now(); for (const b of lbk.values()) { b.n = Math.min(b.cap, b.n + Math.max(0, (t - b.last) / 1000) * b.rate); b.last = t; } };
   const refill = (u) => {
     const t = cfg.now(), dt = Math.max(0, (t - u.last) / 1000); u.last = t;
     u.n = Math.min(u.burst, u.n + dt * u.rate);
     for (const b of u.perM.values()) b.n = Math.min(b.cap, b.n + dt * b.rate);
   };
-  const bucket = (u, m) => { let b = u.perM.get(m); if (!b) { const rate = Math.min(u.rate, cfg.methodRateOverride[m] ?? cfg.methodRate); b = { n: Math.max(1, Math.min(rate, cfg.burstCap)), cap: Math.max(1, Math.min(rate * 2, cfg.burstCap + 2)), rate }; u.perM.set(m, b); } return b; };
-  const allowed = (u, q) => cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !q.tried?.has(u) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);
+  const bucket = (u, m) => { let b = u.perM.get(m); if (!b) { const rate = Math.min(u.rate, m === PAID_LIST ? cfg.gpaPaidRate : cfg.methodRateOverride[m] ?? cfg.methodRate); b = { n: Math.max(1, Math.min(rate, cfg.burstCap)), cap: Math.max(1, Math.min(rate * 2, cfg.burstCap + 2)), rate }; u.perM.set(m, b); } return b; };
+  const PAID_LIST = "getProgramAccounts#paid", shortLists = (u) => u.not.has("getProgramAccounts"); // an upstream whose lists can miss accounts: asked for a list only by gpa-complete (q.paidList), which repairs it
+  const allowed = (u, q) => cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && (q.paidList ? shortLists(u) : !u.not.has(q.method)) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !q.tried?.has(u) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);
   const mprio = (m) => (m === "getSlot" || m === "getGenesisHash" || m === "getBlockHeight" || m === "getVersion" ? -20 : m === "sendTransaction" ? 0 : m === "simulateTransaction" || m === "getSignatureStatuses" || m === "getLatestBlockhash" ? 1 : m === "getProgramAccounts" ? 4 : 2);
   const score = (q) => (mprio(q.method) < -10 ? mprio(q.method) : (cfg.labelPrio[q.label] ?? 5) * 10 + mprio(q.method)) - (cfg.now() - q.at) / 2000;
 
@@ -118,11 +129,13 @@ export function makeGateway(opts = {}) {
     const t = cfg.now();
     for (let i = queue.length - 1; i >= 0; i--) if (t > queue[i].deadline) { const q = queue.splice(i, 1)[0]; st.expired++; q.done({ error: { code: -32005, message: `rpc-gateway: waited ${t - q.at} ms for the shared request budget (queue ${queue.length})` } }); }
     for (const u of ups) refill(u);
+    refillLabels();
     queue.sort((a, b) => score(a) - score(b));
     for (let i = 0; i < queue.length && inflight < cfg.maxInflight; ) {
-      const q = queue[i]; let hit = null;
-      for (const u of ups.filter((x) => x.labels?.has(q.label)).concat(ups.filter((x) => !x.labels?.has(q.label)))) { if (!allowed(u, q)) continue; const b = bucket(u, q.method); if (u.n >= 1 && b.n >= 1) { hit = [u, b]; break; } }
-      if (hit) { hit[0].n -= 1; hit[1].n -= 1; queue.splice(i, 1); dispatch(q, hit[0]); } else i++;
+      const q = queue[i]; let hit = null; const lb = q.method === "getGenesisHash" || q.method === "getSlot" ? null : labelBucket(q.label);
+      if (lb && lb.n < 1) { lb.throttled++; i++; continue; }
+      for (const u of ups.filter((x) => x.labels?.has(q.label)).concat(ups.filter((x) => !x.labels?.has(q.label)))) { if (!allowed(u, q)) continue; const b = bucket(u, q.paidList ? PAID_LIST : q.method); if (u.n >= 1 && b.n >= 1) { hit = [u, b]; break; } }
+      if (hit) { hit[0].n -= 1; hit[1].n -= 1; if (lb) lb.n -= 1; queue.splice(i, 1); dispatch(q, hit[0]); } else i++;
     }
     if (queue.length) pump();
   };
@@ -131,34 +144,37 @@ export function makeGateway(opts = {}) {
     const j = Math.round(u.backoffMs * (0.75 + Math.random() * 0.5)); u.pauseUntil = Math.max(u.pauseUntil, cfg.now() + j); st.pausedMs += j; u.n = 0;
     cfg.log(`upstream rate limited (${why}): everything for ${hostOf(u.url)} paused ${j} ms`);
   };
+  // a list the paid node fails on says nothing about its other reads: they are not held back for it (gpa-complete asks once more, then the free node)
+  const NO_LIST = { error: { code: -32603, message: "rpc-gateway: the paid node gave no list" } };
   const dispatch = async (q, u) => {
     inflight++;
     try {
       st.upstreamCalls++; u.calls++; win(q.label, q.method, "up"); ((st.upByLabel[q.label] ??= {})[q.method] = ((st.upByLabel[q.label] ??= {})[q.method] ?? 0) + 1);
       let res;
-      try { res = await request(u.url, JSON.stringify({ jsonrpc: "2.0", id: 1, method: q.method, params: q.params })); } catch (e) { st.upstreamErr++; u.downUntil = cfg.now() + 5000; u.why = String(e.message).slice(0, 80); cfg.log(`upstream error ${hostOf(u.url)}: ${u.why}; down 5 s`); requeue(q, u); return; }
+      try { res = await request(u.url, JSON.stringify({ jsonrpc: "2.0", id: 1, method: q.method, params: q.params })); } catch (e) { st.upstreamErr++; if (q.paidList) { q.done(NO_LIST); return; } u.downUntil = cfg.now() + 5000; u.why = String(e.message).slice(0, 80); cfg.log(`upstream error ${hostOf(u.url)}: ${u.why}; down 5 s`); requeue(q, u); return; }
       if (res.status === 429 || (/max usage reached|rate limit/i.test(res.text.slice(0, 400)) && res.status >= 400)) {
         if (/max usage reached/i.test(res.text.slice(0, 400))) { u.downUntil = cfg.now() + 300_000; u.why = "max usage reached"; cfg.log(`upstream ${hostOf(u.url)} out of quota: down 300 s`); st.upstream429++; u.n429++; }
-        else backoff(u, `${hostOf(u.url)} HTTP ${res.status}`);
+        else if (q.paidList) { st.upstream429++; u.n429++; } else backoff(u, `${hostOf(u.url)} HTTP ${res.status}`);
         requeue(q); return;
       }
-      if (res.status >= 500) { st.upstreamErr++; u.downUntil = cfg.now() + 3000; u.why = `HTTP ${res.status}`; requeue(q, u); return; }
+      if (res.status >= 500) { st.upstreamErr++; if (q.paidList) { q.done(NO_LIST); return; } u.downUntil = cfg.now() + 3000; u.why = `HTTP ${res.status}`; requeue(q, u); return; }
       u.backoffMs = u.backoffMs > 400 ? u.backoffMs / 2 : 0;
       let j; try { j = JSON.parse(res.text, keepBigNumbers); } catch { st.upstreamErr++; q.done({ error: { code: -32603, message: "rpc-gateway: upstream sent invalid JSON" } }); return; }
       // an answer with neither result nor error (a proxy's own error body, an empty 200) must never reach a client as a success: it would crash `r.value.map` in the monitor (22 Dec 11:05Z). Treat it as an upstream failure and retry elsewhere.
-      if (j === null || typeof j !== "object" || (j.result === undefined && !j.error)) { st.upstreamErr++; u.downUntil = cfg.now() + 3000; u.why = "answer without result or error"; cfg.log(`upstream ${hostOf(u.url)} sent an answer without result or error (${res.text.slice(0, 80).replace(/[\r\n]+/g, " ")}); down 3 s`); requeue(q, u); return; }
+      if (j === null || typeof j !== "object" || (j.result === undefined && !j.error)) { st.upstreamErr++; if (q.paidList) { q.done(NO_LIST); return; } u.downUntil = cfg.now() + 3000; u.why = "answer without result or error"; cfg.log(`upstream ${hostOf(u.url)} sent an answer without result or error (${res.text.slice(0, 80).replace(/[\r\n]+/g, " ")}); down 3 s`); requeue(q, u); return; }
       // a proxy that drops `withContext` answers getProgramAccounts with a bare array: clients that asked for {context,value} would crash on it (monitor 22 Dec). Never use that upstream for such calls again; retry on another.
       if (q.method === "getProgramAccounts" && q.params?.[1]?.withContext && Array.isArray(j.result)) { u.noGpaCtx = true; cfg.log(`upstream ${hostOf(u.url)} ignores withContext on getProgramAccounts: not used for those calls`); requeue(q, u); return; }
       q.done(j.error ? { error: j.error } : { result: j.result });
     } finally { inflight--; pump(); }
   };
-  const requeue = (q, u) => { if (u) (q.tried ??= new Set()).add(u); if (cfg.now() < q.deadline) { queue.push(q); pump(); } else { st.expired++; q.done({ error: { code: -32005, message: "rpc-gateway: deadline while retrying upstream" } }); } };
+  const requeue = (q, u) => { if (q.paidList) { q.done(NO_LIST); return; } if (u) (q.tried ??= new Set()).add(u); if (cfg.now() < q.deadline) { queue.push(q); pump(); } else { st.expired++; q.done({ error: { code: -32005, message: "rpc-gateway: deadline while retrying upstream" } }); } };
   const hostOf = (u) => { try { return new URL(u).host; } catch { return "?"; } };
 
 
   // ---- websocket plane (one connection to the primary, non-keyed upstream) ----
   const wsp = { ws: null, up: false, confirmedSlot: 0, confirmedAt: 0, rootSlot: 0, rootAt: 0, nextId: 1, reqs: new Map(), subSig: new Map(), retryMs: 1000, retryTimer: null, openedAt: 0, reconnects: 0, notifs: 0, lastErr: "" };
   const clockBySlot = new Map(); // bank slot -> Clock sysvar unix_timestamp (what getBlockTime answers), from accountSubscribe on the Clock sysvar
+  const clockWaiters = new Map(); // slot -> [fn(ts)]
   const CLOCK_ID = "SysvarC1ock11111111111111111111111111111111";
   const sigs = new Map(); // signature -> { sentAt, subscribed, notif: { at, slot, err } | null }
   const wsUrlKeyed = () => { try { return cfg.wsUrlFile ? (fs.readFileSync(cfg.wsUrlFile, "utf8").split(/\r?\n/)[0].trim() || null) : null; } catch { return null; } };
@@ -172,6 +188,7 @@ export function makeGateway(opts = {}) {
     const t = cfg.now();
     if (j.id !== undefined && j.method === undefined) {
       const tag = wsp.reqs.get(j.id); wsp.reqs.delete(j.id);
+      if (tag?.k === "clock" && typeof j.result === "number") wsp.clockSub = j.result;
       if (tag?.k === "acct" && typeof j.result === "number") acctOnAck(tag.key, j.result);
       if (tag?.k === "acct" && j.error) { accts.delete(tag.key); wsp.acctFullUntil = t + 60_000; acctStat.refused++; if (acctStat.refused === 1 || acctStat.refused % 50 === 0) cfg.log(`wsAccounts: subscription refused (${String(j.error.message).slice(0, 70)}); no new account subscriptions for 60 s`); }
       if (tag?.k === "sig" && typeof j.result === "number") { wsp.subSig.set(j.result, tag.sig); const r = sigs.get(tag.sig); if (r) r.subscribed = true; }
@@ -181,11 +198,11 @@ export function makeGateway(opts = {}) {
     if (j.method === "slotsUpdatesNotification" && res) {
       if (res.type === "optimisticConfirmation" && typeof res.slot === "number" && res.slot >= wsp.confirmedSlot) { wsp.confirmedSlot = res.slot; wsp.confirmedAt = t; }
       else if (res.type === "root" && typeof res.slot === "number" && res.slot >= wsp.rootSlot) { wsp.rootSlot = res.slot; wsp.rootAt = t; }
-    } else if (j.method === "accountNotification" && accSubId.has(j.params?.subscription)) {
+    } else if (j.method === "accountNotification" && accSubId.has(j.params?.subscription) && j.params.subscription !== wsp.clockSub) {
       acctOnNote(j.params.subscription, res);
     } else if (j.method === "accountNotification" && res?.value?.data?.[0]) {
       const b = Buffer.from(res.value.data[0], "base64");
-      if (b.length >= 40) { const slot = Number(b.readBigUInt64LE(0)), ts = Number(b.readBigInt64LE(32)); if (Number.isSafeInteger(slot) && ts > 1_000_000_000) { clockBySlot.set(slot, ts); if (clockBySlot.size > 4096) clockBySlot.delete(clockBySlot.keys().next().value); } }
+      if (b.length >= 40) { const slot = Number(b.readBigUInt64LE(0)), ts = Number(b.readBigInt64LE(32)); if (Number.isSafeInteger(slot) && ts > 1_000_000_000) { wsp.clockNotes = (wsp.clockNotes ?? 0) + 1; wsp.clockAt = cfg.now(); wsp.clockSlot = slot; clockBySlot.set(slot, ts); const cw = clockWaiters.get(slot); if (cw) { clockWaiters.delete(slot); for (const f of cw) f(ts); } if (clockBySlot.size > 4096) clockBySlot.delete(clockBySlot.keys().next().value); } }
     } else if (j.method === "signatureNotification" && res) {
       const sig = wsp.subSig.get(j.params.subscription); wsp.subSig.delete(j.params.subscription); wsp.notifs++;
       const r = sig && sigs.get(sig); if (r) { r.notif = { at: t, slot: res.context?.slot ?? 0, err: res.value?.err ?? null }; if (!r.notif.err && cfg.sigAuditEvery > 0 && ++sigAudit.n % cfg.sigAuditEvery === 0) setTimeout(() => sigAuditRun(sig, r.notif.slot), cfg.sigAuditDelayMs); }
@@ -228,19 +245,25 @@ export function makeGateway(opts = {}) {
   // The answer's context slot is max(last confirmed slot - 1, newest slot among the accounts): never claimed newer than what the websocket has delivered.
   const accts = new Map(); // key -> { value, slot, ackAt, subId, seeded, verifiedAt, lastUse, pending }
   const accSubId = new Map(); // subscription id -> key
-  const acctStat = { refused: 0, partial: 0, notes: 0, changed: 0, served: 0, seeded: 0, reseeds: 0, reseedDiff: 0, missed: 0, delivered: 0, evicted: 0, subscribed: 0 };
+  const acctStat = { sharedId: 0, notAdmitted: 0, full: 0, refused: 0, partial: 0, notes: 0, changed: 0, served: 0, seeded: 0, reseeds: 0, reseedDiff: 0, missed: 0, delivered: 0, evicted: 0, subscribed: 0 };
   const acctSig = (v) => [v.data?.[0], v.lamports, v.owner, v.executable, String(v.rentEpoch?.rawJSON ?? v.rentEpoch ?? ""), v.space ?? ""].join("|");
   const acctShape = (params, single) => {
     const keys = single ? [params?.[0]] : params?.[0], o = params?.[1];
     if (!Array.isArray(keys) || keys.length === 0 || keys.length > 100 || !keys.every((k) => typeof k === "string" && k.length >= 32 && k.length <= 44)) return null;
     if (!o || typeof o !== "object" || params.length !== 2 || o.encoding !== "base64" || o.commitment !== "confirmed" || Object.keys(o).some((k) => k !== "encoding" && k !== "commitment")) return null;
+    if (keys.includes(CLOCK_ID)) return null; // the gateway's own clock subscription has the same (account, params): the server hands out ONE id for both
     return keys;
   };
+  const acctSeen = new Map(); // key -> { n, at }: reads of keys that are not subscribed (bulk scans must not churn the subscriptions)
   const acctSubscribe = (key) => {
     if (accts.has(key) || cfg.now() < (wsp.acctFullUntil ?? 0)) return;
-    if (accts.size >= cfg.acctMax) { // evict the least recently used
+    const t = cfg.now(); let sn = acctSeen.get(key);
+    if (!sn || t - sn.at > cfg.acctAdmitWindowMs) sn = { n: 0, at: t }; sn.n++; acctSeen.set(key, sn);
+    if (acctSeen.size > 20_000) { for (const [k, v] of acctSeen) if (t - v.at > cfg.acctAdmitWindowMs) acctSeen.delete(k); if (acctSeen.size > 20_000) acctSeen.clear(); }
+    if (sn.n < cfg.acctAdmitReads) { acctStat.notAdmitted++; return; }
+    if (accts.size >= cfg.acctMax) { // evict the least recently used, only if nobody read it for acctEvictIdleMs
       let old = null; for (const [k, e] of accts) if (!old || e.lastUse < accts.get(old).lastUse) old = k;
-      if (old && cfg.now() - accts.get(old).lastUse > 5000) acctDrop(old, true); else return;
+      if (old && t - accts.get(old).lastUse > cfg.acctEvictIdleMs) acctDrop(old, true); else { acctStat.full++; return; }
     }
     accts.set(key, { value: null, slot: 0, ackAt: 0, subId: null, seeded: false, verifiedAt: 0, lastUse: cfg.now(), pending: null });
     acctStat.subscribed++;
@@ -282,7 +305,11 @@ export function makeGateway(opts = {}) {
       e.verifiedAt = t;
     });
   };
-  const acctOnAck = (key, subId) => { const e = accts.get(key); if (!e) { if (wsp.up) wsSend("accountUnsubscribe", [subId], { k: "unsub" }); return; } e.subId = subId; e.ackAt = cfg.now(); accSubId.set(subId, key); };
+  const acctOnAck = (key, subId) => {
+    const e = accts.get(key);
+    // the server returns the same id for an identical subscription: an id someone else holds (the clock, another key) is never owned or unsubscribed here
+    if (subId === wsp.clockSub || accSubId.has(subId) || wsp.subSig.has(subId)) { if (e) { accts.delete(key); acctStat.sharedId++; } return; }
+    if (!e) { if (wsp.up) wsSend("accountUnsubscribe", [subId], { k: "unsub" }); return; } e.subId = subId; e.ackAt = cfg.now(); accSubId.set(subId, key); };
   const acctOnNote = (subId, res) => {
     const key = accSubId.get(subId), e = key && accts.get(key); if (!e || !res?.value || typeof res.context?.slot !== "number") return;
     const slot = res.context.slot, v = res.value; acctStat.notes++;
@@ -393,6 +420,16 @@ export function makeGateway(opts = {}) {
   };
   const gpaStat = { fetched: 0, served: 0, accounts: 0 };
 
+  // ---- complete lists from the paid node (feature gpaComplete, gpa-complete.mjs) ----
+  // straight to the queue: no cache and no sharing between the list and the reads that check it
+  const ask = (more) => (label, method, params, ms) => new Promise((resolve) => { const t = cfg.now(); queue.push({ label, method, params, at: t, deadline: t + ms, done: resolve, ...more }); pump();
+    if (more.timed) setTimeout(() => resolve({ error: { code: -32005, message: `rpc-gateway: no answer in ${ms} ms` } }), ms).unref?.(); }); // one node that hangs costs ms, not the 12 s of upstreamTimeoutMs
+  const askList = ask({ paidList: true, timed: true }), askSingle = ask({ timed: true }), askPlain = ask({});
+  const gpaC = makeGpaComplete({
+    paidUp: () => ups.some((u) => shortLists(u) && !u.noGpaCtx && cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil),
+    paid: (l, p, ms) => askList(l, "getProgramAccounts", p, ms), ref: (l, p, ms) => askPlain(l, "getProgramAccounts", p, ms), single: (l, p, ms) => askSingle(l, "getMultipleAccounts", p, ms),
+    cfg: { now: cfg.now, ...cfg.gpaComplete } });
+
   const READ_ONLY = (m) => /^get[A-Z]/.test(m) || m === "isBlockhashValid";
   const submit = (label, method, params, noSuperset) => new Promise((resolve) => {
     const lab = String(label || "other").slice(0, 24), st0 = (st.byLabel[lab] ??= {}); st0[method] = (st0[method] ?? 0) + 1; win(lab, method, "in");
@@ -400,6 +437,13 @@ export function makeGateway(opts = {}) {
     if (method === "getProgramAccounts" && feat.gpaSuperset && !noSuperset) {
       const gs = gpaShape(params);
       if (gs) { gpaLocal(lab, gs).then((r) => { if (r !== undefined) { st.local[method] = (st.local[method] ?? 0) + 1; win(lab, method, "loc"); resolve({ result: r }); } else submit(lab, method, params, true).then(resolve); }, () => submit(lab, method, params, true).then(resolve)); return; }
+    }
+    if (method === "getBlockTime" && !noSuperset && feat.wsClock && feat.ws && wsHealthy() && params?.length === 1 && Number.isSafeInteger(params[0]) && !clockBySlot.has(params[0]) && params[0] <= wsp.confirmedSlot + 1 && params[0] > wsp.confirmedSlot - 3) {
+      // the newest slot: its Clock notification trails the slot event by a few ms; wait for it instead of an upstream call
+      const slot = params[0];
+      new Promise((res) => { const l = clockWaiters.get(slot) ?? []; l.push(res); clockWaiters.set(slot, l); setTimeout(() => { const cur = clockWaiters.get(slot); if (cur) { const i = cur.indexOf(res); if (i >= 0) cur.splice(i, 1); if (!cur.length) clockWaiters.delete(slot); } res(undefined); }, cfg.clockWaitMs); })
+        .then((ts) => { if (ts !== undefined) { st.local[method] = (st.local[method] ?? 0) + 1; win(lab, method, "loc"); resolve({ result: ts }); } else submit(lab, method, params, true).then(resolve); });
+      return;
     }
     let acctKeys = null;
     if (feat.wsAccounts && feat.ws && wsHealthy() && (method === "getMultipleAccounts" || method === "getAccountInfo")) {
@@ -441,6 +485,10 @@ export function makeGateway(opts = {}) {
       if (b.items.length >= 100) flushBatch(bk);
       return;
     }
+    if (method === "getProgramAccounts" && feat.gpaComplete && ups.some(shortLists) && ups.some((u) => !shortLists(u))) {
+      const s = gpaC.shape(params);
+      if (s) { gpaC.answer(lab, s, cfg.deadlineMs).then(done, (e) => done({ error: { code: -32603, message: `rpc-gateway: list: ${String(e.message).slice(0, 80)}` } })); return; }
+    }
     queue.push({ label: lab, method, params: params ?? [], at: t, deadline: t + cfg.deadlineMs, done }); pump();
   });
   const abatch = new Map();
@@ -463,7 +511,7 @@ export function makeGateway(opts = {}) {
     const per = {}, up = st.win.filter((w) => w[3] === "up").length;
     for (const w of st.win) { const k = w[2]; per[k] ??= { in: 0, up: 0, hit: 0, co: 0, loc: 0 }; per[k][w[3]]++; }
     return { at: new Date(t).toISOString(), ...st, win: undefined, queue: queue.length, inflight, upstreamPerSec60: +(up / 60).toFixed(2), clientPerSec60: +(st.win.filter((w) => w[3] === "in").length / 60).toFixed(2),
-      perMethod60: per, ws: { wanted: wsWanted(), up: wsp.up, healthy: wsHealthy(), confirmedSlot: wsp.confirmedSlot, confirmedAgeMs: wsp.confirmedAt ? t - wsp.confirmedAt : null, reconnects: wsp.reconnects, sigWatched: sigs.size, clockSlots: clockBySlot.size, gpa: { ...gpaStat, keys: gpaSup.size }, acct: { live: [...accts.values()].filter((e) => e.seeded).length, subscribed: accts.size, ...acctStat }, sigNotifs: wsp.notifs, sigAudit: { ...sigAudit }, lastErr: wsp.lastErr }, features: { ...feat }, upstreams: ups.map((u) => ({ host: hostOf(u.url), keyed: !!u.keyed, rate: u.rate, calls: u.calls, n429: u.n429, down: t < u.downUntil, paused: t < u.pauseUntil, why: u.why, labels: u.labels ? [...u.labels] : "all" })), cfg: { rate: cfg.rate, methodRate: cfg.methodRate, inflight: cfg.maxInflight, sockets: cfg.maxSockets } };
+      gpaComplete: gpaC.stats(), perMethod60: per, labelBudget: Object.fromEntries([...lbk].map(([l, b]) => [l, { rate: b.rate, throttled: b.throttled }])), ws: { wanted: wsWanted(), up: wsp.up, healthy: wsHealthy(), confirmedSlot: wsp.confirmedSlot, confirmedAgeMs: wsp.confirmedAt ? t - wsp.confirmedAt : null, reconnects: wsp.reconnects, sigWatched: sigs.size, clockSlots: clockBySlot.size, clockNotes: wsp.clockNotes ?? 0, clockAgeMs: wsp.clockAt ? t - wsp.clockAt : null, clockSub: wsp.clockSub ?? null, gpa: { ...gpaStat, keys: gpaSup.size }, acct: { live: [...accts.values()].filter((e) => e.seeded).length, subscribed: accts.size, ...acctStat }, sigNotifs: wsp.notifs, sigAudit: { ...sigAudit }, lastErr: wsp.lastErr }, features: { ...feat }, upstreams: ups.map((u) => ({ host: hostOf(u.url), keyed: !!u.keyed, rate: u.rate, calls: u.calls, n429: u.n429, down: t < u.downUntil, paused: t < u.pauseUntil, why: u.why, labels: u.labels ? [...u.labels] : "all" })), cfg: { rate: cfg.rate, methodRate: cfg.methodRate, inflight: cfg.maxInflight, sockets: cfg.maxSockets } };
   };
   const server = http.createServer((req, res) => {
     if (req.method === "GET" && req.url === "/stats") { res.setHeader("content-type", "application/json"); res.end(JSON.stringify(stats())); return; }

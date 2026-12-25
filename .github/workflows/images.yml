@@ -4,12 +4,17 @@
 # image that was smoke-tested (saved as an artifact, loaded there): pull requests and dispatches build and test, never publish.
 name: images
 on:
-  push: { branches: [main], paths: ["images/**", ".github/workflows/images.yml"] }
-  pull_request: { paths: ["images/**", ".github/workflows/images.yml"] }
+  push: { branches: [main], paths: ["images/**", "hosts/manifest/devnet2/**", ".github/workflows/images.yml"] }
+  pull_request: { paths: ["images/**", "hosts/manifest/devnet2/**", ".github/workflows/images.yml"] }
   workflow_dispatch:
 permissions: { contents: read }
 env:
   LEAN_SHA: 2b0cf40cc16faf1382d5b158c14f11d4a229c5e5   # percolator-lean int/lean-1217 with #50 (paused markets) and #53 (heartbeat only after a full pass)
+  # the one-container image (images/devnet-one): the code of the test site on 25 Dec
+  # keeper: percolator-oracle-keeper#599 head (the launch keeper of #595 is in it); the Mac's frozen copy is this commit byte for byte
+  # indexer: percolator-indexer#595 head (07653c2 + RiskController op 14 fills, "fast orders")
+  KEEPER_SHA: a169991f0d5e069d2d08157a483d7c428b0e85c6
+  INDEXER_SHA: 790af1aa664485e0563e55314d9d4c0b7c830427
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -62,10 +67,13 @@ jobs:
         run: mkdir -p ctx && cp images/rpc-gateway/* images/obs/obs.mjs ctx/ && docker build --build-arg "GIT_SHA=${{ github.sha }}" -t gw:ci ctx
       - name: the image is really ${{ matrix.arch }}
         run: a=$(docker image inspect gw:ci -f '{{.Architecture}}'); echo "image architecture $a, host $(uname -m)"; [ "$a" = "${{ matrix.arch }}" ]
-      - name: the gateway is the file the devnet Mac runs (sha256 in the Dockerfile header)
+      - name: the gateway files are the ones the devnet Mac runs (sha256 lines in the Dockerfile header)
         run: |
-          want=$(grep -o 'sha256 [0-9a-f]\{64\}' images/rpc-gateway/Dockerfile | head -1 | cut -d' ' -f2); have=$(sha256sum images/rpc-gateway/gateway.mjs | cut -d' ' -f1)
-          echo "want $want have $have"; [ -n "$want" ] && [ "$want" = "$have" ]
+          n=0
+          while read -r want file; do
+            have=$(sha256sum "images/rpc-gateway/$file" | cut -d' ' -f1); echo "$file want $want have $have"; [ "$want" = "$have" ]; n=$((n+1))
+          done < <(sed -n 's/^# sha256 \([0-9a-f]\{64\}\) \([a-z.-]*\)$/\1 \2/p' images/rpc-gateway/Dockerfile)
+          [ "$n" = 2 ]
       - name: smoke with the limits of the AWS task (read-only root, no capabilities, uid 10001, secret files, stub Sentry)
         run: bash images/smoke.sh gw:ci gateway
       - name: the gateway refuses to start when a named secret file is not readable
@@ -78,10 +86,38 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with: { name: "image-gateway-${{ matrix.arch }}", path: "gateway-${{ matrix.arch }}.tar.gz", retention-days: 2, if-no-files-found: error }
+  devnet-one:
+    # the whole devnet stack in one container; arm64 only (Fargate ARM runs it)
+    needs: check
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { persist-credentials: false }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-oracle-keeper, ref: "${{ env.KEEPER_SHA }}", path: src-keeper, persist-credentials: false }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-indexer, ref: "${{ env.INDEXER_SHA }}", path: src-indexer, persist-credentials: false }
+      - name: "build context = the two repos + gateway + supervisor"
+        run: |
+          mkdir -p ctx/gateway ctx/sup && mv src-keeper ctx/keeper && mv src-indexer ctx/indexer
+          cp images/rpc-gateway/gateway.mjs images/rpc-gateway/gpa-complete.mjs images/rpc-gateway/features.json ctx/gateway/
+          cp images/devnet-one/main.mjs images/devnet-one/stack.mjs images/devnet-one/supervisor.mjs images/devnet-one/env-from-file.mjs ctx/sup/
+          cp images/obs/obs.mjs ctx/
+          docker build -f images/devnet-one/Dockerfile --build-arg "GIT_SHA=${{ github.sha }}" --build-arg "KEEPER_SHA=$KEEPER_SHA" --build-arg "INDEXER_SHA=$INDEXER_SHA" -t one:ci ctx
+      - name: the image is really arm64
+        run: a=$(docker image inspect one:ci -f '{{.Architecture}}'); echo "image architecture $a, host $(uname -m)"; [ "$a" = arm64 ]
+      - name: "smoke: as the Fargate task runs it (own users and secrets, restart alone, stop, database restore), fake RPC, nothing signs"
+        run: bash images/devnet-one/smoke.sh one:ci "$PWD"
+      - name: keep the tested image (publishing pushes exactly this)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save one:ci | gzip -1 > one-arm64.tar.gz
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with: { name: "image-one-arm64", path: "one-arm64.tar.gz", retention-days: 2, if-no-files-found: error }
   publish:
     # the only job with a registry token; pushes the artifacts of the jobs above
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [monitor, rpc-gateway]
+    needs: [monitor, rpc-gateway, devnet-one]
     runs-on: ubuntu-24.04
     permissions: { contents: read, packages: write }
     steps:
@@ -102,3 +138,7 @@ jobs:
               echo "- $kind $arch: \`$name@$d\` (tags: $tags)" >> "$GITHUB_STEP_SUMMARY"
             done
           done
+          gunzip -c images-in/one-arm64.tar.gz | docker load > load.txt; src=$(sed -n 's/^Loaded image: //p' load.txt)
+          name=ghcr.io/dcccrypto/percolator-devnet-one; docker tag "$src" "$name:${{ github.sha }}-arm64"; docker push "$name:${{ github.sha }}-arm64" | tee push.log
+          d=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' push.log | tail -1); [ -n "$d" ] || { echo "no digest in the push output"; exit 1; }
+          echo "- devnet-one arm64: \`$name@$d\`" >> "$GITHUB_STEP_SUMMARY"

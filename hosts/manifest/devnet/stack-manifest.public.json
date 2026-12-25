@@ -91,8 +91,8 @@
  "programs": {
   "percolator": {
    "id": "ELSn3t5badMariYPY9TLsKzTtEiu65EyvhCBxZNAyeDT",
-   "sha256": "a79323f143268571169ff496118d9e8149e0eb942297a40779e5280d0d947e26",
-   "len": 113664,
+   "sha256": "19499573dcb5d06a0afaf599acbd2cb8b6f9d45f40eefd24b3db7dc9c99d1568",
+   "len": 114000,
    "role": "core",
    "programData": "7v4SBkhvw7todTKBHkKDTyT6s54B24n5Fjj5Efua76dz",
    "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
@@ -145,8 +145,8 @@
   },
   "launcher": {
    "id": "H6i59rTwGHj4sSWnSar18K79X2ag5xhD5o6Q9X2sS7bN",
-   "sha256": "f8089e568cbbdde677076ac78a47b23c978d8d988d5a90f6a72e8a7dd26424b3",
-   "len": 75888,
+   "sha256": "c037740537d0181c89e12655018de20a57f59b0a48c380885c9c5911006255a5",
+   "len": 76048,
    "role": "companion",
    "programData": "Ba7EUkHgW35kj3T2E8FWFJqk978hwEdTBgU1sE468HEW",
    "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",

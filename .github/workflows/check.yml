@@ -14,3 +14,30 @@ jobs:
       - name: arbiter tests (local workerd)
         working-directory: arbiter
         run: npm ci && npm run typecheck && npm test
+  tofu:
+    # offline only: no credentials in CI, nothing is ever applied from here
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with: { tofu_version: 1.11.5, tofu_wrapper: false }
+      - run: tofu fmt -check -recursive aws
+      - run: shellcheck -S warning aws/scripts/*.sh images/devnet-one/smoke.sh
+      - name: supervisor and process table of the one-container image
+        run: node --test images/devnet-one/*.test.mjs
+      - name: validate and test
+        run: |
+          (cd aws/bootstrap && tofu init -backend=false -input=false > /dev/null && tofu validate -no-color)
+          cd aws/devnet && tofu init -backend=false -input=false > /dev/null && tofu validate -no-color
+          tofu test -no-color -var-file=devnet.tfvars -var-file=tests/running.tfvars -var account_id=000000000000
+      - name: mock plans (nothing running, everything running)
+        run: aws/scripts/offline-plan.sh && aws/scripts/offline-plan.sh /dev/null -var-file=tests/running.tfvars
+  tofu-mutants:
+    # do the tests notice a removed safety property? four parts side by side
+    strategy: { matrix: { part: [1, 2, 3, 4] } }
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with: { tofu_version: 1.11.5, tofu_wrapper: false }
+      - run: python3 aws/scripts/mutants.py ${{ matrix.part }}/4
