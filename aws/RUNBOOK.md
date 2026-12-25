@@ -17,7 +17,7 @@ printf 'account_id = "%s"\nalert_email = "<address>"\n' $A > aws/devnet/local.au
 tofu -chdir=aws/devnet init -backend-config="bucket=percolator-devnet-tofu-$A"
 tofu -chdir=aws/devnet apply -var-file=devnet.tfvars      # run = false: 30 to add, 0 to destroy; costs nothing. Confirm the e-mail subscription
 ```
-**2. Secrets** (never paste one into a chat or a command line).
+**2. Secrets** (three; never paste one into a chat or a command line). Without the tunnel token: `tunnel = false` in `devnet.tfvars`, and the task starts on the first two.
 ```
 umask 077; D=$(mktemp -d)
 node aws/scripts/new-keys.mjs "$D"                                        # prints the AWS keeper's new PUBLIC address

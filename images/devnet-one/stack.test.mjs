@@ -6,7 +6,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { adminKeys, base58, buildStack, fileFresh, indexerAlive, pubkeyOf, SECRET_ENV, UID, watchWork, withRate, wsOf } from "./stack.mjs";
+import { adminKeys, base58, buildStack, fileFresh, indexerAlive, pubkeyOf, SECRET_ENV, UID, watchWork, withOptions, wsOf } from "./stack.mjs";
 
 const key = () => {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -46,13 +46,13 @@ test("a first start needs the keeper's key and the keyed RPC url only: no tunnel
   const s = build(t, least());
   assert.deepEqual(s.specs.map((x) => x.name).sort(), ["gateway", "indexer", "keeper", "litestream", "restore"]);
   assert.deepEqual(s.skipped.map((x) => x.split(" ")[0]).sort(), ["pusher", "pushfeed", "tunnel"]);
-  assert.equal(build(t, least({ TUNNEL_TOKEN: " \n" })).spec("tunnel"), undefined, "a blank token is no token");
+  assert.equal(build(t, least({ TUNNEL_TOKEN: " \n" })).spec("tunnel")?.name, undefined, "a blank token is no token");
   assert.ok(build(t, least({ TUNNEL_TOKEN: "tunnel-secret-0123456789" })).spec("tunnel"));
 });
 
 test("the price pushers are switches, off by default, and on only with everything they need", (t) => {
   const off = env(); delete off.PYTH_PUSHER;
-  assert.equal(build(t, off).spec("pusher"), undefined);
+  assert.equal(build(t, off).spec("pusher")?.name, undefined);
   assert.equal(build(t).spec("pusher").refused, null);
   assert.throws(() => build(t, least({ PYTH_PUSHER: "on" })), /HERMES_KEY is required/);
   assert.throws(() => build(t, env({ PYTH_PUSHER: "yes" })), /PYTH_PUSHER is on or off/);
@@ -71,14 +71,14 @@ test("the keeper is the launch keeper of the Mac: no takeover portfolio, no mone
 });
 
 test("keyed RPC: the gateway asks it first at the plan's rate; the websockets use the same key or the indexer's own", (t) => {
-  assert.equal(withRate(RPC), `${RPC};rate=60`);
-  assert.equal(withRate(`${RPC};rate=20, https://other.example/x\n`), `${RPC};rate=20,https://other.example/x;rate=60`);
+  assert.equal(withOptions(RPC), `${RPC};rate=60;notmethods=getProgramAccounts`, "Helius devnet lists can miss accounts");
+  assert.equal(withOptions(`${RPC};rate=20, https://other.example/x;notmethods=getBlock\n`), `${RPC};rate=20;notmethods=getProgramAccounts,https://other.example/x;notmethods=getBlock;rate=60`);
   assert.equal(wsOf(`${RPC};rate=20`), "wss://rpc.example/?api-key=abcdefghijklmnopqrstuvwxyz");
   assert.equal(wsOf("http://127.0.0.1:1/x"), "ws://127.0.0.1:1/x");
   const read = (f) => readFileSync(f, "utf8");
   const s = build(t, least({ RPC_URLS: `${RPC}\n` })), g = s.spec("gateway").env, i = s.spec("indexer").env;
   assert.equal(g.GW_KEYED_FIRST, "1");
-  assert.equal(read(g.GW_UPSTREAM_FILE), `${RPC};rate=60`);
+  assert.equal(read(g.GW_UPSTREAM_FILE), `${RPC};rate=60;notmethods=getProgramAccounts`);
   assert.equal(read(g.GW_WS_URL_FILE), wsOf(RPC));
   assert.equal("LEAN_WS_URL" in i, false, "the keyed url is not in the indexer's environment");
   assert.equal(read(i.LEAN_WS_URL_SECRET_FILE), wsOf(RPC));
@@ -112,13 +112,15 @@ test("the processes of the stack, and what waits for what", (t) => {
   assert.deepEqual(s.spec("keeper").after, ["gateway"]);
   assert.ok(s.spec("restore").oneShot);
   assert.ok(s.spec("litestream").stopPhase > s.spec("indexer").stopPhase, "the copy outlives the writer");
-  assert.ok(Math.max(...s.specs.map((x) => (x.stopMs ?? 20_000))) + 20_000 + 20_000 + 30_000 <= 110_000, "a stop fits into the task's stopTimeout");
+  const phases = {}; // the phases stop one after another, the processes of one side by side
+  for (const x of s.specs) phases[x.stopPhase] = Math.max(phases[x.stopPhase] ?? 0, x.stopMs ?? 20_000);
+  assert.ok(Object.values(phases).reduce((a, b) => a + b, 0) <= 110_000, "a stop fits into the task's stopTimeout");
 });
 
 test("secrets: one 0400 file for the one process that needs it, never in an environment or a command line", (t) => {
   const e = env({ SENTRY_DSN: "https://k@sentry.example/1" }), s = build(t, e);
   const f = (p) => join(s.root, "run/secrets", p);
-  const want = { "keeper/keypair.json": KEEPER.text, "pusher/keypair.json": PUSHER.text, "pusher/hermes.key": e.HERMES_KEY, "tunnel/tunnel.token": e.TUNNEL_TOKEN, "gateway/rpc.urls": `${e.RPC_URLS};rate=60`, "gateway/rpc.ws": wsOf(e.RPC_URLS), "indexer/ws.url": wsOf(e.RPC_URLS) };
+  const want = { "keeper/keypair.json": KEEPER.text, "pusher/keypair.json": PUSHER.text, "pusher/hermes.key": e.HERMES_KEY, "tunnel/tunnel.token": e.TUNNEL_TOKEN, "gateway/rpc.urls": `${e.RPC_URLS};rate=60;notmethods=getProgramAccounts`, "gateway/rpc.ws": wsOf(e.RPC_URLS), "indexer/ws.url": wsOf(e.RPC_URLS) };
   for (const [p, v] of Object.entries(want)) {
     assert.equal(readFileSync(f(p), "utf8"), v, p);
     assert.equal(statSync(f(p)).mode & 0o777, 0o400, p);
@@ -167,12 +169,15 @@ test("admin keys are read from the manifest", () => {
 });
 
 test("long-tail pushers: off by default; on only with a manifest that names the program", (t) => {
-  assert.equal(build(t).spec("pushfeed"), undefined);
+  assert.equal(build(t).spec("pushfeed")?.name, undefined);
   assert.throws(() => build(t, env({ PUSHFEED: "on" })), /names no push_feed program/);
   const own = key();
-  const s = build(t, env({ PUSHFEED: "on", MANIFEST_GZ_B64: manifest({ programs: { push_feed: { id: "F" } } }), PUSHFEED_KEYPAIR: own.text, PUSHFEED_PUBKEY: own.pub, PFP_PROGRAM_ID: "F", PFP_SET: "S" }));
+  const closed = gz(readFileSync(new URL("../../hosts/manifest/devnet2/stack-manifest.public.json", import.meta.url), "utf8"));
+  const s = build(t, env({ PUSHFEED: "on", MANIFEST_GZ_B64: closed, PUSHFEED_KEYPAIR: own.text, PUSHFEED_PUBKEY: own.pub, PFP_TICK_MS: "20000" }));
   assert.equal(s.spec("pushfeed").refused, null);
-  assert.equal(s.spec("pushfeed").env.PFP_PROGRAM_ID, "F");
+  for (const n of ["PFP_PROGRAM_ID", "PFP_SET", "PFP_CORE_PROGRAM", "PFP_RELAY_PROGRAM", "PFP_POOL_RPC_URL"]) assert.ok(s.spec("pushfeed").env[n], `${n}: the pusher does not start without it`);
+  assert.equal(s.spec("pushfeed").env.PFP_USER_FEEDS, "1", "without it the pusher wants policy files");
+  assert.equal(s.spec("pushfeed").env.PFP_TICK_MS, "20000", "a setting of one's own wins");
   assert.ok(!s.spec("pushfeed").cmd.includes("--live"));
   for (const n of ["PFP_LUT_FILE", "PFP_ARCHIVE_DIR", "PFP_SOURCE_CACHE_DIR", "PFP_HEALTH_FILE"]) assert.ok(s.spec("pushfeed").env[n].startsWith(join(s.root, "data/pushfeed")), `${n}: the root filesystem is read-only`);
 });

@@ -9,8 +9,9 @@ import { gunzipSync } from "node:zlib";
 
 export const UID = { gateway: 10001, keeper: 10002, pusher: 10003, indexer: 10004, tunnel: 10005, pushfeed: 10006 };
 const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
-/** requests a second of a keyed upstream that names none: the gateway would give it 1 */
-const KEYED_RATE = 60;
+/** the options of the Mac's keyed upstream, for one that names none: without a rate the gateway gives it 1 request a second; and Helius devnet leaves
+ *  accounts out of getProgramAccounts with no error, so lists are not simply asked of it (the gateway's gpaComplete puts them together) */
+const KEYED = { rate: "60", notmethods: "getProgramAccounts" };
 
 // ---- public keys ---------------------------------------------------------------------------------------------------------------------------
 const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -57,7 +58,7 @@ export function refusal(keyText, { expected, deny, admin, others = [] }) {
 
 // ---- the keyed RPC --------------------------------------------------------------------------------------------------------------------------
 const entries = (urls) => urls.split(/[\s,]+/).filter(Boolean);
-export const withRate = (urls) => entries(urls).map((e) => (/;rate=/.test(e) ? e : `${e};rate=${KEYED_RATE}`)).join(",");
+export const withOptions = (urls) => entries(urls).map((e) => Object.entries(KEYED).reduce((out, [k, v]) => (out.includes(`;${k}=`) ? out : `${out};${k}=${v}`), e)).join(",");
 /** the websocket of the first keyed endpoint: the same url with ws(s) for http(s), as Helius serves it */
 export const wsOf = (urls) => entries(urls)[0].split(";")[0].replace(/^http/, "ws");
 
@@ -144,7 +145,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   const redacted = (url) => secrets.push(url, ...url.split(/[/?&=]/).filter((x) => x.length >= 16));
   let keyed = {};
   if (rpcUrls) {
-    keyed = { GW_UPSTREAM_FILE: secret("gateway", "rpc.urls", withRate(rpcUrls)), GW_WS_URL_FILE: secret("gateway", "rpc.ws", wsOf(rpcUrls)), GW_KEYED_FIRST: "1" };
+    keyed = { GW_UPSTREAM_FILE: secret("gateway", "rpc.urls", withOptions(rpcUrls)), GW_WS_URL_FILE: secret("gateway", "rpc.ws", wsOf(rpcUrls)), GW_KEYED_FIRST: "1" };
     for (const e of entries(rpcUrls)) redacted(e.split(";")[0]);
     redacted(wsOf(rpcUrls));
   }
@@ -212,7 +213,9 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     specs.push({
       name: "pushfeed", uid: UID.pushfeed, cmd: [node, "--import", "tsx/esm", "src/lean-pushfeed-pusher.ts", ...live], cwd: join(app, "keeper"), after: ["gateway"], stopPhase: 0,
       env: {
-        ...base, PFP_POLICY_DIR: policy, PFP_USER_FEEDS_STATE: join(data_, "user-feeds.json"), PFP_LUT_FILE: join(data_, "lut.json"), PFP_ARCHIVE_DIR: join(data_, "archive"),
+        ...base, PFP_PROGRAM_ID: manifest.programs.push_feed.id, PFP_SET: manifest.singletons?.pushSet ?? "", PFP_CORE_PROGRAM: manifest.programs.percolator?.id ?? "",
+        PFP_RELAY_PROGRAM: manifest.programs.feed_relay?.id ?? "", PFP_USER_FEEDS: "1", PFP_TICK_MS: "10000", PFP_LAND_WAIT_MS: "5000", PFP_LOW_BALANCE_SOL: "0.05",
+        PFP_POOL_RPC_URL: "https://api.mainnet-beta.solana.com,https://solana-rpc.publicnode.com|10", PFP_POLICY_DIR: policy, PFP_USER_FEEDS_STATE: join(data_, "user-feeds.json"), PFP_LUT_FILE: join(data_, "lut.json"), PFP_ARCHIVE_DIR: join(data_, "archive"),
         PFP_SOURCE_CACHE_DIR: join(data_, "source-cache"), ...own, PFP_KEYPAIR: f.keyFile, PFP_RPC_URL: gw("pushfeed"), PFP_EXPECT_GENESIS: manifest.genesisHash,
         ...(env.HERMES_KEY ? { HERMES_KEY_FILE: secret("pushfeed", "hermes.key", env.HERMES_KEY.trim()) } : {}), PFP_HEALTH_FILE: join(data_, "health.json"),
       },

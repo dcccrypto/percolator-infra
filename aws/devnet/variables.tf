@@ -68,7 +68,7 @@ variable "keeper_ws_url" {
   type    = string
   default = "off" # the second keeper finds a price in its next round, after the Mac's has moved the mark
   validation {
-    condition     = var.keeper_ws_url == "off" || (startswith(var.keeper_ws_url, "wss://") && !can(regex("[?@]", var.keeper_ws_url)))
+    condition     = var.keeper_ws_url == "off" || (startswith(var.keeper_ws_url, "wss://") && !can(regex("[?@]|[^/]/[A-Za-z0-9_-]{20,}", var.keeper_ws_url)))
     error_message = "off or a keyless wss:// url: a key never goes into a setting"
   }
 }
@@ -95,7 +95,7 @@ variable "gw_upstreams" {
   type        = string
   description = "keyless RPC endpoints of the gateway, in order (the Mac's value); the keyed one comes from Parameter Store"
   validation {
-    condition     = !can(regex("[?@]|api[-_]?key", var.gw_upstreams))
+    condition     = !can(regex("[?@]|api[-_]?key|[^/]/[A-Za-z0-9_-]{20,}", var.gw_upstreams))
     error_message = "keyless urls only: a key never goes into a setting"
   }
 }
@@ -118,6 +118,10 @@ variable "pushfeed_env" {
   validation {
     condition     = alltrue([for k in keys(var.pushfeed_env) : startswith(k, "PFP_") && !contains(["PFP_KEYPAIR", "PFP_RPC_URL", "PFP_EXPECT_GENESIS"], k)])
     error_message = "PFP_ settings only; the key, the RPC and the genesis hash are set by the container"
+  }
+  validation {
+    condition     = alltrue([for v in values(var.pushfeed_env) : !can(regex("[?@]|api[-_]?key|[^/]/[A-Za-z0-9_-]{20,}", v))])
+    error_message = "keyless urls only: a key never goes into a setting"
   }
 }
 

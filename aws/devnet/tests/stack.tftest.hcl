@@ -180,21 +180,26 @@ run "refuses_to_run_without_an_alert_address" {
   variables { alert_email = null }
   expect_failures = [terraform_data.ready]
 }
-run "refuses_longtail_pushers_without_their_settings" {
+run "refuses_longtail_pushers_without_their_key" {
   command = plan
-  variables {
-    longtail_pushers = true
-    pushfeed_pubkey  = "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"
-    pushfeed_env     = { PFP_PROGRAM_ID = "x" }
-  }
+  variables { longtail_pushers = true }
   expect_failures = [terraform_data.ready]
+}
+run "refuses_a_key_in_the_path_of_an_upstream" {
+  command = plan
+  variables { gw_upstreams = "https://rpc.example.invalid/v2/notarealkeynotarealkey123" }
+  expect_failures = [var.gw_upstreams]
+}
+run "refuses_a_keyed_pool_rpc_for_longtail" {
+  command = plan
+  variables { pushfeed_env = { PFP_POOL_RPC_URL = "https://mainnet.helius-rpc.com/?api-key=not-a-real-key" } }
+  expect_failures = [var.pushfeed_env]
 }
 run "refuses_a_mac_pusher_for_longtail" {
   command = plan
   variables {
     longtail_pushers = true
     pushfeed_pubkey  = "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt"
-    pushfeed_env     = { PFP_PROGRAM_ID = "x", PFP_SET = "y" }
   }
   expect_failures = [terraform_data.ready]
 }

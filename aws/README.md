@@ -5,7 +5,7 @@ One Fargate task (ARM, 0.5 vCPU, 2 GB) with **one container**, `images/devnet-on
 ## Inside the container
 | Process | What | Restarted when | Stops |
 |---|---|---|---|
-| gateway | rpc-gateway, the only HTTP path to the RPC; keyed endpoint first | it ends, or `/health` fails 4 times | last |
+| gateway | rpc-gateway, the only HTTP path to the RPC; keyed endpoint first, except account lists (Helius devnet leaves some out: put together from both) | it ends, or `/health` fails 4 times | last |
 | keeper | launch keeper (finds markets on chain; no portfolio, no money of ours, no journal) | it ends, or its health file is 3 min old (5 min grace) | first |
 | restore | database from S3 before anything writes | until it succeeds once | - |
 | indexer | lean indexer, fast orders | it ends, stops answering, or has had no finished pass for 30 min. Never while in its first pass, reading history or catching up | second |
@@ -32,10 +32,10 @@ Both use their own key, share no state, and send only permissionless instruction
 | Mac's keeper beside it | 1.8 M |
 
 ## Keys
-- SSM Parameter Store **SecureString** under `/percolator-devnet/`. A first start needs `keeper-keypair` and `rpc-urls`. Each switch adds its own: `tunnel-token`, `indexer-ws-url`, `pusher-keypair` + `hermes-key`, `sentry-dsn`, `pushfeed-keypair`. ECS does not start a task while a parameter of a switch that is on is missing.
+- SSM Parameter Store **SecureString** under `/percolator-devnet/`. The least is `keeper-keypair` and `rpc-urls`; the committed `devnet.tfvars` has `tunnel = true`, so it also needs `tunnel-token`. Each switch adds its own: `tunnel-token`, `indexer-ws-url`, `pusher-keypair` + `hermes-key`, `sentry-dsn`, `pushfeed-keypair`. ECS does not start a task while a parameter of a switch that is on is missing.
 - ECS reads them with this task's execution role, which may read exactly those. They reach the supervisor as environment variables, are written to 0400 files, one directory and one user per process, and are removed from what children get. Not in the image, the task definition, the OpenTofu state or the logs.
-- Refused twice (plan and container): a key of the Mac, one key for two processes, any admin, funder or upgrade key of the manifest, and a key other than the address in `devnet.tfvars`.
-- A url with a key in it is refused as a plain setting (`gw_upstreams`, `keeper_ws_url`).
+- Refused by plan and container: a key of the Mac, any admin, funder or upgrade key of the manifest, one key for keeper and pusher. The container also refuses one key for any two processes and a key other than the address in `devnet.tfvars`.
+- A url with a key in its query or path is refused as a plain setting (`gw_upstreams`, `keeper_ws_url`, `pushfeed_env`).
 - Limit of one container: processes are separated by Linux users, not containers. Root inside would see every key.
 
 ## Size and cost a month, USD, without VAT (730 h)

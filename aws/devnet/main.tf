@@ -113,8 +113,8 @@ resource "terraform_data" "ready" {
       error_message = "set alert_email (local.auto.tfvars): the alarms and the budget alert need somewhere to go."
     }
     precondition {
-      condition     = !var.longtail_pushers || (can(local.m.programs.push_feed) && can(var.pushfeed_env["PFP_PROGRAM_ID"]) && can(var.pushfeed_env["PFP_SET"]) && can(regex(local.address, var.pushfeed_pubkey)))
-      error_message = "long-tail pushers need a manifest that names the push_feed program, PFP_PROGRAM_ID, PFP_SET and their own key."
+      condition     = !var.longtail_pushers || (can(local.m.programs.push_feed) && can(regex(local.address, var.pushfeed_pubkey)))
+      error_message = "long-tail pushers need a manifest that names the push_feed program and their own key."
     }
   }
 }
