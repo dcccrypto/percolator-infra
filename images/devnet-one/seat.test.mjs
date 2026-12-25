@@ -1,10 +1,12 @@
 // ROLE=seat: one long-tail price seat in a task of its own (aws/devnet/seats.tf).
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { generateKeyPairSync } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import * as stack from "./stack.mjs"; // as a namespace: on a head without the seat role each test fails on its own behaviour
 const { base58, buildStack, SECRET_ENV, UID, watchSeat } = stack;
@@ -118,4 +120,20 @@ test("each seat's service is in the one subnet of its own zone (the plan's mock 
   const tf = readFileSync(new URL("../../aws/devnet/seats.tf", import.meta.url), "utf8");
   for (const k of ["a", "b"]) assert.ok(tf.includes(`subnets          = [aws_subnet.public[local.seats["${k}"].subnet].id]`), k);
   assert.match(tf, /a = \{ subnet = "a",[\s\S]*b = \{ subnet = "b",/);
+});
+
+test("check-keys lets a Mac price key go up only to a seat, only when named, and only if it is a movable one", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "checkkeys-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const price = key(), other = key(), vars = join(dir, "variables.tf");
+  writeFileSync(vars, `variable "mac_pubkeys" {\n  default = [\n    "${price.pub}",\n    "${other.pub}",\n  ]\n}\nvariable "movable_pubkeys" {\n  default = [\n    "${price.pub}",\n  ]\n}\n`);
+  const check = (file, key, takesOver) => {
+    const up = mkdtempSync(join(dir, "up-"));
+    writeFileSync(join(up, file), key.text);
+    return spawnSync(process.execPath, [fileURLToPath(new URL("../../aws/scripts/check-keys.mjs", import.meta.url)), up, vars], { env: { PATH: process.env.PATH, SEAT_TAKES_OVER: takesOver }, encoding: "utf8" }).status;
+  };
+  assert.equal(check("seat-a-keypair", price, price.pub), 0, "named, movable, a seat");
+  assert.equal(check("seat-a-keypair", price, ""), 1, "not named");
+  assert.equal(check("seat-a-keypair", other, other.pub), 1, "a Mac key that is no price seat");
+  assert.equal(check("keeper-keypair", price, price.pub), 1, "not a seat");
 });

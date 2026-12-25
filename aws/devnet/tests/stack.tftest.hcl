@@ -324,6 +324,27 @@ run "refuses_a_mac_key_for_a_seat" {
   variables { seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2" } } }
   expect_failures = [terraform_data.seats_ready]
 }
+run "a_seat_takes_over_a_mac_price_key_only_when_it_says_so" {
+  command = plan
+  variables {
+    seats = {
+      a = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true }
+      b = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true }
+    }
+  }
+  assert {
+    condition = alltrue([for k, own in { a = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", b = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2" } :
+      !contains(split(",", local.seat_environment[k].DENY_PUBKEYS), own)
+      && contains(split(",", local.seat_environment[k].DENY_PUBKEYS), "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt")
+    && length(split(",", local.seat_environment[k].DENY_PUBKEYS)) == length(var.mac_pubkeys) + length(var.push_admin_pubkeys) + 1])
+    error_message = "a moved seat is let off its own key and nothing else"
+  }
+}
+run "refuses_a_moved_key_that_is_not_a_movable_price_key" {
+  command = plan
+  variables { seats = { a = { pubkey = "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", moved_key = true } } }
+  expect_failures = [terraform_data.seats_ready]
+}
 run "refuses_the_price_set_admin_on_a_seat" {
   command = plan
   variables { seats = { a = { pubkey = "CybhmHCCfYaevK86jkNZx7mYaZLWAdZ67VRxSoo2U5E5" } } }

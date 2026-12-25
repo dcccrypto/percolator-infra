@@ -15,8 +15,12 @@ locals {
   ) }
   seat_secret_arns = { for k, names in local.seat_secret_names : k => { for e, n in names : e => "arn:aws:ssm:${local.region}:${var.account_id}:parameter/${local.prefix}/${n}" } }
 
-  # never on a seat: the Mac's keys, the price set's admin and guardian, the AWS keeper, the other seat
-  seat_deny = { for k, s in local.seats : k => compact(concat(var.mac_pubkeys, var.push_admin_pubkeys, [var.keeper_pubkey], [for o, x in local.seats : x.pubkey if o != k])) }
+  # never on a seat: the Mac's keys (but for the one price-seat key that a moved_key seat takes over), the price set's admin and guardian, the AWS keeper,
+  # the other seat
+  seat_deny = { for k, s in local.seats : k => compact(concat(
+    [for m in var.mac_pubkeys : m if !(s.moved_key && m == s.pubkey)], # which keys may move: the precondition below
+    var.push_admin_pubkeys, [var.keeper_pubkey], [for o, x in local.seats : x.pubkey if o != k],
+  )) }
 
   seat_environment = { for k, s in local.seats : k => merge({
     ROLE              = "seat"
@@ -63,7 +67,11 @@ resource "terraform_data" "seats_ready" {
     }
     precondition {
       condition     = can(regex(local.address, each.value.pubkey)) && !contains(local.seat_deny[each.key], each.value.pubkey) && !contains(local.admin_keys, each.value.pubkey) && !(var.pyth_pusher && var.pusher_pubkey == each.value.pubkey)
-      error_message = "a seat needs its own new key: not a Mac, admin, guardian, keeper or pusher key, and not the other seat's."
+      error_message = "a seat needs its own key: not a Mac key (unless moved_key takes over that price seat), admin, guardian, keeper or pusher key, and not the other seat's."
+    }
+    precondition {
+      condition     = !each.value.moved_key || contains(var.movable_pubkeys, each.value.pubkey)
+      error_message = "moved_key is for the keys of the Mac's price seats p1 and p2 (movable_pubkeys) only."
     }
     precondition {
       condition     = !var.longtail_pushers

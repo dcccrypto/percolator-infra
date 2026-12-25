@@ -58,7 +58,31 @@ aws/scripts/put-secrets.sh "$D" && rm -rf "$D"
 
 A long-tail price needs two of the three keys of the price set. Today all three run on the Mac. After this, the Mac keeps seat p0 and AWS has seats **a** and **b** (own task, zone, key, parameters, alarms). Posts need a keeper to reach a market: **the AWS keeper must be `live = true` too**, or marks stop with the Mac.
 
-## A. Start the seats (changes nothing on chain; the running task is not touched)
+Two ways. **For launch use M:** the Mac's `p1` and `p2` keys move to the seats, the same day, nothing changes on chain. **A then B** gives the seats new keys, but the set takes a new key only after about 24 h, one at a time: two of three are off the Mac about 48 h after the first step.
+
+## M. Move p1 and p2 to the seats (same day, no chain change)
+1. Merge to `main`, take the seat image digest (as A1).
+2. ```
+umask 077; D=$(mktemp -d); K=~/leanmig/keys/stack-rw-devnet
+cp $K/pusher-2.json "$D/seat-a-keypair"; cp $K/pusher-1.json "$D/seat-b-keypair"
+for s in a b; do cp ~/.config/percolator-helius/gateway-devnet.http "$D/seat-$s-rpc-urls"; done
+SEAT_TAKES_OVER="F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC 5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2" aws/scripts/put-secrets.sh "$D" && rm -rf "$D"
+```
+3. **2 devnet SOL to each of the two keys.** Needed with or without this: on 25 Dec each held 0.165 and spends 0.043 a day, so both stop around 29 Dec.
+4. In `devnet.tfvars`, apply:
+```
+seat_image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:<seat digest>"
+seats      = { a = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true, run = true },
+               b = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, run = true } }
+budget_usd = 80
+```
+5. They run dry. The 15 minute checks of A5, except that the log says `keyIdx=2` (a) and `keyIdx=1` (b), with no `STANDBY`.
+6. `live = true` on a, apply; on `PFP LAND`, stop the Mac's p2: `launchctl bootout gui/$(id -u)/com.percolator.pushfeed2-p2`. Then the same with b and `p1`. While one key posts from both homes the program keeps one post and skips the other: no harm, double fees for those minutes. Then the proof at the end of B (stop p0 for 5 minutes).
+
+**Way back (2 min):** `launchctl bootstrap gui/$(id -u) ~/leanmig/svc/lean-devnet2/push/plists/com.percolator.pushfeed2-p2.plist` (and `-p1`), then `run = false`, apply.
+**What it costs:** those two keys are now in two places. If the Mac is ever lost, swap them for new ones with B at leisure (or the admin removes them).
+
+## A. New keys: start the seats (changes nothing on chain; the running task is not touched)
 1. Merge to `main`: CI publishes the seat image as `percolator-devnet-one:seat-<sha>-arm64`; the run summary has the digest. Expect this for the plan: only additions.
 2. Keys. Keep a copy on the Mac: it is the fast way back.
 ```

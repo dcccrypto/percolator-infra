@@ -90,6 +90,8 @@ MUTANTS = [
     ("a seat signs by default", V, "live     = optional(bool, false)", "live     = optional(bool, true)"),
     ("a seat runs by default", V, "run      = optional(bool, false)", "run      = optional(bool, true)"),
     ("a seat may take a Mac, admin, keeper or other seat's key", Q, "!contains(local.seat_deny[each.key], each.value.pubkey)", "true"),
+    ("a moved key need not be a price key", Q, "!each.value.moved_key || contains(var.movable_pubkeys, each.value.pubkey)", "!each.value.moved_key || each.value.pubkey != null"),
+    ("a seat takes over a Mac key without saying so", Q, "s.moved_key && m == s.pubkey", "m == s.pubkey"),
     ("a seat may take an upgrade key", Q, "!contains(local.admin_keys, each.value.pubkey)", "true"),
     ("the price set's admin is not denied", Q, "var.mac_pubkeys, var.push_admin_pubkeys,", "var.mac_pubkeys,"),
     ("the other seat's key is not denied", Q, "[for o, x in local.seats : x.pubkey if o != k]", "[]"),

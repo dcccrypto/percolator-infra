@@ -108,7 +108,9 @@ variable "seats" {
     run      = optional(bool, false)
     live     = optional(bool, false)
     pool_key = optional(bool, false) # true: the parameter seat-<k>-pool-rpc-url holds a keyed mainnet url for the pool reads
-    image    = optional(string)      # this seat alone, to change one seat at a time; else seat_image
+    # true: this seat signs with the key of a Mac price seat (one of movable_pubkeys) instead of a new one. No change on chain; stop that Mac pusher once this seat posts.
+    moved_key = optional(bool, false)
+    image     = optional(string) # this seat alone, to change one seat at a time; else seat_image
   }))
   default  = {}
   nullable = false
@@ -116,6 +118,14 @@ variable "seats" {
     condition     = alltrue([for k in keys(var.seats) : contains(["a", "b"], k)])
     error_message = "two seats at most, a and b: the third is the Mac's"
   }
+}
+# the Mac's price seats that may move here with their key (p1, p2; p0 stays, so that the two homes still differ). Every other Mac key stays refused.
+variable "movable_pubkeys" {
+  type = list(string)
+  default = [
+    "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2",
+    "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC",
+  ]
 }
 variable "seat_image" {
   type        = string
