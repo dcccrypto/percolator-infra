@@ -93,7 +93,7 @@ MUTANTS = [
     ("a moved key need not be a price key", Q, "!each.value.moved_key || contains(var.movable_pubkeys, each.value.pubkey)", "!each.value.moved_key || each.value.pubkey != null"),
     ("a seat takes over a Mac key without saying so", Q, "s.moved_key && m == s.pubkey", "m == s.pubkey"),
     ("a seat may take an upgrade key", Q, "!contains(local.admin_keys, each.value.pubkey)", "true"),
-    ("the price set's admin is not denied", Q, "var.mac_pubkeys, var.push_admin_pubkeys,", "var.mac_pubkeys,"),
+    ("the price set's admin is not denied", Q, "var.push_admin_pubkeys, [var.keeper_pubkey]", "[var.keeper_pubkey]"),
     ("the other seat's key is not denied", Q, "[for o, x in local.seats : x.pubkey if o != k]", "[]"),
     ("an unpinned seat image", Q, "@sha256:[0-9a-f]{64}$", "."),
     ("a seat reads every parameter", Q, "Resource = sort(values(local.seat_secret_arns[each.key]))", 'Resource = ["arn:aws:ssm:eu-west-2:000000000000:parameter/*"]'),
