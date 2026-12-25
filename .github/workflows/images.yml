@@ -16,8 +16,8 @@ env:
   KEEPER_SHA: a169991f0d5e069d2d08157a483d7c428b0e85c6
   INDEXER_SHA: 790af1aa664485e0563e55314d9d4c0b7c830427
   # the price seats (aws/devnet/seats.tf) run the same image built with this keeper commit, so that moving the pushers never moves the launch keeper:
-  # percolator-oracle-keeper#600 = #599 (the Mac's pushers, woken and warmed) + #602 at c42e78e0 (a price has the time of its trade or slot) + standby
-  PUSHFEED_SHA: c6b07ddb7e60e628ba8ed144adc5a1325feb79e8
+  # percolator-oracle-keeper branch rw/pushers-clock-warm: #599 (woken and warmed) + #602 (a price has the time of its trade or slot, also through the node chooser) + #600 (standby)
+  PUSHFEED_SHA: 77bfc79819bfcc1ffd184ac6523b552096095a8c
 jobs:
   check:
     runs-on: ubuntu-24.04
