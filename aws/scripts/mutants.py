@@ -97,7 +97,7 @@ MUTANTS = [
     ("a seat reads every parameter", Q, "Resource = sort(values(local.seat_secret_arns[each.key]))", 'Resource = ["arn:aws:ssm:eu-west-2:000000000000:parameter/*"]'),
     ("a dead seat raises no alarm", Q, 'treat_missing_data  = "breaching"', 'treat_missing_data  = "notBreaching"'),
     ("a blind seat raises no alarm", Q, 'pattern        = "\\"ALERT devnet-one\\""', 'pattern        = "\\"NOTHING\\""'),
-    ("seats beside the old switch", Q, "!var.longtail_pushers", "true"),
+    ("seats beside the old switch", Q, "!var.longtail_pushers", "var.longtail_pushers || true"),
     ("a third seat", V, 'contains(["a", "b"], k)', "k != \"\""),
     ("a seat that exits instead of waiting", T, 'more.PFP_STANDBY = "1";', ""),
     ("the pool url as a plain setting", T, 'more.PFP_POOL_RPC_URL_SECRET_FILE = secret("pushfeed", "pool.url", pool)', "more.PFP_POOL_RPC_URL = pool"),
