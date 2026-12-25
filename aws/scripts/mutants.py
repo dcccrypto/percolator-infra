@@ -103,6 +103,7 @@ MUTANTS = [
     ("the pool url as a plain setting", T, 'more.PFP_POOL_RPC_URL_SECRET_FILE = secret("pushfeed", "pool.url", pool)', "more.PFP_POOL_RPC_URL = pool"),
     ("the pool url is not redacted", T, 'redacted(pool.split("|")[0]); ', ""),
     ("a seat that lands nothing is silent", T, "if (now - landed >= 600_000)", "if (false)"),
+    ("a seat that serves no market is silent", T, "if (now - serving >= 1_800_000)", "if (false)"),
     ("a seat that reads nothing is silent", T, "if (now - priced >= 600_000)", "if (false)"),
     ("a seat that lost its key is silent", T, "else if (seated) out.push", "else if (false) out.push"),
     ("a seat low on SOL is silent", T, "if (h.payerLow) out.push", "if (false) out.push"),

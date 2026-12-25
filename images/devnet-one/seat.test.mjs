@@ -94,7 +94,8 @@ test("a seat that stops counting is reported while the other home still works", 
   const dry = watchSeat({ healthFile: file, live: false, born: 0 });
   assert.deepEqual(run(dry, 0, 30, {}), [], "a dry seat lands nothing");
   const idle = watchSeat({ healthFile: file, live: true, born: 0 });
-  assert.deepEqual(run(idle, 0, 30, { markets: {} }), [], "no market awake");
+  assert.deepEqual(run(idle, 0, 29, { markets: {} }), [], "no market awake, for a while");
+  assert.match(run(idle, 29 * MIN, 2, { markets: {} }).join(), /served no market for 30 min/, "a restarted seat that cannot list the markets would else be silently dead");
 });
 
 test("the seat's alerts are the supervisor's alerts", (t) => {

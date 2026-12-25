@@ -102,7 +102,7 @@ export function watchWork({ keeperHealth, pusherHealth, born = Date.now() }) {
 
 /** A price seat: a seat that stops counting is silent until the other home dies, so it is said while both still work. */
 export function watchSeat({ healthFile, live, born = Date.now() }) {
-  let landed = born, priced = born, count = 0, seated = false;
+  let landed = born, priced = born, serving = born, count = 0, seated = false;
   return (now) => {
     let h;
     try { h = JSON.parse(readFileSync(healthFile, "utf8")); } catch { return []; }
@@ -110,7 +110,9 @@ export function watchSeat({ healthFile, live, born = Date.now() }) {
     const hasKey = h.keyIdx !== null && h.keyIdx !== undefined;
     if (hasKey) seated = true;
     else if (seated) out.push("process=pushfeed the key is no longer in the price set");
-    // no market awake = nothing to read and nothing to post
+    // no market awake = nothing to read and nothing to post. For long it means that the seat cannot list them (an empty disk after a restart)
+    if (markets.length) serving = now;
+    if (now - serving >= 1_800_000) out.push("process=pushfeed has served no market for 30 min: it may not be able to list them");
     if (!markets.length || markets.some((m) => m.lastValue && now / 1000 - m.lastValue.atSec < 120)) priced = now;
     if (!markets.length || !hasKey || !live || h.txLanded !== count) landed = now;
     count = h.txLanded;
