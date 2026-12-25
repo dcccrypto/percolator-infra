@@ -1,5 +1,5 @@
-# Devnet on AWS London: ONE Fargate task with ONE container (images/devnet-one) that runs the keeper, the Pyth pusher, the rpc-gateway, the
-# indexer, its database copy to S3 and the Cloudflare tunnel. No inbound rule, no NAT gateway, no load balancer.
+# Devnet on AWS London: ONE Fargate task with ONE container (images/devnet-one) that runs the launch keeper, the rpc-gateway, the indexer, its
+# database copy to S3 and the Cloudflare tunnel (price pushers: switches, off). No inbound rule, no NAT gateway, no load balancer.
 locals {
   prefix   = "percolator-devnet"
   region   = "eu-west-2"
@@ -13,9 +13,12 @@ locals {
   address = "^[1-9A-HJ-NP-Za-km-z]{32,44}$"
 
   # secrets: SSM Parameter Store SecureString, written by the operator (scripts/put-secrets.sh). OpenTofu knows the NAMES only, so no value is in the state.
+  # ECS does not start a task while one of these is missing, so each belongs to a switch and the least is two
   secret_names = merge(
-    { KEEPER_KEYPAIR = "keeper-keypair", PUSHER_KEYPAIR = "pusher-keypair", HERMES_KEY = "hermes-key", TUNNEL_TOKEN = "tunnel-token" },
-    var.keyed_rpc ? { RPC_URLS = "rpc-urls" } : {},
+    { KEEPER_KEYPAIR = "keeper-keypair", RPC_URLS = "rpc-urls" },
+    var.tunnel ? { TUNNEL_TOKEN = "tunnel-token" } : {},
+    var.indexer_own_key ? { INDEXER_WS_URL = "indexer-ws-url" } : {},
+    var.pyth_pusher ? { PUSHER_KEYPAIR = "pusher-keypair", HERMES_KEY = "hermes-key" } : {},
     var.sentry ? { SENTRY_DSN = "sentry-dsn" } : {},
     var.longtail_pushers ? { PUSHFEED_KEYPAIR = "pushfeed-keypair" } : {},
   )
@@ -33,20 +36,18 @@ locals {
   environment = merge(
     {
       LIVE              = var.live ? "on" : "off"
+      PYTH_PUSHER       = var.pyth_pusher ? "on" : "off"
       PUSHFEED          = var.longtail_pushers ? "on" : "off"
       MANIFEST_GZ_B64   = base64gzip(local.manifest)
       LITESTREAM_GZ_B64 = base64gzip(local.litestream_config)
       KEEPER_PUBKEY     = var.keeper_pubkey
-      PUSHER_PUBKEY     = var.pusher_pubkey
       DENY_PUBKEYS      = join(",", var.mac_pubkeys)
-      LIQ_PORTFOLIOS    = join(",", var.liq_portfolios)
       GW_UPSTREAMS      = var.gw_upstreams
       GW_RATE           = "1.9"
-      LEAN_RPC_PER_MIN  = "60"
-      LEAN_WS_URL       = var.indexer_ws_url
-      PUSH_FEEDS        = "BTC,SOL,ETH"
-      PUSH_EVERY_MS     = "30000"
+      LEAN_RPC_PER_MIN  = tostring(var.keeper_rpc_per_min)
+      KEEPER_WS_URL     = var.keeper_ws_url
     },
+    var.pyth_pusher ? { PUSHER_PUBKEY = var.pusher_pubkey, PUSH_FEEDS = "BTC,SOL,ETH", PUSH_EVERY_MS = "30000" } : {},
     var.longtail_pushers ? merge({ PUSHFEED_PUBKEY = var.pushfeed_pubkey }, var.pushfeed_env) : {},
   )
 
@@ -92,29 +93,28 @@ resource "terraform_data" "ready" {
       error_message = "pin the image by digest (name@sha256:...) before the task runs."
     }
     precondition {
-      condition     = !var.run || (can(regex(local.address, var.keeper_pubkey)) && can(regex(local.address, var.pusher_pubkey)) && var.keeper_pubkey != var.pusher_pubkey)
-      error_message = "the keeper and the pusher each need their own new key (public address in devnet.tfvars)."
+      condition     = !var.run || can(regex(local.address, var.keeper_pubkey))
+      error_message = "the keeper needs its own new key (public address in devnet.tfvars)."
     }
     precondition {
-      condition     = !contains(var.mac_pubkeys, var.keeper_pubkey) && !contains(var.mac_pubkeys, var.pusher_pubkey) && !(var.longtail_pushers && contains(var.mac_pubkeys, var.pushfeed_pubkey))
+      condition     = !var.run || !var.pyth_pusher || (can(regex(local.address, var.pusher_pubkey)) && var.keeper_pubkey != var.pusher_pubkey)
+      error_message = "the pusher needs its own new key (public address in devnet.tfvars)."
+    }
+    precondition {
+      condition     = !contains(var.mac_pubkeys, var.keeper_pubkey) && !(var.pyth_pusher && contains(var.mac_pubkeys, var.pusher_pubkey)) && !(var.longtail_pushers && contains(var.mac_pubkeys, var.pushfeed_pubkey))
       error_message = "a key of the Mac: AWS must have its own keys."
     }
     precondition {
-      condition     = !contains(local.admin_keys, var.keeper_pubkey) && !contains(local.admin_keys, var.pusher_pubkey) && !(var.longtail_pushers && contains(local.admin_keys, var.pushfeed_pubkey))
+      condition     = !contains(local.admin_keys, var.keeper_pubkey) && !(var.pyth_pusher && contains(local.admin_keys, var.pusher_pubkey)) && !(var.longtail_pushers && contains(local.admin_keys, var.pushfeed_pubkey))
       error_message = "an admin, funder or upgrade key never runs on AWS."
-    }
-    precondition {
-      condition = !var.run || (length(var.liq_portfolios) > 0 && alltrue([for p in var.liq_portfolios : can(regex(local.address, p))]) &&
-      length(setintersection(var.liq_portfolios, var.mac_portfolios)) == 0)
-      error_message = "the AWS keeper needs takeover portfolios of its own key, none of the Mac's."
     }
     precondition {
       condition     = !var.run || var.alert_email != null
       error_message = "set alert_email (local.auto.tfvars): the alarms and the budget alert need somewhere to go."
     }
     precondition {
-      condition     = !var.longtail_pushers || (can(local.m.programs.pushfeed) && can(var.pushfeed_env["PFP_PROGRAM_ID"]) && can(var.pushfeed_env["PFP_SET"]) && can(regex(local.address, var.pushfeed_pubkey)))
-      error_message = "long-tail pushers need a manifest that names the pushfeed program (the new stack does not yet), PFP_PROGRAM_ID, PFP_SET and their own key."
+      condition     = !var.longtail_pushers || (can(local.m.programs.push_feed) && can(regex(local.address, var.pushfeed_pubkey)))
+      error_message = "long-tail pushers need a manifest that names the push_feed program and their own key."
     }
   }
 }

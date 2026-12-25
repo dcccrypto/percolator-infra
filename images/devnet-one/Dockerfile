@@ -1,5 +1,5 @@
-# The whole devnet stack in ONE container: keeper, Pyth pusher, rpc-gateway, indexer, its database copy (Litestream) and the Cloudflare tunnel,
-# run by supervisor.mjs (each restarts alone). arm64. Built by .github/workflows/images.yml from the keeper and indexer repos at pinned SHAs.
+# The whole devnet stack in ONE container: launch keeper, rpc-gateway, indexer, its database copy (Litestream) and the Cloudflare tunnel (price
+# pushers: switches, off), run by supervisor.mjs (each restarts alone). arm64. Built by .github/workflows/images.yml from the keeper and indexer repos at pinned SHAs.
 # No key, token or url is in the image. Writable paths: /data, /run/sup, /tmp (volumes); everything else is read-only in the task.
 # Build context (assembled by the workflow): keeper/ indexer/ gateway/ sup/ obs.mjs
 FROM node:25.6.1-slim@sha256:34d76bac75fba8eea764d3b79b05be7a77fa0651d7b956b011b4a55837fdbc02 AS deps
