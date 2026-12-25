@@ -53,6 +53,9 @@ test("a seat is woken like the Mac's and may read pools by a keyed url; neither 
   const s = build(t, env({ POOL_RPC_URL: POOL })), p = s.spec("pushfeed");
   assert.equal(p.env.PFP_WS_WAKE, "1");
   assert.equal(p.env.PFP_WARM, "1");
+  // asserted before any file is read: a url passed as a plain setting must fail as that, not as a missing path
+  assert.notEqual(p.env.PFP_POOL_RPC_URL, POOL, "the keyed url is no plain setting");
+  assert.ok(p.env.PFP_WS_URL_SECRET_FILE && p.env.PFP_POOL_RPC_URL_SECRET_FILE, "both urls are handed over as files");
   assert.equal(readFileSync(p.env.PFP_WS_URL_SECRET_FILE, "utf8"), "wss://rpc.example/?api-key=abcdefghijklmnopqrstuvwxyz");
   assert.equal(readFileSync(p.env.PFP_POOL_RPC_URL_SECRET_FILE, "utf8"), POOL);
   assert.ok(p.cmd.join(" ").includes("--import file:///app/sup/env-from-file.mjs --import tsx/esm"), "the files are read before the pusher starts");
