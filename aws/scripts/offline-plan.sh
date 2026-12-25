@@ -12,7 +12,7 @@ cd "$T/aws/devnet"
 # the S3 backend is replaced by local state in the temp copy
 printf 'terraform {\n  backend "local" {}\n}\n' > backend_override.tf
 tofu init -input=false -no-color > /dev/null
-tofu plan -input=false -no-color -var offline=true -var account_id=000000000000 -var-file=devnet.tfvars "$@" -out="$T/plan.bin" > "$T/plan.txt" || { grep -A12 Error "$T/plan.txt"; exit 1; }
+tofu plan -input=false -no-color -var offline=true -var account_id=000000000000 -var alert_email=alerts@example.invalid -var-file=devnet.tfvars "$@" -out="$T/plan.bin" > "$T/plan.txt" || { grep -A12 Error "$T/plan.txt"; exit 1; }
 grep -E '^Plan:' "$T/plan.txt"
 tofu show -json "$T/plan.bin" > "$T/plan.json"
 [ "$OUT" = /dev/null ] || cp "$T/plan.json" "$OUT"
