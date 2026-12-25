@@ -7,6 +7,7 @@ import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 S, V = "aws/devnet/main.tf", "aws/devnet/variables.tf"
 P, T = "images/devnet-one/supervisor.mjs", "images/devnet-one/stack.mjs"
+Q = "aws/devnet/seats.tf"
 MUTANTS = [
     ("control: tofu (unchanged)", S, "", ""),
     ("control: node (unchanged)", P, "", ""),
@@ -83,6 +84,29 @@ MUTANTS = [
     ("two processes share a key", T, "if (others.includes(pub)) return", "if (false) return"),
     ("every process gets the role's credentials", T, 'const base = { PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",', 'const base = { AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ?? "", PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",'),
     ("signs although off", T, 'const live = flag("LIVE") ? ["--live"] : [];', 'const live = ["--live"];'),
+    # --- the price seats
+    ("both seats in one zone", Q, 'b = { subnet = "b"', 'b = { subnet = "a"'),
+    ("two tasks of one seat during a deploy", Q, "deployment_maximum_percent         = 100", "deployment_maximum_percent         = 200"),
+    ("a seat signs by default", V, "live     = optional(bool, false)", "live     = optional(bool, true)"),
+    ("a seat runs by default", V, "run      = optional(bool, false)", "run      = optional(bool, true)"),
+    ("a seat may take a Mac, admin, keeper or other seat's key", Q, "!contains(local.seat_deny[each.key], each.value.pubkey)", "true"),
+    ("a seat may take an upgrade key", Q, "!contains(local.admin_keys, each.value.pubkey)", "true"),
+    ("the price set's admin is not denied", Q, "var.mac_pubkeys, var.push_admin_pubkeys,", "var.mac_pubkeys,"),
+    ("the other seat's key is not denied", Q, "[for o, x in local.seats : x.pubkey if o != k]", "[]"),
+    ("an unpinned seat image", Q, "@sha256:[0-9a-f]{64}$", "."),
+    ("a seat reads every parameter", Q, "Resource = sort(values(local.seat_secret_arns[each.key]))", 'Resource = ["arn:aws:ssm:eu-west-2:000000000000:parameter/*"]'),
+    ("a dead seat raises no alarm", Q, 'treat_missing_data  = "breaching"', 'treat_missing_data  = "notBreaching"'),
+    ("a blind seat raises no alarm", Q, 'pattern        = "\\"ALERT devnet-one\\""', 'pattern        = "\\"NOTHING\\""'),
+    ("seats beside the old switch", Q, "!var.longtail_pushers", "true"),
+    ("a third seat", V, 'contains(["a", "b"], k)', "k != \"\""),
+    ("a seat that exits instead of waiting", T, 'more.PFP_STANDBY = "1";', ""),
+    ("the pool url as a plain setting", T, 'more.PFP_POOL_RPC_URL_SECRET_FILE = secret("pushfeed", "pool.url", pool)', "more.PFP_POOL_RPC_URL = pool"),
+    ("the pool url is not redacted", T, 'redacted(pool.split("|")[0]); ', ""),
+    ("a seat that lands nothing is silent", T, "if (now - landed >= 600_000)", "if (false)"),
+    ("a seat that reads nothing is silent", T, "if (now - priced >= 600_000)", "if (false)"),
+    ("a seat that lost its key is silent", T, "else if (seated) out.push", "else if (false) out.push"),
+    ("a seat low on SOL is silent", T, "if (h.payerLow) out.push", "if (false) out.push"),
+    ("a hung pusher is never restarted", T, "alive: fileFresh(health, 180_000), ", ""),
 ]
 ENV = {**os.environ, "TF_PLUGIN_CACHE_DIR": os.environ.get("TF_PLUGIN_CACHE_DIR", str(pathlib.Path.home() / ".cache/tofu-plugins"))}
 TOFU = ["tofu", "test", "-no-color", "-var-file=devnet.tfvars", "-var-file=tests/running.tfvars", "-var", "account_id=000000000000"]

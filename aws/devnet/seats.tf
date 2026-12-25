@@ -1,0 +1,216 @@
+# Long-tail price seats (PushFeed). A price needs two of the three keys that the set on chain names; one seat stays on the Mac. Each seat here is its OWN
+# task in its OWN zone (ROLE=seat of images/devnet-one: a gateway and a pusher) with its own key, parameters, log, alarms and image pin, so that nothing
+# short of the account or the Region takes both. Nothing in this file changes the task of main.tf. Nothing is created while `seats` is empty.
+locals {
+  # the pushers post a third of a 10 s round apart (the Mac's seat at 0), and the two seats ask the two free mainnet nodes in opposite order
+  seat_place = {
+    a = { subnet = "a", phase_ms = 3333, pools = "https://api.mainnet-beta.solana.com,https://solana-rpc.publicnode.com|10" }
+    b = { subnet = "b", phase_ms = 6666, pools = "https://solana-rpc.publicnode.com|10,https://api.mainnet-beta.solana.com" }
+  }
+  seats = { for k, s in var.seats : k => merge(s, local.seat_place[k]) }
+
+  seat_secret_names = { for k, s in local.seats : k => merge(
+    { PUSHFEED_KEYPAIR = "seat-${k}-keypair", RPC_URLS = "seat-${k}-rpc-urls" },
+    s.pool_key ? { POOL_RPC_URL = "seat-${k}-pool-rpc-url" } : {},
+  ) }
+  seat_secret_arns = { for k, names in local.seat_secret_names : k => { for e, n in names : e => "arn:aws:ssm:${local.region}:${var.account_id}:parameter/${local.prefix}/${n}" } }
+
+  # never on a seat: the Mac's keys, the price set's admin and guardian, the AWS keeper, the other seat
+  seat_deny = { for k, s in local.seats : k => compact(concat(var.mac_pubkeys, var.push_admin_pubkeys, [var.keeper_pubkey], [for o, x in local.seats : x.pubkey if o != k])) }
+
+  seat_environment = { for k, s in local.seats : k => merge({
+    ROLE              = "seat"
+    PUSHFEED          = "on"
+    LIVE              = s.live ? "on" : "off"
+    MANIFEST_GZ_B64   = base64gzip(local.manifest)
+    PUSHFEED_PUBKEY   = s.pubkey
+    DENY_PUBKEYS      = join(",", local.seat_deny[k])
+    GW_UPSTREAMS      = var.gw_upstreams
+    GW_RATE           = "1.9"
+    PFP_POOL_RPC_URL  = s.pools
+    PFP_TICK_PHASE_MS = tostring(s.phase_ms)
+  }, var.pushfeed_env) }
+
+  seat_container = { for k, s in local.seats : k => {
+    name                   = "seat"
+    image                  = s.image != null ? s.image : var.seat_image
+    essential              = true
+    user                   = "0"
+    readonlyRootFilesystem = true
+    linuxParameters        = { capabilities = { drop = local.dropped_capabilities } }
+    stopTimeout            = 60
+    environment            = [for n in sort(keys(local.seat_environment[k])) : { name = n, value = local.seat_environment[k][n] }]
+    secrets                = [for n in sort(keys(local.seat_secret_arns[k])) : { name = n, valueFrom = local.seat_secret_arns[k][n] }]
+    mountPoints = [
+      { sourceVolume = "data", containerPath = "/data", readOnly = false },
+      { sourceVolume = "sup", containerPath = "/run/sup", readOnly = false },
+      { sourceVolume = "tmp", containerPath = "/tmp", readOnly = false },
+    ]
+    healthCheck = local.container.healthCheck
+    logConfiguration = { logDriver = "awslogs", options = {
+      "awslogs-group" = aws_cloudwatch_log_group.seat[k].name, "awslogs-region" = local.region, "awslogs-stream-prefix" = "seat"
+    } }
+  } }
+}
+
+resource "terraform_data" "seats_ready" {
+  for_each = local.seats
+  input    = each.value.run
+  lifecycle {
+    precondition {
+      condition     = !each.value.run || can(regex("@sha256:[0-9a-f]{64}$", local.seat_container[each.key].image))
+      error_message = "pin the seat's image by digest (seat_image, or image of the seat) before it runs."
+    }
+    precondition {
+      condition     = can(regex(local.address, each.value.pubkey)) && !contains(local.seat_deny[each.key], each.value.pubkey) && !contains(local.admin_keys, each.value.pubkey) && !(var.pyth_pusher && var.pusher_pubkey == each.value.pubkey)
+      error_message = "a seat needs its own new key: not a Mac, admin, guardian, keeper or pusher key, and not the other seat's."
+    }
+    precondition {
+      condition     = !var.longtail_pushers
+      error_message = "seats and the longtail_pushers switch of the one container are two ways to do one thing: use the seats."
+    }
+    precondition {
+      condition     = !each.value.run || var.alert_email != null
+      error_message = "set alert_email (local.auto.tfvars): a seat that stops must be seen while the other home still works."
+    }
+    precondition {
+      condition     = can(local.m.programs.push_feed) && can(local.m.singletons.pushSet)
+      error_message = "the manifest names no price set."
+    }
+  }
+}
+
+resource "aws_cloudwatch_log_group" "seat" {
+  for_each          = local.seats
+  name              = "/${local.prefix}/seat-${each.key}"
+  retention_in_days = var.log_days
+}
+
+# reads exactly this seat's parameters and writes its own log. The container itself has no AWS role at all.
+resource "aws_iam_role" "seat_exec" {
+  for_each           = local.seats
+  name               = "${local.prefix}-seat-${each.key}-exec"
+  assume_role_policy = local.assume
+}
+resource "aws_iam_role_policy" "seat_exec" {
+  for_each = local.seats
+  name     = "own-parameters-and-logs"
+  role     = aws_iam_role.seat_exec[each.key].id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      { Effect = "Allow", Action = ["ssm:GetParameters"], Resource = sort(values(local.seat_secret_arns[each.key])) },
+      { Effect = "Allow", Action = ["logs:CreateLogStream", "logs:PutLogEvents"], Resource = ["${aws_cloudwatch_log_group.seat[each.key].arn}:*"] },
+    ]
+  })
+}
+
+resource "aws_ecs_task_definition" "seat" {
+  for_each                 = local.seats
+  family                   = "${local.prefix}-seat-${each.key}"
+  requires_compatibilities = ["FARGATE"]
+  network_mode             = "awsvpc"
+  cpu                      = 256
+  memory                   = 1024
+  execution_role_arn       = aws_iam_role.seat_exec[each.key].arn
+  container_definitions    = jsonencode([local.seat_container[each.key]])
+  runtime_platform {
+    cpu_architecture        = "ARM64"
+    operating_system_family = "LINUX"
+  }
+  volume { name = "data" }
+  volume { name = "sup" }
+  volume { name = "tmp" }
+}
+
+# Two resources, not one for_each: b is changed only after a has settled, so one apply never restarts both seats at once.
+resource "aws_ecs_service" "seat_a" {
+  count                              = contains(keys(var.seats), "a") ? 1 : 0
+  name                               = "${local.prefix}-seat-a"
+  cluster                            = aws_ecs_cluster.this.arn
+  task_definition                    = aws_ecs_task_definition.seat["a"].arn
+  desired_count                      = local.seats["a"].run ? 1 : 0
+  launch_type                        = "FARGATE"
+  enable_execute_command             = false
+  deployment_maximum_percent         = 100
+  deployment_minimum_healthy_percent = 0
+  availability_zone_rebalancing      = "DISABLED"
+  wait_for_steady_state              = local.seats["a"].run
+  propagate_tags                     = "SERVICE"
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+  network_configuration {
+    subnets          = [aws_subnet.public[local.seats["a"].subnet].id]
+    security_groups  = [aws_security_group.task.id]
+    assign_public_ip = true
+  }
+  depends_on = [terraform_data.seats_ready, aws_iam_role_policy.seat_exec, aws_route_table_association.public, aws_vpc_security_group_egress_rule.task]
+}
+resource "aws_ecs_service" "seat_b" {
+  count                              = contains(keys(var.seats), "b") ? 1 : 0
+  name                               = "${local.prefix}-seat-b"
+  cluster                            = aws_ecs_cluster.this.arn
+  task_definition                    = aws_ecs_task_definition.seat["b"].arn
+  desired_count                      = local.seats["b"].run ? 1 : 0
+  launch_type                        = "FARGATE"
+  enable_execute_command             = false
+  deployment_maximum_percent         = 100
+  deployment_minimum_healthy_percent = 0
+  availability_zone_rebalancing      = "DISABLED"
+  wait_for_steady_state              = local.seats["b"].run
+  propagate_tags                     = "SERVICE"
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+  network_configuration {
+    subnets          = [aws_subnet.public[local.seats["b"].subnet].id]
+    security_groups  = [aws_security_group.task.id]
+    assign_public_ip = true
+  }
+  depends_on = [aws_ecs_service.seat_a, terraform_data.seats_ready, aws_iam_role_policy.seat_exec, aws_route_table_association.public, aws_vpc_security_group_egress_rule.task]
+}
+
+resource "aws_cloudwatch_metric_alarm" "seat_down" {
+  for_each            = { for k, s in local.seats : k => s if s.run }
+  alarm_name          = "${local.prefix}-seat-${each.key}-down"
+  alarm_description   = "no running price seat ${each.key} for 5 minutes (aws/RUNBOOK.md, price seats)"
+  namespace           = "AWS/ECS"
+  metric_name         = "CPUUtilization"
+  dimensions          = { ClusterName = aws_ecs_cluster.this.name, ServiceName = "${local.prefix}-seat-${each.key}" }
+  statistic           = "SampleCount"
+  period              = 60
+  evaluation_periods  = 5
+  comparison_operator = "LessThanThreshold"
+  threshold           = 1
+  treat_missing_data  = "breaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
+}
+resource "aws_cloudwatch_log_metric_filter" "seat" {
+  for_each       = local.seats
+  name           = "${local.prefix}-seat-${each.key}-alert"
+  log_group_name = aws_cloudwatch_log_group.seat[each.key].name
+  pattern        = "\"ALERT devnet-one\""
+  metric_transformation {
+    name      = "seat_${each.key}_alerts"
+    namespace = local.prefix
+    value     = "1"
+  }
+}
+resource "aws_cloudwatch_metric_alarm" "seat_process" {
+  for_each            = local.seats
+  alarm_name          = "${local.prefix}-seat-${each.key}"
+  alarm_description   = "price seat ${each.key} reads or lands nothing, lost its key in the set, or is low on SOL (log lines ALERT devnet-one)"
+  namespace           = local.prefix
+  metric_name         = "seat_${each.key}_alerts"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+}

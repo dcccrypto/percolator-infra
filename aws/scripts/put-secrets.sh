@@ -5,6 +5,7 @@
 #   DIR (mode 0700) holds one file each. The first time: keeper-keypair  rpc-urls (the keyed RPC url, one line).
 #   Only with the switch on in devnet.tfvars: tunnel-token (tunnel)  indexer-ws-url (indexer_own_key)  pusher-keypair + hermes-key (pyth_pusher)
 #   sentry-dsn (sentry)  pushfeed-keypair (longtail_pushers)
+#   seat-a-keypair seat-a-rpc-urls (seats.a)  seat-a-pool-rpc-url (its pool_key); the same for b
 # Only the files that are present are stored. A task does not start while a parameter of a switch that is on is missing.
 # Upgrade, guardian and admin keys NEVER go here (the container refuses them too).
 set -euo pipefail
@@ -13,7 +14,8 @@ D=${1:?directory with the files}
 D=$(cd "$D" && pwd)
 node "$(dirname "$0")/check-keys.mjs" "$D" # a Mac or admin key is stopped here, before it leaves the machine
 found=0
-for n in keeper-keypair rpc-urls tunnel-token indexer-ws-url pusher-keypair hermes-key sentry-dsn pushfeed-keypair; do
+for n in keeper-keypair rpc-urls tunnel-token indexer-ws-url pusher-keypair hermes-key sentry-dsn pushfeed-keypair \
+  seat-a-keypair seat-a-rpc-urls seat-a-pool-rpc-url seat-b-keypair seat-b-rpc-urls seat-b-pool-rpc-url; do
   [ -e "$D/$n" ] || continue
   [ -s "$D/$n" ] || { echo "empty file: $D/$n" >&2; exit 2; }
   aws ssm put-parameter --region eu-west-2 --name "/percolator-devnet/$n" --type SecureString --overwrite --value "file://$D/$n" --query Version --output text > /dev/null

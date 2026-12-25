@@ -2,6 +2,7 @@
 // Everything comes from the environment the task definition sets; secrets arrive as env vars (ECS reads them from SSM Parameter Store),
 // are written to 0400 files of the one process that needs them, and are never handed on in an environment.
 // The least that starts it: the keeper's key and the keyed RPC url. No tunnel token = no tunnel; the price pushers are switches, both off.
+// ROLE=seat is another task from the same image: ONE long-tail price seat (gateway + PushFeed pusher) with its own key, and nothing else of the stack.
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import { chmodSync, chownSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -99,6 +100,27 @@ export function watchWork({ keeperHealth, pusherHealth, born = Date.now() }) {
   };
 }
 
+/** A price seat: a seat that stops counting is silent until the other home dies, so it is said while both still work. */
+export function watchSeat({ healthFile, live, born = Date.now() }) {
+  let landed = born, priced = born, count = 0, seated = false;
+  return (now) => {
+    let h;
+    try { h = JSON.parse(readFileSync(healthFile, "utf8")); } catch { return []; }
+    const out = [], markets = Object.values(h.markets ?? {});
+    const hasKey = h.keyIdx !== null && h.keyIdx !== undefined;
+    if (hasKey) seated = true;
+    else if (seated) out.push("process=pushfeed the key is no longer in the price set");
+    // no market awake = nothing to read and nothing to post
+    if (!markets.length || markets.some((m) => m.lastValue && now / 1000 - m.lastValue.atSec < 120)) priced = now;
+    if (!markets.length || !hasKey || !live || h.txLanded !== count) landed = now;
+    count = h.txLanded;
+    if (now - priced >= 600_000) out.push(`process=pushfeed has read no price for 10 min (${markets.length} markets): ${String(h.lastError ?? "").slice(0, 200)}`);
+    if (now - landed >= 600_000) out.push(`process=pushfeed has landed no price for 10 min: ${String(h.lastError ?? "").slice(0, 200)}`);
+    if (h.payerLow) out.push("process=pushfeed the seat's key is low on SOL");
+    return out;
+  };
+}
+
 // ---- the process table ----------------------------------------------------------------------------------------------------------------------
 /** Writes the files and returns { specs, secrets, notes }. `env` is the container's environment, `root` the writable root (tests use a temp dir). */
 export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app", tmp = "/tmp", bin = {} } = {}) {
@@ -110,6 +132,9 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   const flag = (n) => { const v = env[n]?.trim() ?? "off"; if (v !== "on" && v !== "off") throw new Error(`${n} is on or off`); return v === "on"; };
   const live = flag("LIVE") ? ["--live"] : [];
   const skipped = [];
+  const role = env.ROLE?.trim() || "all";
+  if (role !== "all" && role !== "seat") throw new Error("ROLE is all or seat");
+  const seat = role === "seat";
 
   const secrets = [];
   const dir = (path, mode, uid) => { mkdirSync(path, { recursive: true }); chmodSync(path, mode); if (asRoot && uid !== undefined) chownSync(path, uid, uid); return path; };
@@ -117,7 +142,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   dir(run, 0o755); dir(tmp, 0o1777);
   const cfgDir = dir(join(run, "config"), 0o755), secretRoot = dir(join(run, "secrets"), 0o755);
   const manifestFile = file(join(cfgDir, "stack-manifest.public.json"), manifestText, 0o444);
-  const litestreamFile = file(join(cfgDir, "litestream.yml"), unz("LITESTREAM_GZ_B64"), 0o444);
+  const litestreamFile = seat ? "" : file(join(cfgDir, "litestream.yml"), unz("LITESTREAM_GZ_B64"), 0o444);
   /** one directory per process, readable by its uid only */
   const secret = (proc, name, value) => {
     const d = dir(join(secretRoot, proc), 0o700);
@@ -127,7 +152,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     return path;
   };
   const state = (name) => dir(join(data, name), 0o700, UID[name]);
-  const keeperData = state("keeper"), indexerData = state("indexer");
+  const keeperData = seat ? "" : state("keeper"), indexerData = seat ? "" : state("indexer");
 
   const base = { PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin", HOME: tmp, TSX_DISABLE_CACHE: "1", NODE_NO_WARNINGS: "1" };
   const gw = (label) => `http://127.0.0.1:${env.GW_PORT ?? 8821}/${label}`;
@@ -172,6 +197,41 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   };
   const signing = { LEAN_CLUSTER: "devnet", LEAN_STACK_MANIFEST: manifestFile, LEAN_RPC_HOST_SCALE: "127.0.0.1=20" };
 
+  // long-tail prices (PushFeed): off unless switched on. A price needs two of the three signers that the set on chain names.
+  const pushfeed = () => {
+    if (!manifest.programs?.push_feed) throw new Error("PUSHFEED=on but the manifest names no push_feed program");
+    const data_ = state("pushfeed"), policy = dir(join(data_, "policy"), 0o700, UID.pushfeed), health = join(data_, "health.json");
+    const f = signer("pushfeed", "PUSHFEED_KEYPAIR", "PUSHFEED_PUBKEY");
+    const own = Object.fromEntries(Object.entries(env).filter(([n]) => n.startsWith("PFP_")));
+    // a seat only: waits for its place in the set instead of exiting, is woken by the keyed websocket like the first home's (a new token is priced in
+    // about a second), and may read the pools through a keyed mainnet url. Both urls are files, read in-process (env-from-file.mjs).
+    const more = {}, shim = [];
+    if (seat) {
+      more.PFP_STANDBY = "1";
+      if (rpcUrls) Object.assign(more, { PFP_WS_WAKE: "1", PFP_WARM: "1", PFP_WS_URL_SECRET_FILE: secret("pushfeed", "ws.url", wsOf(rpcUrls)) });
+      const pool = env.POOL_RPC_URL?.trim();
+      if (pool) { redacted(pool.split("|")[0]); more.PFP_POOL_RPC_URL_SECRET_FILE = secret("pushfeed", "pool.url", pool); }
+      shim.push("--import", `file://${join(app, "sup/env-from-file.mjs")}`);
+    }
+    specs.push({
+      name: "pushfeed", uid: UID.pushfeed, cmd: [node, ...shim, "--import", "tsx/esm", "src/lean-pushfeed-pusher.ts", ...live], cwd: join(app, "keeper"), after: ["gateway"], stopPhase: 0,
+      env: {
+        ...base, PFP_PROGRAM_ID: manifest.programs.push_feed.id, PFP_SET: manifest.singletons?.pushSet ?? "", PFP_CORE_PROGRAM: manifest.programs.percolator?.id ?? "",
+        PFP_RELAY_PROGRAM: manifest.programs.feed_relay?.id ?? "", PFP_USER_FEEDS: "1", PFP_TICK_MS: "10000", PFP_LAND_WAIT_MS: "5000", PFP_LOW_BALANCE_SOL: seat ? "0.2" : "0.05",
+        PFP_POOL_RPC_URL: "https://api.mainnet-beta.solana.com,https://solana-rpc.publicnode.com|10", PFP_POLICY_DIR: policy, PFP_USER_FEEDS_STATE: join(data_, "user-feeds.json"), PFP_LUT_FILE: join(data_, "lut.json"), PFP_ARCHIVE_DIR: join(data_, "archive"),
+        PFP_SOURCE_CACHE_DIR: join(data_, "source-cache"), ...own, ...more, PFP_KEYPAIR: f.keyFile, PFP_RPC_URL: gw("pushfeed"), PFP_EXPECT_GENESIS: manifest.genesisHash,
+        ...(env.HERMES_KEY ? { HERMES_KEY_FILE: secret("pushfeed", "hermes.key", env.HERMES_KEY.trim()) } : {}), PFP_HEALTH_FILE: health,
+      },
+      refused: f.refused, alive: fileFresh(health, 180_000), graceMs: 300_000, everyMs: 10_000, failures: 1,
+    });
+    return health;
+  };
+
+  if (seat) {
+    const health = pushfeed();
+    return { specs, secrets, skipped, notes: watchSeat({ healthFile: health, live: live.length > 0 }) };
+  }
+
   // the keeper of the public launch: no takeover portfolio, no money of ours, no journal. Another one runs on the Mac with its own key: a price or a
   // closing that both send lands once, the program refuses or ignores the second. No websocket here by default, so this one finds a price in its
   // next round (1 to 5 s), after the one that was told at once has moved the mark: it mostly watches while the other one works.
@@ -204,24 +264,8 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     });
   } else skipped.push("pusher off (PYTH_PUSHER=off)");
 
-  // long-tail prices (PushFeed): off unless switched on. A price needs two of the three signers that the set on chain names; an AWS key is none of them yet.
-  if (flag("PUSHFEED")) {
-    if (!manifest.programs?.push_feed) throw new Error("PUSHFEED=on but the manifest names no push_feed program");
-    const data_ = state("pushfeed"), policy = dir(join(data_, "policy"), 0o700, UID.pushfeed);
-    const f = signer("pushfeed", "PUSHFEED_KEYPAIR", "PUSHFEED_PUBKEY");
-    const own = Object.fromEntries(Object.entries(env).filter(([n]) => n.startsWith("PFP_")));
-    specs.push({
-      name: "pushfeed", uid: UID.pushfeed, cmd: [node, "--import", "tsx/esm", "src/lean-pushfeed-pusher.ts", ...live], cwd: join(app, "keeper"), after: ["gateway"], stopPhase: 0,
-      env: {
-        ...base, PFP_PROGRAM_ID: manifest.programs.push_feed.id, PFP_SET: manifest.singletons?.pushSet ?? "", PFP_CORE_PROGRAM: manifest.programs.percolator?.id ?? "",
-        PFP_RELAY_PROGRAM: manifest.programs.feed_relay?.id ?? "", PFP_USER_FEEDS: "1", PFP_TICK_MS: "10000", PFP_LAND_WAIT_MS: "5000", PFP_LOW_BALANCE_SOL: "0.05",
-        PFP_POOL_RPC_URL: "https://api.mainnet-beta.solana.com,https://solana-rpc.publicnode.com|10", PFP_POLICY_DIR: policy, PFP_USER_FEEDS_STATE: join(data_, "user-feeds.json"), PFP_LUT_FILE: join(data_, "lut.json"), PFP_ARCHIVE_DIR: join(data_, "archive"),
-        PFP_SOURCE_CACHE_DIR: join(data_, "source-cache"), ...own, PFP_KEYPAIR: f.keyFile, PFP_RPC_URL: gw("pushfeed"), PFP_EXPECT_GENESIS: manifest.genesisHash,
-        ...(env.HERMES_KEY ? { HERMES_KEY_FILE: secret("pushfeed", "hermes.key", env.HERMES_KEY.trim()) } : {}), PFP_HEALTH_FILE: join(data_, "health.json"),
-      },
-      refused: f.refused,
-    });
-  } else skipped.push("pushfeed off (PUSHFEED=off)");
+  if (flag("PUSHFEED")) pushfeed();
+  else skipped.push("pushfeed off (PUSHFEED=off)");
 
   // indexer and its database copy. The indexer and the copy start only after the restore: an empty database must never replace the copy.
   const port = env.INDEXER_PORT ?? "8791"; // the tunnel's public hostnames point at it
@@ -255,5 +299,5 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
 }
 
 /** The names of the environment variables that carry secrets: the entry point drops them as soon as the files are written. */
-export const SECRET_ENV = ["KEEPER_KEYPAIR", "PUSHER_KEYPAIR", "PUSHFEED_KEYPAIR", "HERMES_KEY", "TUNNEL_TOKEN", "RPC_URLS", "INDEXER_WS_URL", "SENTRY_DSN"];
+export const SECRET_ENV = ["KEEPER_KEYPAIR", "PUSHER_KEYPAIR", "PUSHFEED_KEYPAIR", "HERMES_KEY", "TUNNEL_TOKEN", "RPC_URLS", "POOL_RPC_URL", "INDEXER_WS_URL", "SENTRY_DSN"];
 export const readManifest = (path) => JSON.parse(readFileSync(path, "utf8"));

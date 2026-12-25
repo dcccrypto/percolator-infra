@@ -218,3 +218,161 @@ run "refuses_long_log_retention" {
   variables { log_days = 30 }
   expect_failures = [var.log_days]
 }
+
+# ---- the long-tail price seats (seats.tf) --------------------------------------------------------------------------------------------------
+run "no_seat_by_default" {
+  command = plan
+  assert {
+    condition     = length(aws_ecs_task_definition.seat) == 0 && length(aws_ecs_service.seat_a) == 0 && length(aws_ecs_service.seat_b) == 0 && length(aws_cloudwatch_log_group.seat) == 0
+    error_message = "nothing of a seat without the setting"
+  }
+}
+
+run "two_seats" {
+  command = apply
+  variables {
+    seat_image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    seats = {
+      a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E", run = true, live = true }
+      b = { pubkey = "7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2", run = true, pool_key = true }
+    }
+  }
+  assert {
+    condition     = local.seats["a"].subnet == "a" && local.seats["b"].subnet == "b" && aws_subnet.public["a"].availability_zone != aws_subnet.public["b"].availability_zone && length(one(aws_ecs_service.seat_a[0].network_configuration).subnets) == 1 && length(one(aws_ecs_service.seat_b[0].network_configuration).subnets) == 1
+    error_message = "each seat in its own zone"
+  }
+  assert {
+    condition     = alltrue([for s in [aws_ecs_service.seat_a[0], aws_ecs_service.seat_b[0]] : s.desired_count == 1 && s.deployment_maximum_percent == 100 && s.deployment_minimum_healthy_percent == 0 && s.availability_zone_rebalancing == "DISABLED" && s.wait_for_steady_state])
+    error_message = "one task per seat, never two with one key, and a settled one before the apply goes on"
+  }
+  assert {
+    condition     = alltrue([for d in aws_ecs_task_definition.seat : d.cpu == "256" && d.memory == "1024" && one(d.runtime_platform).cpu_architecture == "ARM64" && d.task_role_arn == null])
+    error_message = "a small ARM task with no AWS role of its own"
+  }
+  assert {
+    condition = alltrue([for d in aws_ecs_task_definition.seat : alltrue([for c in jsondecode(d.container_definitions) :
+    c.readonlyRootFilesystem && !can(c.linuxParameters.capabilities.add) && length(c.linuxParameters.capabilities.drop) == 8 && strcontains(c.healthCheck.command[3], "/run/sup/heartbeat")])])
+    error_message = "hardened like the main task"
+  }
+  assert {
+    condition = toset([for s in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].secrets : "${s.name}=${s.valueFrom}"]) == toset([
+      "PUSHFEED_KEYPAIR=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/seat-a-keypair",
+      "RPC_URLS=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/seat-a-rpc-urls",
+    ]) && toset([for s in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].secrets : s.name]) == toset(["PUSHFEED_KEYPAIR", "RPC_URLS", "POOL_RPC_URL"])
+    error_message = "each seat has its own parameters"
+  }
+  assert {
+    condition = alltrue([for k, p in aws_iam_role_policy.seat_exec : alltrue([for s in jsondecode(p.policy).Statement :
+    !contains(s.Action, "ssm:GetParameters") || alltrue([for r in s.Resource : startswith(r, "arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/seat-${k}-")])])])
+    error_message = "a seat's role reads its own parameters only"
+  }
+  assert {
+    condition = alltrue([for k, d in aws_ecs_task_definition.seat : alltrue([
+      one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "ROLE"]) == "seat",
+      one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "PUSHFEED"]) == "on",
+      strcontains(one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "DENY_PUBKEYS"]), "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt"),
+      strcontains(one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "DENY_PUBKEYS"]), "CybhmHCCfYaevK86jkNZx7mYaZLWAdZ67VRxSoo2U5E5"),
+      strcontains(one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "DENY_PUBKEYS"]), "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd"),
+      length([for e in jsondecode(d.container_definitions)[0].environment : e if contains(["PUSHFEED_KEYPAIR", "RPC_URLS", "POOL_RPC_URL"], e.name)]) == 0,
+    ])])
+    error_message = "a seat runs as a seat, denies the Mac's, admin and keeper keys, and has no secret as a plain value"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "on" && one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "off"
+    error_message = "each seat signs only when it is told to"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "PFP_TICK_PHASE_MS"]) == "3333" && one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "PFP_TICK_PHASE_MS"]) == "6666"
+    error_message = "the three seats post a third of a round apart"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "PFP_POOL_RPC_URL"]) != one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "PFP_POOL_RPC_URL"])
+    error_message = "the two seats ask the free nodes in another order"
+  }
+  assert {
+    condition     = toset(keys(aws_cloudwatch_metric_alarm.seat_down)) == toset(["a", "b"]) && alltrue([for a in aws_cloudwatch_metric_alarm.seat_down : a.treat_missing_data == "breaching" && length(a.alarm_actions) == 1])
+    error_message = "a missing seat raises an alarm"
+  }
+  assert {
+    condition     = toset(keys(aws_cloudwatch_metric_alarm.seat_process)) == toset(["a", "b"]) && alltrue([for k, f in aws_cloudwatch_log_metric_filter.seat : strcontains(f.pattern, "ALERT devnet-one") && aws_cloudwatch_metric_alarm.seat_process[k].metric_name == f.metric_transformation[0].name])
+    error_message = "a seat that reads or lands nothing raises its own alarm"
+  }
+  # the running task is not touched: a seat never restarts the keeper and the indexer
+  assert {
+    condition     = length([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e if e.name == "ROLE" || startswith(e.name, "PFP_")]) == 0 && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PUSHFEED"]) == "off"
+    error_message = "seats change nothing of the one-container task"
+  }
+}
+
+run "a_seat_is_made_stopped_and_dry" {
+  command = apply
+  variables {
+    seats = { a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E" } }
+  }
+  assert {
+    condition     = aws_ecs_service.seat_a[0].desired_count == 0 && length(aws_cloudwatch_metric_alarm.seat_down) == 0 && length(aws_ecs_service.seat_b) == 0
+    error_message = "parameters first, then the task"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "off"
+    error_message = "dry by default"
+  }
+}
+
+run "refuses_a_mac_key_for_a_seat" {
+  command = plan
+  variables { seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2" } } }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_the_price_set_admin_on_a_seat" {
+  command = plan
+  variables { seats = { a = { pubkey = "CybhmHCCfYaevK86jkNZx7mYaZLWAdZ67VRxSoo2U5E5" } } }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_the_keeper_key_on_a_seat" {
+  command = plan
+  variables { seats = { a = { pubkey = "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd" } } }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_an_upgrade_key_on_a_seat" {
+  command = plan
+  variables { seats = { a = { pubkey = "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm" } } }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_one_key_for_both_seats" {
+  command = plan
+  variables { seats = { a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E" }, b = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E" } } }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_to_run_an_unpinned_seat" {
+  command = plan
+  variables {
+    seat_image = "ghcr.io/dcccrypto/percolator-devnet-one:seat"
+    seats      = { a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E", run = true } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_a_running_seat_without_an_alert_address" {
+  command = plan
+  variables {
+    alert_email = null
+    run         = false
+    seat_image  = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    seats       = { a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E", run = true } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_seats_beside_the_old_switch" {
+  command = plan
+  variables {
+    longtail_pushers = true
+    pushfeed_pubkey  = "DdPgeMUwWteU7rQF7XqehhrSmoWs2vE7hV8JkBUuhKDy"
+    seats            = { a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E" } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_a_third_seat" {
+  command = plan
+  variables { seats = { c = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E" } } }
+  expect_failures = [var.seats]
+}

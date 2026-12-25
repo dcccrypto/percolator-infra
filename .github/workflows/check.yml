@@ -22,7 +22,7 @@ jobs:
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with: { tofu_version: 1.11.5, tofu_wrapper: false }
       - run: tofu fmt -check -recursive aws
-      - run: shellcheck -S warning aws/scripts/*.sh images/devnet-one/smoke.sh
+      - run: shellcheck -S warning aws/scripts/*.sh images/devnet-one/smoke.sh images/devnet-one/smoke-seat.sh
       - name: supervisor and process table of the one-container image
         run: node --test images/devnet-one/*.test.mjs
       - name: validate and test

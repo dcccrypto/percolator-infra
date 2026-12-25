@@ -34,7 +34,7 @@ aws/scripts/put-secrets.sh "$D" && rm -rf "$D"
 - `curl https://devnet-indexer-aws.percolator.trade/health` says `"ok":true`, `rewrite-v1`, `"websocket":"up"`, and its trade count matches the Mac indexer's;
 - `DRY would` lines: few while the Mac keeper works. Many `DRY would CLOSE` for the same seat for minutes = the two disagree: stop and look.
 
-**4. Site.** The test site reads the Mac's indexer (`devnet-indexer2`). To use AWS's, set the app's indexer URL to `https://devnet-indexer-aws.percolator.trade` and redeploy it. Price servers and pushers stay on the Mac.
+**4. Site.** The test site reads the Mac's indexer (`devnet-indexer2`). To use AWS's, set the app's indexer URL to `https://devnet-indexer-aws.percolator.trade` and redeploy it. Price servers stay on the Mac; two of the three pusher seats can move here ("Price seats" below).
 
 **5. Sign (later, after the launch keeper's review).** `live = true`, apply. Look up the keeper address on chain. Stop (`live = false`, apply) if it loses more than 0.3 SOL a day or an ALERT stays.
 
@@ -53,3 +53,77 @@ aws/scripts/put-secrets.sh "$D" && rm -rf "$D"
 - **New keeper or indexer code:** `KEEPER_SHA` / `INDEXER_SHA` in `.github/workflows/images.yml`, merge, new digest in `image`, apply.
 - **Own indexer key:** file `indexer-ws-url` (the full `wss://` url), `indexer_own_key = true`.
 - **Pyth pusher** (only if Pyth stops sponsoring its devnet feeds): `new-keys.mjs "$D" pusher-keypair`, file `hermes-key`, `pyth_pusher = true`, `pusher_pubkey`, fund it.
+
+# Price seats: two of the three long-tail prices from London
+
+A long-tail price needs two of the three keys of the price set. Today all three run on the Mac. After this, the Mac keeps seat p0 and AWS has seats **a** and **b** (own task, zone, key, parameters, alarms). Posts need a keeper to reach a market: **the AWS keeper must be `live = true` too**, or marks stop with the Mac.
+
+## A. Start the seats (changes nothing on chain; the running task is not touched)
+1. Merge to `main`: CI publishes the seat image as `percolator-devnet-one:seat-<sha>-arm64`; the run summary has the digest. Expect this for the plan: only additions.
+2. Keys. Keep a copy on the Mac: it is the fast way back.
+```
+umask 077; D=$(mktemp -d)
+node aws/scripts/new-keys.mjs "$D" seat-a-keypair seat-b-keypair        # prints the two PUBLIC addresses
+cp "$D/seat-a-keypair" ~/leanmig/keys/stack-rw-devnet/aws-seat-a.json; cp "$D/seat-b-keypair" ~/leanmig/keys/stack-rw-devnet/aws-seat-b.json
+```
+3. In `devnet.tfvars`, then `tofu -chdir=aws/devnet apply -var-file=devnet.tfvars`:
+```
+seat_image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:<seat digest>"
+seats      = { a = { pubkey = "<A>" }, b = { pubkey = "<B>" } }
+budget_usd = 80        # about 52 a month with the seats; 60 would warn every month
+```
+4. Secrets (a Helius key of its own per seat if there is one to make: then a spent key stops one seat, not both), then **2 devnet SOL to each seat address** (a seat uses about 0.045 a day):
+```
+for s in a b; do cp ~/.config/percolator-helius/gateway-devnet.http "$D/seat-$s-rpc-urls"; done
+aws/scripts/put-secrets.sh "$D" && rm -rf "$D"
+```
+5. `seats = { a = { pubkey = "<A>", run = true }, b = { pubkey = "<B>", run = true } }`, apply. They stand by and sign nothing. `aws logs tail /percolator-devnet/seat-a --follow --region eu-west-2` (and `seat-b`) for 15 minutes. All of these, else `run = false`:
+   - `PFP START ... keyIdx=standby`, `PFP STANDBY`;
+   - `PFP SOURCE kind=pool ok=true` and `kind=jupiter-v3 ok=true` (the first ~20 s after a start are `ok=false`: the pool average is warming up);
+   - `PFP DRYRUN` names every market the Mac posts, prices within a few tenths of a percent of the Mac's (`push/run/health-p0.json`);
+   - no `ALERT devnet-one`, few `PFP SKIP`, no run of `HTTP 429` / `403`.
+6. `live = true` on both seats, apply. Each makes its lookup table, its first transaction on chain: `PFP LUT ready`. They still post nothing (not in the set).
+
+## B. Change the set (admin, on the Mac; two steps, about a day each)
+The set takes one pending key at a time and a new key waits 216,000 slots (about 24 h). In this order there are **three live keys all the time**. The tool is `percolator-oracle-keeper` branch `aws/seat-standby-1225` (#600); without `--send` it only simulates and prints.
+```
+cd <checkout of that branch>; pnpm install --frozen-lockfile
+M=~/leanmig/svc/lean-devnet2/stack-manifest.public.json; K=~/leanmig/keys/stack-rw-devnet/push-admin.json
+npx tsx scripts/push-set.ts show --manifest $M                 # must be: 3 live keys, 0 ErU5.., 1 5zKb.., 2 F3Hi.., nothing pending
+# day 0: propose seat a at the free index 3. Nothing else changes.
+npx tsx scripts/push-set.ts add  --manifest $M --admin $K --idx 3 --key <A> [--send]
+# day 1: seat a in, Mac p2 out, seat b proposed: ONE transaction
+npx tsx scripts/push-set.ts swap --manifest $M --admin $K --out 2 --expect <A> --next-idx 2 --next-key <B> [--send]
+# day 2: seat b in, Mac p1 out
+npx tsx scripts/push-set.ts swap --manifest $M --admin $K --out 1 --expect <B> [--send]
+```
+After each swap: the seat logs `PFP SEATED` and `PFP LAND` within a minute; `show` says 3 live keys. Then stop the Mac pusher that lost its place (`launchctl bootout gui/$(id -u)/com.percolator.pushfeed2-p2`, later `-p1`) and take it off whatever tops up or watches it. A pending key lapses after 7 days: then `cancel`, `add` again.
+
+**The proof that it was worth it** (after day 2): stop Mac p0 for 5 minutes. Prices must go on (a `PFP LAND` on both seats, markets not stale in the app). Start p0 again.
+
+## Way back
+| When | Steps | Time |
+|---|---|---|
+| Before the first swap | `push-set.ts cancel --send`; `run = false`, apply. Nothing on chain changed | 2 min |
+| One seat is bad | Nothing is urgent: the other seat and p0 still make two. Fix it, one seat at a time (`image` of the seat) | - |
+| Both seats bad, Mac fine (AWS account, Region, sources refused from AWS): **prices have stopped** | `run = false` on both (if AWS answers; else stop nothing, a twin post is skipped by the program). On the Mac run the seat keys: in `push/`, keep `pusher-2.json` aside, copy `aws-seat-a.json` to `pusher-2.json` (and `-b` to `pusher-1.json`) under `keys/stack-rw-devnet`, start them again (`launchctl bootstrap gui/$(id -u) push/plists/com.percolator.pushfeed2-p2.plist`, and `-p1`). No chain change | 2 min |
+| Move the seats home for good | The same three commands with the Mac's old keys as the new ones (`add --idx 1 --key 5zKb..`, then `swap --out <index of seat> --expect ...`), restore the key files | 2 days, no gap |
+
+## What a user has with the Mac off (read in code, not tried)
+- **Stops:** new positions and adding to them on pool markets, and instant closes: the price servers (`devnet-price-1..3`) are on the Mac and there is no other order path. History and charts until the app points at the AWS indexer (step 4 of the first part).
+- **Works, with the AWS keeper live and these seats:** launching a market (no trading on it yet), closing by wallet in two presses ("Close with your wallet", then "Finish it myself" about 25 s later), deposit to an existing account, withdraw; liquidations and forced closes go on.
+- **With the AWS keeper DRY:** marks move only when a user's own transaction cranks; nobody is liquidated.
+- **Lost:** the guard keeper (a second pair of hands), and the price set's guardian key, which is only on the Mac: keep a copy elsewhere to pause or remove a key without it.
+
+## Cost a month, USD, without VAT (730 h; London list prices of 10 Dec)
+| Item, per seat | USD |
+|---|---:|
+| Fargate ARM 0.25 vCPU at 0.03725 an hour | 6.80 |
+| 1 GB at 0.00409 per GB-hour | 2.99 |
+| 1 public IPv4 | 3.65 |
+| **One seat / both** | **13.44 / 26.88** |
+
+With the running task (23 to 25) about **50 to 52**. Logs about 1 GB a month for both, inside the free 5 GB (**assumed**). Devnet SOL about 1.3 a seat a month; Helius up to about 3 M credits a seat a month (**assumed**).
+
+## What only a real start proves
+Jupiter (keyless) and the two free mainnet nodes answer from AWS addresses, and keep answering for days; Helius from AWS; 0.25 vCPU and 1 GB are enough; posts from London land inside the 75-slot window beside the Mac's; the websocket wake; a restarted seat (empty disk) finds every feed again and how long that takes; the alarms arrive.

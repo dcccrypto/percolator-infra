@@ -91,6 +91,38 @@ variable "mac_pubkeys" {
     error_message = "name the Mac's keys: without them nothing stops one from being used twice"
   }
 }
+# the admin and the guardian of the PushFeed price set (PushRoot on chain): held on the Mac, never on a seat
+variable "push_admin_pubkeys" {
+  type = list(string)
+  default = [
+    "CybhmHCCfYaevK86jkNZx7mYaZLWAdZ67VRxSoo2U5E5",
+    "892uruNC3UBK4qsztj5nKcD8HFh7HujYUbz8iBYvGQkJ",
+  ]
+}
+
+# the long-tail price seats (seats.tf), keys "a" and "b". pubkey: the PUBLIC address of the seat's new key. run=false: everything exists, no task.
+# live=false: the seat reads and logs and signs nothing. live=true: it also waits for its key to be in the set, then posts (the key needs SOL).
+variable "seats" {
+  type = map(object({
+    pubkey   = string
+    run      = optional(bool, false)
+    live     = optional(bool, false)
+    pool_key = optional(bool, false) # true: the parameter seat-<k>-pool-rpc-url holds a keyed mainnet url for the pool reads
+    image    = optional(string)      # this seat alone, to change one seat at a time; else seat_image
+  }))
+  default  = {}
+  nullable = false
+  validation {
+    condition     = alltrue([for k in keys(var.seats) : contains(["a", "b"], k)])
+    error_message = "two seats at most, a and b: the third is the Mac's"
+  }
+}
+variable "seat_image" {
+  type        = string
+  default     = ""
+  description = "the image of the price seats, name@sha256:... (the seat- tag of percolator-devnet-one)"
+}
+
 variable "gw_upstreams" {
   type        = string
   description = "keyless RPC endpoints of the gateway, in order (the Mac's value); the keyed one comes from Parameter Store"

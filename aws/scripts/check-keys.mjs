@@ -9,11 +9,14 @@ const here = (p) => new URL(p, import.meta.url).pathname;
 const [dir, vars = here("../devnet/variables.tf"), manifest = here("../../hosts/manifest/devnet2/stack-manifest.public.json")] = process.argv.slice(2);
 if (!dir) { console.error("usage: check-keys.mjs DIR"); process.exit(2); }
 const list = /variable "mac_pubkeys"[\s\S]*?default = \[([\s\S]*?)\]/.exec(readFileSync(vars, "utf8"));
-const deny = new Set([...(list?.[1] ?? "").matchAll(/"([1-9A-HJ-NP-Za-km-z]{32,44})"/g)].map((m) => m[1]));
+const addresses = (block) => [...(block?.[1] ?? "").matchAll(/"([1-9A-HJ-NP-Za-km-z]{32,44})"/g)].map((m) => m[1]);
+const deny = new Set(addresses(list));
 if (!deny.size) { console.error(`no mac_pubkeys found in ${vars}`); process.exit(2); }
+// the price set's admin and guardian never go up either
+for (const a of addresses(/variable "push_admin_pubkeys"[\s\S]*?default = \[([\s\S]*?)\]/.exec(readFileSync(vars, "utf8")))) deny.add(a);
 const admin = adminKeys(JSON.parse(readFileSync(manifest, "utf8"))), used = [];
 let bad = 0;
-for (const name of ["keeper-keypair", "pusher-keypair", "pushfeed-keypair"]) {
+for (const name of ["keeper-keypair", "pusher-keypair", "pushfeed-keypair", "seat-a-keypair", "seat-b-keypair"]) {
   const path = join(dir, name);
   if (!existsSync(path)) continue;
   const text = readFileSync(path, "utf8").trim(), why = refusal(text, { deny, admin, others: used });

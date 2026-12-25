@@ -15,6 +15,9 @@ env:
   # indexer: percolator-indexer#595 head (07653c2 + RiskController op 14 fills, "fast orders")
   KEEPER_SHA: a169991f0d5e069d2d08157a483d7c428b0e85c6
   INDEXER_SHA: 790af1aa664485e0563e55314d9d4c0b7c830427
+  # the price seats (aws/devnet/seats.tf) run the same image built with this keeper commit, so that moving the pushers never moves the launch keeper:
+  # percolator-oracle-keeper#600 = #599 (the Mac's pushers, woken and warmed) + standby
+  PUSHFEED_SHA: 20fe976da137e59d36973b492abe162e3a414c79
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -108,12 +111,20 @@ jobs:
         run: a=$(docker image inspect one:ci -f '{{.Architecture}}'); echo "image architecture $a, host $(uname -m)"; [ "$a" = arm64 ]
       - name: "smoke: as the Fargate task runs it (own users and secrets, restart alone, stop, database restore), fake RPC, nothing signs"
         run: bash images/devnet-one/smoke.sh one:ci "$PWD"
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-oracle-keeper, ref: "${{ env.PUSHFEED_SHA }}", path: src-pushfeed, persist-credentials: false }
+      - name: "the seat image: the same, with the keeper of the price seats"
+        run: |
+          rm -rf ctx/keeper && mv src-pushfeed ctx/keeper
+          docker build -f images/devnet-one/Dockerfile --build-arg "GIT_SHA=${{ github.sha }}" --build-arg "KEEPER_SHA=$PUSHFEED_SHA" --build-arg "INDEXER_SHA=$INDEXER_SHA" -t seat:ci ctx
+      - name: "smoke: a price seat stands by with a key outside the set (fake RPC, nothing signs)"
+        run: bash images/devnet-one/smoke-seat.sh seat:ci "$PWD"
       - name: keep the tested image (publishing pushes exactly this)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: docker save one:ci | gzip -1 > one-arm64.tar.gz
+        run: docker save one:ci | gzip -1 > one-arm64.tar.gz && docker save seat:ci | gzip -1 > seat-arm64.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        with: { name: "image-one-arm64", path: "one-arm64.tar.gz", retention-days: 2, if-no-files-found: error }
+        with: { name: "image-one-arm64", path: "*-arm64.tar.gz", retention-days: 2, if-no-files-found: error }
   publish:
     # the only job with a registry token; pushes the artifacts of the jobs above
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -142,3 +153,7 @@ jobs:
           name=ghcr.io/dcccrypto/percolator-devnet-one; docker tag "$src" "$name:${{ github.sha }}-arm64"; docker push "$name:${{ github.sha }}-arm64" | tee push.log
           d=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' push.log | tail -1); [ -n "$d" ] || { echo "no digest in the push output"; exit 1; }
           echo "- devnet-one arm64: \`$name@$d\`" >> "$GITHUB_STEP_SUMMARY"
+          gunzip -c images-in/seat-arm64.tar.gz | docker load > load.txt; src=$(sed -n 's/^Loaded image: //p' load.txt)
+          docker tag "$src" "$name:seat-${{ github.sha }}-arm64"; docker push "$name:seat-${{ github.sha }}-arm64" | tee push.log
+          d=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' push.log | tail -1); [ -n "$d" ] || { echo "no digest in the push output"; exit 1; }
+          echo "- price seat arm64 (seat_image): \`$name@$d\`" >> "$GITHUB_STEP_SUMMARY"
