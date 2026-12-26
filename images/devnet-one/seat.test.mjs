@@ -49,6 +49,8 @@ test("a seat is a gateway, the node shim, the price robot, the orders feed and o
   assert.equal(s.spec("orders").uid, s.spec("feed").uid);
   assert.equal(orders(s).markets, s.spec("feed").env.OF_MARKETS);
   assert.equal(s.spec("feed").env.OF_FEEDS, s.spec("pushfeed").env.PFP_USER_FEEDS_STATE);
+  // one file a post and none is ever removed: a full disk fails the post
+  assert.equal(s.spec("pushfeed").env.PFP_ARCHIVE_DIR, undefined);
   assert.equal(s.spec("feed").env.OF_RPC_URL, orders(s).rpc, "both read the chain through the shim");
   assert.equal(s.spec("shim").env.UP, "http://127.0.0.1:8821/orders");
   assert.match(s.spec("gateway").env.GW_LABEL_RATES, /orders=30,pushfeed=6/);
@@ -64,7 +66,14 @@ test("dry is dry: the robot does not sign, and the price server has no other ser
   const robot = build(t, env({ LIVE: "on" }));
   assert.ok(robot.spec("pushfeed").cmd.includes("--live"));
   assert.deepEqual(orders(robot).peers, orders(s).peers);
+  // and no caller can be another server: whoever holds the other keys of the set (the Mac does) proves nothing to a dry one
+  const set = [MAC0.pub, SEAT.pub, OTHER.pub], dryKeys = orders(s).keys;
+  assert.equal(dryKeys[1], SEAT.pub, "its own place");
+  assert.ok(!set.includes(dryKeys[0]) && !set.includes(dryKeys[2]) && dryKeys[0] !== dryKeys[2], "strangers in the other places");
+  for (const k of dryKeys) assert.match(k, /^[1-9A-HJ-NP-Za-km-z]{32,44}$/);
+  assert.deepEqual(orders(robot).keys.map((k, i) => i === 1 ? k : set.includes(k)), [false, SEAT.pub, false], "the robot's switch does not open the server");
   const server = build(t, env({ ORDERS: "live" }));
+  assert.deepEqual(orders(server).keys, set);
   assert.ok(!server.spec("pushfeed").cmd.includes("--live"));
   assert.deepEqual(orders(server).peers, PEERS.split(","));
   assert.equal(orders(server).idx, 1);
@@ -190,6 +199,9 @@ test("the saver's keyed node is a file; it has three nodes and the outsider two"
   const plain = build(t, main({ SAVER_RPC_URL: undefined, SAVER_NODES: "https://a.example,https://b.example,https://c.example" })).spec("saver");
   assert.equal(plain.env.LEAN_RPC_URL, "https://a.example");
   assert.equal(plain.env.LEAN_RPC_FALLBACKS, "https://b.example,https://c.example");
+  // the gateway's options after a url are not part of it: a node asked with them refuses
+  const opts = build(t, main({ SAVER_RPC_URL: "https://keyed.example/?api-key=saverkeysaverkey0123456789;rate=50;gpa=1" })).spec("saver");
+  assert.equal(readFileSync(opts.env.LEAN_RPC_URL_SECRET_FILE, "utf8"), "https://keyed.example/?api-key=saverkeysaverkey0123456789");
   assert.throws(() => build(t, main({ SAVER_RPC_URL: undefined })), /saver needs at least three nodes/);
   assert.throws(() => build(t, main({ OUTSIDER_NODES: "https://one.example" })), /outsider needs at least two nodes/);
 });
@@ -202,11 +214,17 @@ test("a saver that only writes its file is started again; the outsider's verdict
   write(90_000); assert.equal(alive(old), false, "it writes, and it has not looked for 90 s");
   write(90_000); assert.equal(alive({ startedAt: Date.now() }), true, "a start has its grace");
 
-  const s = build(t, main());
-  writeFileSync(s.spec("outsider").env.LEAN_HEALTH_FILE, JSON.stringify({ health: { code: 2, reasons: ["pool X has not been looked after for 90 s"] }, writtenAt: new Date().toISOString() }));
+  const verdict = (s) => writeFileSync(s.spec("outsider").env.LEAN_HEALTH_FILE, JSON.stringify({ health: { code: 2, reasons: ["pool X has not been looked after for 90 s"] }, writtenAt: new Date().toISOString() }));
+  const s = build(t, main({ LIVE: "on" }));
+  verdict(s);
   const now = Date.now();
   assert.deepEqual(s.notes(now), [], "not at once");
   assert.match(s.notes(now + 121_000).join(), /keeper has reported a fault for 2 min: pool X/);
+  // dry, code 2 is what the outsider says before the first market has a seat: an ALERT for it would hold the one process alarm on, and a later dead process would send no mail
+  const dry = build(t, main());
+  verdict(dry);
+  dry.notes(now);
+  assert.deepEqual(dry.notes(now + 121_000), []);
 });
 
 test("one apply never restarts both seats at once: seat b's service waits for seat a's", () => {

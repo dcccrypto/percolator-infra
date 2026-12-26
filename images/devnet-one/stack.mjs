@@ -5,7 +5,7 @@
 // KEEPER=saver runs the keeper of #612 (a saver with its own nodes, and the outsider that says whether it does its work) in place of the launch keeper.
 // ROLE=seat is another task from the same image: ONE home of one price key outside the Mac. Gateway, the node shim, the price robot (#610), the
 // orders feed, one price server (percolator-lean orders-server) and its tunnel; nothing else of the stack.
-import { createPrivateKey, createPublicKey } from "node:crypto";
+import { createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
 import { chmodSync, chownSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -267,7 +267,8 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     // Each has nodes of its own (not this task's gateway): one process, one worker a node, so one good node is enough.
     const k = signer("saver", "KEEPER_KEYPAIR", "KEEPER_PUBKEY");
     const nodes = (n) => (env[n] ?? "").split(",").map((u) => u.trim()).filter(Boolean);
-    const keyedFirst = (proc, name) => { const u = env[name]?.trim(); if (!u) return undefined; redacted(u); return secret(proc, "rpc.url", u); };
+    // without the options that the gateway takes after a url (";rate=50"): the saver asks the node itself
+    const keyedFirst = (proc, name) => { const u = env[name]?.trim().split(";")[0]; if (!u) return undefined; redacted(u); return secret(proc, "rpc.url", u); };
     const part = (proc, kind, keyedUrl, free, extra) => {
       if (free.length + (keyedUrl ? 1 : 0) < (kind === "saver" ? 3 : 2)) throw new Error(`the ${kind} needs at least ${kind === "saver" ? "three" : "two"} nodes`);
       const health = join(state(proc), "health.json"), [first, ...rest] = keyedUrl ? [undefined, ...free] : free;
@@ -356,7 +357,8 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
 
   if (!tunnel()) skipped.push("tunnel off (no TUNNEL_TOKEN): the indexer answers inside the task only");
 
-  const watch = watchWork({ keeperHealth: outsiderHealth ?? join(keeperData, "health.json"), keeperFaultMs: outsiderHealth ? 120_000 : 600_000, pusherHealth });
+  // dry, the outsider's code 2 is expected (no market with a seat yet): said in its own lines, never held on the one process alarm
+  const watch = watchWork({ keeperHealth: outsiderHealth ? (live.length ? outsiderHealth : undefined) : join(keeperData, "health.json"), keeperFaultMs: outsiderHealth ? 120_000 : 600_000, pusherHealth });
   setInterval(() => { void fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(8_000) }).then((r) => r.json()).then((h) => watch.indexer(h)).catch(() => {}); }, 60_000).unref();
   const notes = (now) => watch.notes(now);
 
@@ -394,7 +396,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
         ...base, PFP_TICK_MS: "10000", PFP_USER_FEEDS_MS: "3000", PFP_LAND_WAIT_MS: "5000", PFP_LOW_BALANCE_SOL: "0.3", ...free("PFP_"),
         PFP_TICK_PHASE_MS: phase, PFP_PROGRAM_ID: manifest.programs.push_feed.id, PFP_SET: manifest.singletons?.pushSet ?? "", PFP_CORE_PROGRAM: manifest.programs.percolator.id,
         PFP_RELAY_PROGRAM: manifest.programs.feed_relay.id, PFP_PROVIDERS: robotProviders, PFP_USER_FEEDS_STATE: feedsState, PFP_LUT_FILE: join(robotDir, "lut.json"),
-        PFP_ARCHIVE_DIR: join(robotDir, "archive"), PFP_HEALTH_FILE: health, PFP_KEYPAIR: f.keyFile, PFP_RPC_URL: gw("pushfeed"), PFP_EXPECT_GENESIS: manifest.genesisHash,
+        PFP_HEALTH_FILE: health, PFP_KEYPAIR: f.keyFile, PFP_RPC_URL: gw("pushfeed"), PFP_EXPECT_GENESIS: manifest.genesisHash,
       },
       refused, alive: fileFresh(health, 180_000), graceMs: 300_000, everyMs: 10_000, failures: 1,
     });
@@ -406,13 +408,15 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
       ready: httpOk(`http://127.0.0.1:${feedPort}/`), alive: httpOk(`http://127.0.0.1:${feedPort}/`), graceMs: 180_000, everyMs: 15_000, failures: 4,
     });
 
-    // the price server. Live: the three public names, so it finds the other two wherever they run. Dry: no other server, so it can put no second
-    // signature on anything and nothing can leave it; the app cannot reach it either until its name points at this task's tunnel
+    // the price server. Live: the three public names and the set's keys, so it finds the other two wherever they run. Dry: no other server to call, and
+    // strangers' keys in their two places, so whoever calls it as one of them (with a real key of the set, too) is refused and nothing gets two signatures
     const peers = orders === "live" ? need("ORDERS_PEERS").split(",").map((x) => x.trim()) : ["ws://127.0.0.1:1", "ws://127.0.0.1:1", "ws://127.0.0.1:1"];
     if (peers.length !== 3) throw new Error("ORDERS_PEERS names the three servers, in the set's order");
+    const stranger = () => base58(generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32));
+    const serverKeys = orders === "live" ? keys : keys.map((k, i) => (i === idx ? k : stranger()));
     const wsFree = env.ORDERS_WSS ?? "wss://api.devnet.solana.com";
     const cfg = file(join(cfgDir, "orders.json"), JSON.stringify({ idx, host: "127.0.0.1", port, peers, rpc: `http://127.0.0.1:${shimPort}`, wss: wsFree, wssKeyFile: wsKey, wssPaid: env.ORDERS_WSS_PAID,
-      feed: `http://127.0.0.1:${feedPort}`, markets, keys, keyFile: f.keyFile, via: "cf-connecting-ip" }), 0o444);
+      feed: `http://127.0.0.1:${feedPort}`, markets, keys: serverKeys, keyFile: f.keyFile, via: "cf-connecting-ip" }), 0o444);
     specs.push({
       name: "orders", uid: UID.pushfeed, cmd: [node, join(app, "orders/orders-server.mjs")], cwd: join(app, "orders"), after: ["shim", "feed"], stopPhase: 0,
       env: { ...base, CFG: cfg }, refused, alive: httpOk(`http://127.0.0.1:${port}/`, (b) => JSON.parse(b).slot !== undefined), graceMs: 120_000, everyMs: 15_000, failures: 4,

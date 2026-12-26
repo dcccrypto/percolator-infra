@@ -28,10 +28,27 @@ const file = (name, env) => writeFileSync(`${dir}/${name}`, Object.entries(env).
 file("seat", { ...common, ROLE: "seat", ORDERS: "dry", SEAT_IDX: "1", SET_KEYS: keys.map((k) => k.pub).join(","), PUSHFEED_PUBKEY: seat.pub, PUSHFEED_KEYPAIR: seat.text,
   DENY_PUBKEYS: key().pub, PFP_TICK_PHASE_MS: "3333", ROBOT_PROVIDERS: providers, FEED_PROVIDERS: providers, POOL_KEY_1: secrets.pool1, POOL_KEY_3: secrets.pool3,
   ORDERS_WS_KEY: secrets.ws, ORDERS_WSS: "ws://127.0.0.1:18898", ORDERS_WSS_PAID: "ws://127.0.0.1:18898/paid?api-key=" });
+writeFileSync(`${dir}/peer0`, keys[0].text);
+file("seat-live", { ...common, ROLE: "seat", ORDERS: "live", ORDERS_PEERS: "ws://127.0.0.1:1,ws://127.0.0.1:1,ws://127.0.0.1:1", SEAT_IDX: "1", SET_KEYS: keys.map((k) => k.pub).join(","), PUSHFEED_PUBKEY: seat.pub, PUSHFEED_KEYPAIR: seat.text,
+  DENY_PUBKEYS: key().pub, PFP_TICK_PHASE_MS: "3333", ROBOT_PROVIDERS: providers, FEED_PROVIDERS: providers, POOL_KEY_1: secrets.pool1, POOL_KEY_3: secrets.pool3,
+  ORDERS_WS_KEY: secrets.ws, ORDERS_WSS: "ws://127.0.0.1:18898", ORDERS_WSS_PAID: "ws://127.0.0.1:18898/paid?api-key=" });
 const keeper = key();
 file("saver", { ...common, KEEPER: "saver", KEEPER_KEYPAIR: keeper.text, KEEPER_PUBKEY: keeper.pub, KEEPER_KEYS: keeper.pub, LITESTREAM_GZ_B64: gz("dbs:\n  - path: /data/indexer/lean.sqlite\n    replica:\n      type: file\n      path: /tmp/replica\n"),
   SAVER_RPC_URL: `http://127.0.0.1:18898/?api-key=${secrets.saver}`, SAVER_NODES: "http://127.0.0.1:18898/b,http://127.0.0.1:18898/c", OUTSIDER_NODES: "http://127.0.0.1:18898/d,http://127.0.0.1:18898/e" });
 writeFileSync(`${dir}/hunt`, [seat.text, keeper.text, ...Object.values(secrets)].join("\n") + "\n");
+JS
+# calls the price server as server 1 of the set does (percolator-lean orders-server: x-peer, then a signature over the server's number)
+cat > "$T/peer.mjs" <<'JS'
+import { createPrivateKey, sign } from "node:crypto";
+import { readFileSync } from "node:fs";
+const seed = Buffer.from(JSON.parse(readFileSync(process.argv[2], "utf8")).slice(0, 32));
+const key = createPrivateKey({ key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]), format: "der", type: "pkcs8" });
+const w = new WebSocket("ws://127.0.0.1:24852/", { headers: { "x-peer": "0" } });
+const say = (x) => { console.log(x); process.exit(0); };
+let asked = false;
+w.onmessage = (e) => { const x = JSON.parse(String(e.data)); if (x.t !== "who") return; asked = true; w.send(JSON.stringify({ t: "iam", sig: sign(null, Buffer.from(`PLPEER1/0/1/${x.n}`), key).toString("base64") })); setTimeout(() => say("taken"), 3000); };
+w.onclose = () => say(asked ? "refused" : "closed before it asked");
+setTimeout(() => say("never asked"), 8000);
 JS
 node "$ROOT/images/devnet-one/fake-rpc.mjs" 18898 "$T/accounts.json" ws > "$T/rpc.log" 2>&1 & RPC=$!
 cleanup() { docker rm -f "$NAME" > /dev/null 2>&1 || true; kill "$RPC" 2>/dev/null || true; rm -rf "$T"; }
@@ -95,7 +112,13 @@ for who in 10001:pushfeed/keypair.json 10006:gateway/rpc.urls 10009:pushfeed/key
   docker exec -u "${who%%:*}:${who%%:*}" "$NAME" cat "/run/sup/secrets/${who#*:}" > /dev/null 2>&1 && fail "uid ${who%%:*} can read ${who#*:}"
 done
 echo "memory: $(docker stats --no-stream --format '{{.MemUsage}}' "$NAME")"
+# dry signs nothing with anybody: who holds a real key of the set is not taken as a server
+got=$(node "$T/peer.mjs" "$T/peer0"); [ "$got" = refused ] || fail "a dry price server and a caller with the set's key 0: $got"
 stop; seat_took=$took
+# the same caller at a live seat is taken, so the refusal above is the dry switch and not a bad caller
+run seat-live; up gateway shim pushfeed feed orders
+got=$(node "$T/peer.mjs" "$T/peer0"); [ "$got" = taken ] || fail "a live price server and a caller with the set's key 0: $got"
+stop
 
 # ---- the saver and the outsider ----
 run saver; up gateway saver outsider
