@@ -1,0 +1,11 @@
+{
+  "servers": ["https://devnet-price-1.percolator.trade/", "https://devnet-price-2.percolator.trade/", "https://devnet-price-3.percolator.trade/"],
+  "indexer": "https://devnet-indexer-aws.percolator.trade/health",
+  "rpc": "https://api.devnet.solana.com",
+  "wallets": [
+    { "name": "price key 0", "pubkey": "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", "minSol": 0.3 },
+    { "name": "price key 1", "pubkey": "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", "minSol": 0.3 },
+    { "name": "price key 2", "pubkey": "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", "minSol": 0.3 },
+    { "name": "AWS keeper", "pubkey": "BcHFvpdhvtvnnXhfaEJzbpoDeVfkqX3kighUbXk5uHaA", "minSol": 3 }
+  ]
+}

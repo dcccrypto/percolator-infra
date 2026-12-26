@@ -59,6 +59,45 @@ variable "pyth_pusher" {
   nullable = false # the closed dex reads Pyth's sponsored devnet feeds: not needed
 }
 
+# which keeper the main task runs. "launch": the launch keeper (beside the one on the Mac). "saver": the saver and the outsider of keeper#612,
+# which keep the pools' money and say whether savers do their work. live=false: either of them signs nothing.
+variable "keeper" {
+  type     = string
+  default  = "launch"
+  nullable = false
+  validation {
+    condition     = contains(["launch", "saver"], var.keeper)
+    error_message = "launch or saver"
+  }
+}
+variable "saver_keyed_node" {
+  type     = bool
+  default  = true
+  nullable = false # true: the parameter saver-rpc-url holds a keyed devnet url that only the saver uses, as its first node
+}
+# the saver's own nodes (with the keyed one: at least three), and the outsider's, which should be others than the saver's where it can
+variable "saver_nodes" {
+  type    = list(string)
+  default = ["https://devnet.rpcpool.com", "https://solana-devnet.api.onfinality.io/public"]
+  validation {
+    condition     = alltrue([for u in var.saver_nodes : startswith(u, "https://") && !can(regex("[?@]|api[-_]?key|[^/]/[A-Za-z0-9_-]{20,}", u))])
+    error_message = "keyless https urls only: a key never goes into a setting"
+  }
+}
+variable "outsider_nodes" {
+  type    = list(string)
+  default = ["https://api.devnet.solana.com", "https://devnet.rpcpool.com"]
+  validation {
+    condition     = length(var.outsider_nodes) >= 2 && alltrue([for u in var.outsider_nodes : startswith(u, "https://") && !can(regex("[?@]|api[-_]?key|[^/]/[A-Za-z0-9_-]{20,}", u))])
+    error_message = "two keyless https urls or more"
+  }
+}
+# the public addresses of the other keepers' keys (the Mac's saver and helper): the outsider counts what they and the AWS key do
+variable "watch_pubkeys" {
+  type    = list(string)
+  default = []
+}
+
 # the launch keeper on the Mac uses about 27 requests a minute of its 240
 variable "keeper_rpc_per_min" {
   type    = number
@@ -144,7 +183,7 @@ variable "log_days" {
 }
 variable "budget_usd" {
   type    = number
-  default = 60
+  default = 75 # main task about 23 USD, the rest about 2; price seats come later (RUNBOOK.md)
 }
 variable "alert_email" {
   type        = string
