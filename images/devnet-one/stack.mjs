@@ -134,6 +134,13 @@ export function watchRobot({ healthFile, live, born = Date.now() }) {
   };
 }
 
+/** The price server's own answer in one log line: what an operator can see of a seat whose public name does not point at it yet. */
+export function serverLine(h) {
+  if (!h) return "sup: price server does not answer";
+  const markets = h.markets ?? [], fresh = markets.filter((m) => m.priceAgeMs !== null && m.priceAgeMs < 30_000).length;
+  return `sup: price server slot=${h.slot} peers=${h.peers} markets=${markets.length} fresh=${fresh} websocket=${h.ws}`;
+}
+
 /** The price server of the seat, by its own answer: an old price for orders, or (live) no other server with it. */
 export function watchServer({ live, born = Date.now() }) {
   let fresh = born, met = born;
@@ -413,7 +420,8 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     if (!tunnel()) skipped.push("tunnel off (no TUNNEL_TOKEN): the price server answers inside the task only");
 
     const robot = watchRobot({ healthFile: health, live: live.length > 0 }), server = watchServer({ live: orders === "live" });
-    setInterval(() => { void fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(8_000) }).then((r) => r.json()).then((h) => server.see(h)).catch(() => {}); }, 30_000).unref();
+    let polls = 0;
+    setInterval(() => { void fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(8_000) }).then((r) => r.json()).catch(() => null).then((h) => { server.see(h); if (polls++ % 10 === 1) console.log(serverLine(h)); }); }, 30_000).unref();
     return { specs, secrets, skipped, notes: (now) => [...robot(now), ...server.notes(now)] };
   }
 }

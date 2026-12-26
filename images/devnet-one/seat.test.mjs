@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import * as stack from "./stack.mjs"; // as a namespace: on a head without these roles each test fails on its own behaviour
-const { base58, buildStack, SECRET_ENV, watchRobot, watchServer, saverAlive, providers } = stack;
+const { base58, buildStack, SECRET_ENV, watchRobot, watchServer, saverAlive, providers, serverLine } = stack;
 
 const key = () => {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -143,6 +143,11 @@ test("a price server with an old price, or (live) with no other server, or that 
   assert.equal(run(watchServer({ live: false, born: 0 }), 0, 30, { ...fresh, peers: 0 }), "", "dry: it has none by design");
   assert.equal(run(watchServer({ live: true, born: 0 }), 0, 30, { markets: [], peers: 1 }), "", "no market is no old price");
   assert.match(run(watchServer({ live: true, born: 0 }), 0, 30, null), /no fresh price/);
+});
+
+test("a seat says in one line what its price server sees", () => {
+  assert.equal(serverLine({ slot: "77", peers: 0, ws: "paid", markets: [{ id: "A", priceAgeMs: 900 }, { id: "B", priceAgeMs: null }, { id: "C", priceAgeMs: 45_000 }] }), "sup: price server slot=77 peers=0 markets=3 fresh=1 websocket=paid");
+  assert.equal(serverLine(null), "sup: price server does not answer");
 });
 
 // ---- the main task with KEEPER=saver ----
