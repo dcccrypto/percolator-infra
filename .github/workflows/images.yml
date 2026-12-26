@@ -14,7 +14,7 @@ env:
   # launch keeper: percolator-oracle-keeper#599 head (the launch keeper of #595 is in it); the Mac's frozen copy is this commit byte for byte
   KEEPER_SHA: a169991f0d5e069d2d08157a483d7c428b0e85c6
   # indexer: percolator-indexer#596 head
-  INDEXER_SHA: 70b2c3104e92e3595ceb8245cd624b632202475f
+  INDEXER_SHA: 66326597aef0787c183696d3f831ae90c71e8abc
   # saver and outsider (KEEPER=saver): percolator-oracle-keeper#612
   SAVER_SHA: e84724617de2ad2e85595fac2f6597a784215e76
   # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#610
