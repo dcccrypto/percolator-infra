@@ -83,8 +83,8 @@ run "running" {
     error_message = "a stuck process inside the task raises an alarm"
   }
   assert {
-    condition     = length(aws_budgets_budget.month) == 1 && aws_budgets_budget.month[0].limit_amount == "60" && !one(aws_budgets_budget.month[0].cost_types).include_credit && length(aws_budgets_budget.month[0].notification) == 3
-    error_message = "a 60 USD budget alert on usage before credits"
+    condition     = length(aws_budgets_budget.month) == 1 && aws_budgets_budget.month[0].limit_amount == "75" && !one(aws_budgets_budget.month[0].cost_types).include_credit && length(aws_budgets_budget.month[0].notification) == 3
+    error_message = "a 75 USD budget alert on usage before credits"
   }
 }
 
@@ -217,4 +217,50 @@ run "refuses_long_log_retention" {
   command = plan
   variables { log_days = 30 }
   expect_failures = [var.log_days]
+}
+
+# ---- the saver (keeper = "saver") -------------------------------------------------------------------------------------------------------------
+run "the_saver_and_the_outsider" {
+  command = apply
+  variables {
+    keeper        = "saver"
+    watch_pubkeys = ["3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E"]
+  }
+  assert {
+    condition     = toset([for s in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].secrets : s.name]) == toset(["KEEPER_KEYPAIR", "RPC_URLS", "SAVER_RPC_URL"])
+    error_message = "the saver's keyed node is a parameter"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "KEEPER"]) == "saver" && length(split(",", one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "SAVER_NODES"]))) == 2 && length(split(",", one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "OUTSIDER_NODES"]))) == 2 && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "KEEPER_KEYS"]) == "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd,3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E"
+    error_message = "three nodes for the saver with the keyed one, and the outsider counts every keeper's key"
+  }
+}
+run "refuses_a_saver_with_two_nodes" {
+  command = plan
+  variables {
+    keeper           = "saver"
+    saver_keyed_node = false
+  }
+  expect_failures = [terraform_data.ready]
+}
+run "refuses_a_keyed_saver_node_as_a_setting" {
+  command = plan
+  variables {
+    saver_nodes = ["https://devnet.helius-rpc.com/?api-key=not-a-real-key"]
+  }
+  expect_failures = [var.saver_nodes]
+}
+run "refuses_an_outsider_with_one_node" {
+  command = plan
+  variables {
+    outsider_nodes = ["https://api.devnet.solana.com"]
+  }
+  expect_failures = [var.outsider_nodes]
+}
+run "refuses_an_unknown_keeper" {
+  command = plan
+  variables {
+    keeper = "both"
+  }
+  expect_failures = [var.keeper]
 }

@@ -2,12 +2,13 @@
 // Everything comes from the environment the task definition sets; secrets arrive as env vars (ECS reads them from SSM Parameter Store),
 // are written to 0400 files of the one process that needs them, and are never handed on in an environment.
 // The least that starts it: the keeper's key and the keyed RPC url. No tunnel token = no tunnel; the price pushers are switches, both off.
+// KEEPER=saver runs the keeper of #612 (a saver with its own nodes, and the outsider that says whether it does its work) in place of the launch keeper.
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import { chmodSync, chownSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
-export const UID = { gateway: 10001, keeper: 10002, pusher: 10003, indexer: 10004, tunnel: 10005, pushfeed: 10006 };
+export const UID = { gateway: 10001, keeper: 10002, pusher: 10003, indexer: 10004, tunnel: 10005, pushfeed: 10006, saver: 10007, outsider: 10008 };
 const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 /** the options of the Mac's keyed upstream, for one that names none: without a rate the gateway gives it 1 request a second; and Helius devnet leaves
  *  accounts out of getProgramAccounts with no error, so lists are not simply asked of it (the gateway's gpaComplete puts them together) */
@@ -82,7 +83,7 @@ export const indexerAlive = (body) => {
 };
 
 /** Processes that run but do no work: said in the log (an e-mail), never restarted for it. */
-export function watchWork({ keeperHealth, pusherHealth, born = Date.now() }) {
+export function watchWork({ keeperHealth, pusherHealth, keeperFaultMs = 600_000, born = Date.now() }) {
   let upToDate = born, keeperBad = null;
   const json = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
   return {
@@ -91,13 +92,22 @@ export function watchWork({ keeperHealth, pusherHealth, born = Date.now() }) {
       const out = [];
       if (now - upToDate > 3_600_000) out.push("process=indexer has not been up to date for 60 min (still reading history, or stuck)");
       const k = json(keeperHealth)?.health;
-      if (k?.code >= 2) { keeperBad ??= now; if (now - keeperBad >= 600_000) out.push(`process=keeper has reported a fault for 10 min: ${String(k.reasons?.[0] ?? "").slice(0, 200)}`); } else keeperBad = null;
+      if (k?.code >= 2) { keeperBad ??= now; if (now - keeperBad >= keeperFaultMs) out.push(`process=keeper has reported a fault for ${keeperFaultMs / 60_000} min: ${String(k.reasons?.[0] ?? "").slice(0, 200)}`); } else keeperBad = null;
       const p = json(pusherHealth);
       if (p?.consecutiveFails >= 10) out.push(`process=pusher failed ${p.consecutiveFails} times in a row: ${String(p.lastError).slice(0, 200)}`);
       return out;
     },
   };
 }
+
+const readJson = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+
+/** The saver: its health file is written every 2 s by a timer, so the file alone does not show that it works; `sinceLookMs` does (keeper#612). */
+export const saverAlive = (path) => (p) => {
+  if (!fileFresh(path, 60_000)(p)) return false;
+  const h = readJson(path);
+  return !h || Date.parse(h.writtenAt) < p.startedAt || Date.now() - p.startedAt < 120_000 || !(h.health?.sinceLookMs >= 60_000);
+};
 
 // ---- the process table ----------------------------------------------------------------------------------------------------------------------
 /** Writes the files and returns { specs, secrets, notes }. `env` is the container's environment, `root` the writable root (tests use a temp dir). */
@@ -110,6 +120,8 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   const flag = (n) => { const v = env[n]?.trim() ?? "off"; if (v !== "on" && v !== "off") throw new Error(`${n} is on or off`); return v === "on"; };
   const live = flag("LIVE") ? ["--live"] : [];
   const skipped = [];
+  const keeperKind = env.KEEPER?.trim() || "launch";
+  if (keeperKind !== "launch" && keeperKind !== "saver") throw new Error("KEEPER is launch or saver");
 
   const secrets = [];
   const dir = (path, mode, uid) => { mkdirSync(path, { recursive: true }); chmodSync(path, mode); if (asRoot && uid !== undefined) chownSync(path, uid, uid); return path; };
@@ -127,7 +139,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     return path;
   };
   const state = (name) => dir(join(data, name), 0o700, UID[name]);
-  const keeperData = state("keeper"), indexerData = state("indexer");
+  const keeperData = keeperKind === "launch" ? state("keeper") : "", indexerData = state("indexer");
 
   const base = { PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin", HOME: tmp, TSX_DISABLE_CACHE: "1", NODE_NO_WARNINGS: "1" };
   const gw = (label) => `http://127.0.0.1:${env.GW_PORT ?? 8821}/${label}`;
@@ -172,20 +184,46 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   };
   const signing = { LEAN_CLUSTER: "devnet", LEAN_STACK_MANIFEST: manifestFile, LEAN_RPC_HOST_SCALE: "127.0.0.1=20" };
 
-  // the keeper of the public launch: no takeover portfolio, no money of ours, no journal. Another one runs on the Mac with its own key: a price or a
+  // the launch keeper (KEEPER=launch): no takeover portfolio, no money of ours, no journal. Another one runs on the Mac with its own key: a price or a
   // closing that both send lands once, the program refuses or ignores the second. No websocket here by default, so this one finds a price in its
   // next round (1 to 5 s), after the one that was told at once has moved the mark: it mostly watches while the other one works.
-  const k = signer("keeper", "KEEPER_KEYPAIR", "KEEPER_PUBKEY");
-  specs.push({
-    name: "keeper", uid: UID.keeper, cmd: [node, "--import", "tsx/esm", "src/lean-keeper.ts", ...live], cwd: join(app, "keeper"), after: ["gateway"], stopPhase: 0, stopMs: 25_000,
-    env: sentry("keeper", "lean-keeper\\.ts$", {
-      ...base, ...signing, LEAN_MANIFEST: manifestFile, LEAN_KEEPER: "launch", SVC_DIR: keeperData, LEAN_KEYPAIR: k.keyFile,
-      LEAN_RPC_URL: gw("keeper"), LEAN_RPC_FALLBACKS: "off", LEAN_RPC_PER_MIN: env.LEAN_RPC_PER_MIN ?? "240", LEAN_MAX_MARKETS: "250", LEAN_WS_URL: env.KEEPER_WS_URL?.trim() || "off",
-      LEAN_PAYER_WARN_SOL: "0.3", LEAN_PAYER_CRIT_SOL: "0.1", LEAN_KEEPER_NAME: "lean-keeper-rewrite",
-      LEAN_HEALTH_FILE: join(keeperData, "health.json"), LEAN_INFLIGHT_FILE: join(keeperData, "takeovers.json"),
-    }),
-    refused: k.refused, alive: fileFresh(join(keeperData, "health.json"), 180_000), graceMs: 300_000, everyMs: 10_000, failures: 1,
-  });
+  let outsiderHealth;
+  if (keeperKind === "saver") {
+    // keeper#612: the saver keeps the pools' money and signs with the AWS keeper's key; the outsider signs nothing and says whether savers do their work.
+    // Each has nodes of its own (not this task's gateway): one process, one worker a node, so one good node is enough.
+    const k = signer("saver", "KEEPER_KEYPAIR", "KEEPER_PUBKEY");
+    const nodes = (n) => (env[n] ?? "").split(",").map((u) => u.trim()).filter(Boolean);
+    // without the options that the gateway takes after a url (";rate=50"): the saver asks the node itself
+    const keyedFirst = (proc, name) => { const u = env[name]?.trim().split(";")[0]; if (!u) return undefined; redacted(u); return secret(proc, "rpc.url", u); };
+    const part = (proc, kind, keyedUrl, free, extra) => {
+      if (free.length + (keyedUrl ? 1 : 0) < (kind === "saver" ? 3 : 2)) throw new Error(`the ${kind} needs at least ${kind === "saver" ? "three" : "two"} nodes`);
+      const health = join(state(proc), "health.json"), [first, ...rest] = keyedUrl ? [undefined, ...free] : free;
+      specs.push({
+        name: proc, uid: UID[proc], cwd: join(app, "saver"), after: [], stopPhase: 0, stopMs: 10_000,
+        cmd: [node, "--import", `file://${join(app, "sup/env-from-file.mjs")}`, "--import", "tsx/esm", "src/lean-keeper.ts", ...(kind === "saver" ? live : [])],
+        env: sentry(proc, "lean-keeper\\.ts$", {
+          ...base, LEAN_KEEPER: kind, LEAN_CLUSTER: "devnet", LEAN_STACK_MANIFEST: manifestFile,
+          ...(keyedUrl ? { LEAN_RPC_URL_SECRET_FILE: keyedUrl } : { LEAN_RPC_URL: first }), LEAN_RPC_FALLBACKS: rest.join(","), LEAN_HEALTH_FILE: health, ...extra,
+        }),
+        ...(kind === "saver" ? { refused: k.refused, alive: saverAlive(health) } : { alive: fileFresh(health, 60_000) }), graceMs: 120_000, everyMs: 10_000, failures: 3,
+      });
+      return health;
+    };
+    part("saver", "saver", keyedFirst("saver", "SAVER_RPC_URL"), nodes("SAVER_NODES"), { LEAN_KEYPAIR: k.keyFile, LEAN_RPC_PER_MIN: env.LEAN_RPC_PER_MIN ?? "240", LEAN_FEE_MAX: env.LEAN_FEE_MAX ?? "100000", LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" });
+    outsiderHealth = part("outsider", "outsider", keyedFirst("outsider", "OUTSIDER_RPC_URL"), nodes("OUTSIDER_NODES"), { LEAN_WATCH_KEYS: need("KEEPER_KEYS"), LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" });
+  } else {
+    const k = signer("keeper", "KEEPER_KEYPAIR", "KEEPER_PUBKEY");
+    specs.push({
+      name: "keeper", uid: UID.keeper, cmd: [node, "--import", "tsx/esm", "src/lean-keeper.ts", ...live], cwd: join(app, "keeper"), after: ["gateway"], stopPhase: 0, stopMs: 25_000,
+      env: sentry("keeper", "lean-keeper\\.ts$", {
+        ...base, ...signing, LEAN_MANIFEST: manifestFile, LEAN_KEEPER: "launch", SVC_DIR: keeperData, LEAN_KEYPAIR: k.keyFile,
+        LEAN_RPC_URL: gw("keeper"), LEAN_RPC_FALLBACKS: "off", LEAN_RPC_PER_MIN: env.LEAN_RPC_PER_MIN ?? "240", LEAN_MAX_MARKETS: "250", LEAN_WS_URL: env.KEEPER_WS_URL?.trim() || "off",
+        LEAN_PAYER_WARN_SOL: "0.3", LEAN_PAYER_CRIT_SOL: "0.1", LEAN_KEEPER_NAME: "lean-keeper-rewrite",
+        LEAN_HEALTH_FILE: join(keeperData, "health.json"), LEAN_INFLIGHT_FILE: join(keeperData, "takeovers.json"),
+      }),
+      refused: k.refused, alive: fileFresh(join(keeperData, "health.json"), 180_000), graceMs: 300_000, everyMs: 10_000, failures: 1,
+    });
+  }
 
   // Pyth BTC, SOL, ETH: off unless switched on. The closed dex reads the feeds that Pyth sponsors on devnet.
   let pusherHealth;
@@ -247,13 +285,16 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   if (token) specs.push({ name: "tunnel", uid: UID.tunnel, cmd: [bin.cloudflared ?? "cloudflared", "tunnel", "--no-autoupdate", "run", "--token-file", secret("tunnel", "tunnel.token", token)], env: base, stopPhase: 0 });
   else skipped.push("tunnel off (no TUNNEL_TOKEN): the indexer answers inside the task only");
 
-  const watch = watchWork({ keeperHealth: join(keeperData, "health.json"), pusherHealth });
+  // dry, the outsider's code 2 is expected (no market with a seat yet): said in its own lines, never held on the one process alarm
+  const watch = watchWork({ keeperHealth: outsiderHealth ? (live.length ? outsiderHealth : undefined) : join(keeperData, "health.json"), keeperFaultMs: outsiderHealth ? 120_000 : 600_000, pusherHealth });
   setInterval(() => { void fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(8_000) }).then((r) => r.json()).then((h) => watch.indexer(h)).catch(() => {}); }, 60_000).unref();
   const notes = (now) => watch.notes(now);
 
   return { specs, secrets, notes, skipped };
+
 }
 
 /** The names of the environment variables that carry secrets: the entry point drops them as soon as the files are written. */
-export const SECRET_ENV = ["KEEPER_KEYPAIR", "PUSHER_KEYPAIR", "PUSHFEED_KEYPAIR", "HERMES_KEY", "TUNNEL_TOKEN", "RPC_URLS", "INDEXER_WS_URL", "SENTRY_DSN"];
+export const SECRET_ENV = ["KEEPER_KEYPAIR", "PUSHER_KEYPAIR", "PUSHFEED_KEYPAIR", "HERMES_KEY", "TUNNEL_TOKEN", "RPC_URLS", "INDEXER_WS_URL", "SENTRY_DSN",
+  "SAVER_RPC_URL", "OUTSIDER_RPC_URL"];
 export const readManifest = (path) => JSON.parse(readFileSync(path, "utf8"));
