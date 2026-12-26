@@ -163,6 +163,9 @@ test("KEEPER=saver runs the saver and the outsider instead of the launch keeper"
   const saver = s.spec("saver"), outsider = s.spec("outsider");
   assert.equal(saver.cwd, "/app/saver");
   assert.equal(saver.env.LEAN_KEEPER, "saver");
+  // its key is filled for days and its nodes are public: a node that invents work may not spend at the highest fee (keeper#612)
+  assert.equal(saver.env.LEAN_FEE_MAX, "100000");
+  assert.equal(build(t, main({ LEAN_FEE_MAX: "1000000" })).spec("saver").env.LEAN_FEE_MAX, "1000000");
   assert.equal(outsider.env.LEAN_KEEPER, "outsider");
   assert.equal(outsider.env.LEAN_KEYPAIR, undefined, "the outsider has no key");
   assert.equal(outsider.env.LEAN_WATCH_KEYS, `${KEEP.pub},${SAVE.pub}`);

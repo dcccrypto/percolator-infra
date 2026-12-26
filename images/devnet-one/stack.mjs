@@ -282,7 +282,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
       });
       return health;
     };
-    part("saver", "saver", keyedFirst("saver", "SAVER_RPC_URL"), nodes("SAVER_NODES"), { LEAN_KEYPAIR: k.keyFile, LEAN_RPC_PER_MIN: env.LEAN_RPC_PER_MIN ?? "240", LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" });
+    part("saver", "saver", keyedFirst("saver", "SAVER_RPC_URL"), nodes("SAVER_NODES"), { LEAN_KEYPAIR: k.keyFile, LEAN_RPC_PER_MIN: env.LEAN_RPC_PER_MIN ?? "240", LEAN_FEE_MAX: env.LEAN_FEE_MAX ?? "100000", LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" });
     outsiderHealth = part("outsider", "outsider", keyedFirst("outsider", "OUTSIDER_RPC_URL"), nodes("OUTSIDER_NODES"), { LEAN_WATCH_KEYS: need("KEEPER_KEYS"), LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" });
   } else {
     const k = signer("keeper", "KEEPER_KEYPAIR", "KEEPER_PUBKEY");
