@@ -1,5 +1,6 @@
-# Devnet on AWS London: ONE Fargate task with ONE container (images/devnet-one) that runs the launch keeper, the rpc-gateway, the indexer, its
-# database copy to S3 and the Cloudflare tunnel (price pushers: switches, off). No inbound rule, no NAT gateway, no load balancer.
+# Devnet on AWS London: ONE image (images/devnet-one). The main task runs a keeper (the launch keeper, or the saver and outsider), the rpc-gateway,
+# the indexer, its database copy to S3 and a Cloudflare tunnel; each price seat (seats.tf) is a task of its own. No inbound rule, no NAT gateway, no
+# load balancer.
 locals {
   prefix   = "percolator-devnet"
   region   = "eu-west-2"
@@ -21,6 +22,7 @@ locals {
     var.pyth_pusher ? { PUSHER_KEYPAIR = "pusher-keypair", HERMES_KEY = "hermes-key" } : {},
     var.sentry ? { SENTRY_DSN = "sentry-dsn" } : {},
     var.longtail_pushers ? { PUSHFEED_KEYPAIR = "pushfeed-keypair" } : {},
+    var.keeper == "saver" && var.saver_keyed_node ? { SAVER_RPC_URL = "saver-rpc-url" } : {},
   )
   secret_arns = { for k, n in local.secret_names : k => "arn:aws:ssm:${local.region}:${var.account_id}:parameter/${local.prefix}/${n}" }
 
@@ -49,6 +51,12 @@ locals {
     },
     var.pyth_pusher ? { PUSHER_PUBKEY = var.pusher_pubkey, PUSH_FEEDS = "BTC,SOL,ETH", PUSH_EVERY_MS = "30000" } : {},
     var.longtail_pushers ? merge({ PUSHFEED_PUBKEY = var.pushfeed_pubkey }, var.pushfeed_env) : {},
+    var.keeper == "saver" ? {
+      KEEPER         = "saver"
+      SAVER_NODES    = join(",", var.saver_nodes)
+      OUTSIDER_NODES = join(",", var.outsider_nodes)
+      KEEPER_KEYS    = join(",", concat([var.keeper_pubkey], var.watch_pubkeys))
+    } : {},
   )
 
   # everything Docker grants by default, except what the supervisor needs to give each process its own user and files (it keeps
@@ -62,7 +70,7 @@ locals {
     user                   = "0"
     readonlyRootFilesystem = true
     linuxParameters        = { capabilities = { drop = local.dropped_capabilities } }
-    stopTimeout            = 110 # keeper 25 s, indexer 15 s, database copy 30 s, gateway 20 s
+    stopTimeout            = 110 # keeper 25 s (saver 10), indexer 15 s, database copy 30 s, gateway 20 s
     environment            = [for k in sort(keys(local.environment)) : { name = k, value = local.environment[k] }]
     secrets                = [for k in sort(keys(local.secret_arns)) : { name = k, valueFrom = local.secret_arns[k] }]
     mountPoints = [
@@ -111,6 +119,10 @@ resource "terraform_data" "ready" {
     precondition {
       condition     = !var.run || var.alert_email != null
       error_message = "set alert_email (local.auto.tfvars): the alarms and the budget alert need somewhere to go."
+    }
+    precondition {
+      condition     = var.keeper != "saver" || length(var.saver_nodes) + (var.saver_keyed_node ? 1 : 0) >= 3
+      error_message = "the saver needs three nodes or more, of different providers."
     }
     precondition {
       condition     = !var.longtail_pushers || (can(local.m.programs.push_feed) && can(regex(local.address, var.pushfeed_pubkey)))

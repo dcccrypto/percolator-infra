@@ -59,6 +59,45 @@ variable "pyth_pusher" {
   nullable = false # the closed dex reads Pyth's sponsored devnet feeds: not needed
 }
 
+# which keeper the main task runs. "launch": the launch keeper (beside the one on the Mac). "saver": the saver and the outsider of keeper#612,
+# which keep the pools' money and say whether savers do their work. live=false: either of them signs nothing.
+variable "keeper" {
+  type     = string
+  default  = "launch"
+  nullable = false
+  validation {
+    condition     = contains(["launch", "saver"], var.keeper)
+    error_message = "launch or saver"
+  }
+}
+variable "saver_keyed_node" {
+  type     = bool
+  default  = true
+  nullable = false # true: the parameter saver-rpc-url holds a keyed devnet url that only the saver uses, as its first node
+}
+# the saver's own nodes (with the keyed one: at least three), and the outsider's, which should be others than the saver's where it can
+variable "saver_nodes" {
+  type    = list(string)
+  default = ["https://devnet.rpcpool.com", "https://solana-devnet.api.onfinality.io/public"]
+  validation {
+    condition     = alltrue([for u in var.saver_nodes : startswith(u, "https://") && !can(regex("[?@]|api[-_]?key|[^/]/[A-Za-z0-9_-]{20,}", u))])
+    error_message = "keyless https urls only: a key never goes into a setting"
+  }
+}
+variable "outsider_nodes" {
+  type    = list(string)
+  default = ["https://api.devnet.solana.com", "https://devnet.rpcpool.com"]
+  validation {
+    condition     = length(var.outsider_nodes) >= 2 && alltrue([for u in var.outsider_nodes : startswith(u, "https://") && !can(regex("[?@]|api[-_]?key|[^/]/[A-Za-z0-9_-]{20,}", u))])
+    error_message = "two keyless https urls or more"
+  }
+}
+# the public addresses of the other keepers' keys (the Mac's saver and helper): the outsider counts what they and the AWS key do
+variable "watch_pubkeys" {
+  type    = list(string)
+  default = []
+}
+
 # the launch keeper on the Mac uses about 27 requests a minute of its 240
 variable "keeper_rpc_per_min" {
   type    = number
@@ -100,23 +139,38 @@ variable "push_admin_pubkeys" {
   ]
 }
 
-# the long-tail price seats (seats.tf), keys "a" and "b". pubkey: the PUBLIC address of the seat's new key. run=false: everything exists, no task.
-# live=false: the seat reads and logs and signs nothing. live=true: it also waits for its key to be in the set, then posts (the key needs SOL).
+# the price seats (seats.tf), keys "a" and "b": each is ONE home of one key of the price set, outside the Mac: price robot, orders feed and price
+# server. a is the set's key 1, b its key 2 (the Mac keeps key 0). pubkey: that key's PUBLIC address. run=false: everything exists, no task.
+# live=false: the robot reads and logs and signs nothing. orders_live=false: the price server has no other server to sign with. One setting each.
 variable "seats" {
   type = map(object({
-    pubkey   = string
-    run      = optional(bool, false)
-    live     = optional(bool, false)
-    pool_key = optional(bool, false) # true: the parameter seat-<k>-pool-rpc-url holds a keyed mainnet url for the pool reads
-    # true: this seat signs with the key of a Mac price seat (one of movable_pubkeys) instead of a new one. No change on chain; stop that Mac pusher once this seat posts.
+    pubkey      = string
+    run         = optional(bool, false)
+    live        = optional(bool, false)
+    orders_live = optional(bool, false)
+    # true: this seat signs with the key of a Mac price seat (one of movable_pubkeys). No change on chain; the Mac's copy of that seat stops.
     moved_key = optional(bool, false)
-    image     = optional(string) # this seat alone, to change one seat at a time; else seat_image
+    tunnel    = optional(bool, false) # true: the parameter seat-<k>-tunnel-token exists
+    image     = optional(string)      # this seat alone, to change one seat at a time; else image
   }))
   default  = {}
   nullable = false
   validation {
     condition     = alltrue([for k in keys(var.seats) : contains(["a", "b"], k)])
     error_message = "two seats at most, a and b: the third is the Mac's"
+  }
+}
+# the keys of the price set on chain, in the set's order
+variable "set_pubkeys" {
+  type = list(string)
+  default = [
+    "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt",
+    "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2",
+    "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC",
+  ]
+  validation {
+    condition     = length(var.set_pubkeys) == 3 && length(distinct(var.set_pubkeys)) == 3
+    error_message = "three keys, in the set's order"
   }
 }
 # the Mac's price seats that may move here with their key (p1, p2; p0 stays, so that the two homes still differ). Every other Mac key stays refused.
@@ -127,10 +181,52 @@ variable "movable_pubkeys" {
     "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC",
   ]
 }
-variable "seat_image" {
-  type        = string
-  default     = ""
-  description = "the image of the price seats, name@sha256:... (the seat- tag of percolator-devnet-one)"
+# the three price servers' public names, in the set's order: where a LIVE server finds the other two
+variable "orders_peers" {
+  type    = list(string)
+  default = ["wss://devnet-price-1.percolator.trade", "wss://devnet-price-2.percolator.trade", "wss://devnet-price-3.percolator.trade"]
+  validation {
+    condition     = length(var.orders_peers) == 3 && alltrue([for u in var.orders_peers : can(regex("^wss://[a-z0-9.-]+$", u))])
+    error_message = "three keyless wss:// names, in the set's order"
+  }
+}
+variable "snap_url" {
+  type    = string
+  default = "" # the app's cached lists (/api/lean/snapshot): the price server knows seats made before it started
+}
+# the three providers of the tokens' pools (keeper#610), as JSON, for the robot and for the orders feed. A keyed entry names its key by
+# "key": "POOL_KEY_<n>" (the parameter seat-<k>-pool-key-<n>); the key itself is never in a setting. Calls a second are PER TASK (own address).
+variable "robot_providers" {
+  type    = string
+  default = <<-JSON
+    [{"url":"https://mainnet.helius-rpc.com/","header":"x-api-key","key":"POOL_KEY_1"},
+     {"url":"https://api.mainnet-beta.solana.com/","callsPerSecond":0.3},
+     {"url":"https://mainnet.helius-rpc.com/","header":"x-api-key","key":"POOL_KEY_3"}]
+  JSON
+  validation {
+    condition     = can(jsondecode(var.robot_providers)) && !can(regex("[?@]|api-key=|keyFile", var.robot_providers))
+    error_message = "a JSON list with no key in it"
+  }
+}
+variable "feed_providers" {
+  type    = string
+  default = <<-JSON
+    [{"url":"https://mainnet.helius-rpc.com/","header":"x-api-key","key":"POOL_KEY_1"},
+     {"url":"https://api.mainnet-beta.solana.com/","callsPerSecond":0.6},
+     {"url":"https://mainnet.helius-rpc.com/","header":"x-api-key","key":"POOL_KEY_3"}]
+  JSON
+  validation {
+    condition     = can(jsondecode(var.feed_providers)) && !can(regex("[?@]|api-key=|keyFile", var.feed_providers))
+    error_message = "a JSON list with no key in it"
+  }
+}
+variable "seat_cpu" {
+  type    = number
+  default = 256
+}
+variable "seat_memory" {
+  type    = number
+  default = 2048 # gateway, shim, robot, feed, price server and tunnel: about 0.8 GB on the Mac, and room for more sockets and tokens
 }
 
 variable "gw_upstreams" {
@@ -186,7 +282,7 @@ variable "log_days" {
 }
 variable "budget_usd" {
   type    = number
-  default = 60
+  default = 75 # main task about 23 USD, each price seat about 16, the rest about 2 (RUNBOOK.md, cost)
 }
 variable "alert_email" {
   type        = string

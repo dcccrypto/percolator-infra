@@ -10,14 +10,17 @@ on:
 permissions: { contents: read }
 env:
   LEAN_SHA: 2b0cf40cc16faf1382d5b158c14f11d4a229c5e5   # percolator-lean int/lean-1217 with #50 (paused markets) and #53 (heartbeat only after a full pass)
-  # the one-container image (images/devnet-one): the code of the test site on 25 Dec
-  # keeper: percolator-oracle-keeper#599 head (the launch keeper of #595 is in it); the Mac's frozen copy is this commit byte for byte
-  # indexer: percolator-indexer#595 head (07653c2 + RiskController op 14 fills, "fast orders")
+  # the one-container image (images/devnet-one)
+  # launch keeper: percolator-oracle-keeper#599 head (the launch keeper of #595 is in it); the Mac's frozen copy is this commit byte for byte
   KEEPER_SHA: a169991f0d5e069d2d08157a483d7c428b0e85c6
-  INDEXER_SHA: 790af1aa664485e0563e55314d9d4c0b7c830427
-  # the price seats (aws/devnet/seats.tf) run the same image built with this keeper commit, so that moving the pushers never moves the launch keeper:
-  # percolator-oracle-keeper branch rw/pushers-clock-warm: #599 (woken and warmed) + #602 (a price has the time of its trade or slot, also through the node chooser) + #600 (standby)
-  PUSHFEED_SHA: 77bfc79819bfcc1ffd184ac6523b552096095a8c
+  # indexer: percolator-indexer#596 head
+  INDEXER_SHA: 70b2c3104e92e3595ceb8245cd624b632202475f
+  # saver and outsider (KEEPER=saver): percolator-oracle-keeper#612
+  SAVER_SHA: 89952e7a07d501fe0ee029cb9fb9eacf880c805c
+  # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#610
+  PRICE_SHA: 2ebf56bd2d07ffa798750aa04bd31ef2c423316a
+  # price server of the price seats: percolator-lean#103
+  ORDERS_SHA: 7e0b17f1c5eaa4d0912c334e94e415eb51c0adf7
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -99,32 +102,36 @@ jobs:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with: { repository: dcccrypto/percolator-oracle-keeper, ref: "${{ env.KEEPER_SHA }}", path: src-keeper, persist-credentials: false }
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-oracle-keeper, ref: "${{ env.SAVER_SHA }}", path: src-saver, persist-credentials: false }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-oracle-keeper, ref: "${{ env.PRICE_SHA }}", path: src-price, persist-credentials: false }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with: { repository: dcccrypto/percolator-indexer, ref: "${{ env.INDEXER_SHA }}", path: src-indexer, persist-credentials: false }
-      - name: "build context = the two repos + gateway + supervisor"
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-lean, ref: "${{ env.ORDERS_SHA }}", path: src-lean, sparse-checkout: companions, persist-credentials: false }
+      - name: "build context = the repos + gateway + supervisor"
         run: |
-          mkdir -p ctx/gateway ctx/sup && mv src-keeper ctx/keeper && mv src-indexer ctx/indexer
+          # the saver and the price robot run on the launch keeper's installed packages
+          for d in src-saver src-price; do cmp src-keeper/pnpm-lock.yaml "$d/pnpm-lock.yaml"; diff -r src-keeper/vendor "$d/vendor"; done
+          mkdir -p ctx/gateway ctx/sup && mv src-keeper ctx/keeper && mv src-saver ctx/saver && mv src-price ctx/price && mv src-indexer ctx/indexer && mv src-lean/companions ctx/lean
+          cp images/devnet-one/shim.mjs ctx/lean/orders-server/shim.mjs
           cp images/rpc-gateway/gateway.mjs images/rpc-gateway/gpa-complete.mjs images/rpc-gateway/features.json ctx/gateway/
           cp images/devnet-one/main.mjs images/devnet-one/stack.mjs images/devnet-one/supervisor.mjs images/devnet-one/env-from-file.mjs ctx/sup/
           cp images/obs/obs.mjs ctx/
-          docker build -f images/devnet-one/Dockerfile --build-arg "GIT_SHA=${{ github.sha }}" --build-arg "KEEPER_SHA=$KEEPER_SHA" --build-arg "INDEXER_SHA=$INDEXER_SHA" -t one:ci ctx
+          args=(); for v in KEEPER_SHA INDEXER_SHA SAVER_SHA PRICE_SHA ORDERS_SHA; do args+=(--build-arg "$v=${!v}"); done
+          docker build -f images/devnet-one/Dockerfile --build-arg "GIT_SHA=${{ github.sha }}" "${args[@]}" -t one:ci ctx
       - name: the image is really arm64
         run: a=$(docker image inspect one:ci -f '{{.Architecture}}'); echo "image architecture $a, host $(uname -m)"; [ "$a" = arm64 ]
       - name: "smoke: as the Fargate task runs it (own users and secrets, restart alone, stop, database restore), fake RPC, nothing signs"
         run: bash images/devnet-one/smoke.sh one:ci "$PWD"
-      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
-        with: { repository: dcccrypto/percolator-oracle-keeper, ref: "${{ env.PUSHFEED_SHA }}", path: src-pushfeed, persist-credentials: false }
-      - name: "the seat image: the same, with the keeper of the price seats"
-        run: |
-          rm -rf ctx/keeper && mv src-pushfeed ctx/keeper
-          docker build -f images/devnet-one/Dockerfile --build-arg "GIT_SHA=${{ github.sha }}" --build-arg "KEEPER_SHA=$PUSHFEED_SHA" --build-arg "INDEXER_SHA=$INDEXER_SHA" -t seat:ci ctx
-      - name: "smoke: a price seat stands by with a key outside the set (fake RPC, nothing signs)"
-        run: bash images/devnet-one/smoke-seat.sh seat:ci "$PWD"
+      - name: "smoke: the same image as a price seat and with the saver keeper, everything dry (fake RPC, nothing signs)"
+        run: bash images/devnet-one/smoke-seat.sh one:ci "$PWD"
       - name: keep the tested image (publishing pushes exactly this)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        run: docker save one:ci | gzip -1 > one-arm64.tar.gz && docker save seat:ci | gzip -1 > seat-arm64.tar.gz
+        run: docker save one:ci | gzip -1 > one-arm64.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        with: { name: "image-one-arm64", path: "*-arm64.tar.gz", retention-days: 2, if-no-files-found: error }
+        with: { name: "image-one-arm64", path: "one-arm64.tar.gz", retention-days: 2, if-no-files-found: error }
   publish:
     # the only job with a registry token; pushes the artifacts of the jobs above
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -153,7 +160,3 @@ jobs:
           name=ghcr.io/dcccrypto/percolator-devnet-one; docker tag "$src" "$name:${{ github.sha }}-arm64"; docker push "$name:${{ github.sha }}-arm64" | tee push.log
           d=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' push.log | tail -1); [ -n "$d" ] || { echo "no digest in the push output"; exit 1; }
           echo "- devnet-one arm64: \`$name@$d\`" >> "$GITHUB_STEP_SUMMARY"
-          gunzip -c images-in/seat-arm64.tar.gz | docker load > load.txt; src=$(sed -n 's/^Loaded image: //p' load.txt)
-          docker tag "$src" "$name:seat-${{ github.sha }}-arm64"; docker push "$name:seat-${{ github.sha }}-arm64" | tee push.log
-          d=$(sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' push.log | tail -1); [ -n "$d" ] || { echo "no digest in the push output"; exit 1; }
-          echo "- price seat arm64 (seat_image): \`$name@$d\`" >> "$GITHUB_STEP_SUMMARY"

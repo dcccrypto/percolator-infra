@@ -2,13 +2,15 @@
 // Everything comes from the environment the task definition sets; secrets arrive as env vars (ECS reads them from SSM Parameter Store),
 // are written to 0400 files of the one process that needs them, and are never handed on in an environment.
 // The least that starts it: the keeper's key and the keyed RPC url. No tunnel token = no tunnel; the price pushers are switches, both off.
-// ROLE=seat is another task from the same image: ONE long-tail price seat (gateway + PushFeed pusher) with its own key, and nothing else of the stack.
+// KEEPER=saver runs the keeper of #612 (a saver with its own nodes, and the outsider that says whether it does its work) in place of the launch keeper.
+// ROLE=seat is another task from the same image: ONE home of one price key outside the Mac. Gateway, the node shim, the price robot (#610), the
+// orders feed, one price server (percolator-lean orders-server) and its tunnel; nothing else of the stack.
 import { createPrivateKey, createPublicKey } from "node:crypto";
 import { chmodSync, chownSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
-export const UID = { gateway: 10001, keeper: 10002, pusher: 10003, indexer: 10004, tunnel: 10005, pushfeed: 10006 };
+export const UID = { gateway: 10001, keeper: 10002, pusher: 10003, indexer: 10004, tunnel: 10005, pushfeed: 10006, saver: 10007, outsider: 10008, shim: 10009 };
 const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 /** the options of the Mac's keyed upstream, for one that names none: without a rate the gateway gives it 1 request a second; and Helius devnet leaves
  *  accounts out of getProgramAccounts with no error, so lists are not simply asked of it (the gateway's gpaComplete puts them together) */
@@ -83,7 +85,7 @@ export const indexerAlive = (body) => {
 };
 
 /** Processes that run but do no work: said in the log (an e-mail), never restarted for it. */
-export function watchWork({ keeperHealth, pusherHealth, born = Date.now() }) {
+export function watchWork({ keeperHealth, pusherHealth, keeperFaultMs = 600_000, born = Date.now() }) {
   let upToDate = born, keeperBad = null;
   const json = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
   return {
@@ -92,7 +94,7 @@ export function watchWork({ keeperHealth, pusherHealth, born = Date.now() }) {
       const out = [];
       if (now - upToDate > 3_600_000) out.push("process=indexer has not been up to date for 60 min (still reading history, or stuck)");
       const k = json(keeperHealth)?.health;
-      if (k?.code >= 2) { keeperBad ??= now; if (now - keeperBad >= 600_000) out.push(`process=keeper has reported a fault for 10 min: ${String(k.reasons?.[0] ?? "").slice(0, 200)}`); } else keeperBad = null;
+      if (k?.code >= 2) { keeperBad ??= now; if (now - keeperBad >= keeperFaultMs) out.push(`process=keeper has reported a fault for ${keeperFaultMs / 60_000} min: ${String(k.reasons?.[0] ?? "").slice(0, 200)}`); } else keeperBad = null;
       const p = json(pusherHealth);
       if (p?.consecutiveFails >= 10) out.push(`process=pusher failed ${p.consecutiveFails} times in a row: ${String(p.lastError).slice(0, 200)}`);
       return out;
@@ -100,12 +102,21 @@ export function watchWork({ keeperHealth, pusherHealth, born = Date.now() }) {
   };
 }
 
-/** A price seat: a seat that stops counting is silent until the other home dies, so it is said while both still work. */
-export function watchSeat({ healthFile, live, born = Date.now() }) {
+const readJson = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
+
+/** The saver: its health file is written every 2 s by a timer, so the file alone does not show that it works; `sinceLookMs` does (keeper#612). */
+export const saverAlive = (path) => (p) => {
+  if (!fileFresh(path, 60_000)(p)) return false;
+  const h = readJson(path);
+  return !h || Date.parse(h.writtenAt) < p.startedAt || Date.now() - p.startedAt < 120_000 || !(h.health?.sinceLookMs >= 60_000);
+};
+
+/** A price seat: a robot that stops counting is silent until the other home dies, so it is said while both still work. */
+export function watchRobot({ healthFile, live, born = Date.now() }) {
   let landed = born, priced = born, serving = born, count = 0, seated = false;
   return (now) => {
-    let h;
-    try { h = JSON.parse(readFileSync(healthFile, "utf8")); } catch { return []; }
+    const h = readJson(healthFile);
+    if (!h) return now - born >= 600_000 ? ["process=pushfeed has written no health for 10 min"] : [];
     const out = [], markets = Object.values(h.markets ?? {});
     const hasKey = h.keyIdx !== null && h.keyIdx !== undefined;
     if (hasKey) seated = true;
@@ -118,9 +129,41 @@ export function watchSeat({ healthFile, live, born = Date.now() }) {
     count = h.txLanded;
     if (now - priced >= 600_000) out.push(`process=pushfeed has read no price for 10 min (${markets.length} markets): ${String(h.lastError ?? "").slice(0, 200)}`);
     if (now - landed >= 600_000) out.push(`process=pushfeed has landed no price for 10 min: ${String(h.lastError ?? "").slice(0, 200)}`);
-    if (h.payerLow) out.push("process=pushfeed the seat's key is low on SOL");
+    if (h.payerLow) out.push("process=pushfeed the price key is low on SOL");
     return out;
   };
+}
+
+/** The price server of the seat, by its own answer: an old price for orders, or (live) no other server with it. */
+export function watchServer({ live, born = Date.now() }) {
+  let fresh = born, met = born;
+  return { see(h, now = Date.now()) {
+    if (!h) return;
+    if (!h.markets?.length || h.markets.some((m) => m.priceAgeMs !== null && m.priceAgeMs < 30_000)) fresh = now;
+    if (!live || h.peers >= 1) met = now;
+  }, notes(now) {
+    const out = [];
+    if (now - fresh >= 300_000) out.push("process=orders has had no fresh price for any market for 5 min");
+    if (now - met >= 300_000) out.push("process=orders has had no other price server with it for 5 min: no order can fill through it");
+    return out;
+  } };
+}
+
+/**
+ * The three providers of the tokens' pools (keeper#610, lean/price/settings.ts), from a template of the settings: an entry names its key by the
+ * name of a secret ("key": "POOL_KEY_1"), which becomes a file of the robot's user. No key is ever in the template or in a url.
+ */
+export function providers(template, secretFile) {
+  let list;
+  try { list = JSON.parse(template); } catch { throw new Error("the providers setting is not JSON"); }
+  if (!Array.isArray(list) || list.length !== 3) throw new Error("the providers setting needs exactly three entries");
+  return JSON.stringify(list.map((p) => {
+    if (p.keyFile !== undefined) throw new Error("a providers setting names a key by `key`, never by `keyFile`");
+    const { key, ...rest } = p;
+    if (key === undefined) return rest;
+    if (!/^POOL_KEY_[1-9]$/.test(key)) throw new Error("a provider's `key` is POOL_KEY_<n>");
+    return { ...rest, keyFile: secretFile(key) };
+  }));
 }
 
 // ---- the process table ----------------------------------------------------------------------------------------------------------------------
@@ -137,6 +180,8 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   const role = env.ROLE?.trim() || "all";
   if (role !== "all" && role !== "seat") throw new Error("ROLE is all or seat");
   const seat = role === "seat";
+  const keeperKind = env.KEEPER?.trim() || "launch";
+  if (keeperKind !== "launch" && keeperKind !== "saver") throw new Error("KEEPER is launch or saver");
 
   const secrets = [];
   const dir = (path, mode, uid) => { mkdirSync(path, { recursive: true }); chmodSync(path, mode); if (asRoot && uid !== undefined) chownSync(path, uid, uid); return path; };
@@ -154,7 +199,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     return path;
   };
   const state = (name) => dir(join(data, name), 0o700, UID[name]);
-  const keeperData = seat ? "" : state("keeper"), indexerData = seat ? "" : state("indexer");
+  const keeperData = !seat && keeperKind === "launch" ? state("keeper") : "", indexerData = seat ? "" : state("indexer");
 
   const base = { PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin", HOME: tmp, TSX_DISABLE_CACHE: "1", NODE_NO_WARNINGS: "1" };
   const gw = (label) => `http://127.0.0.1:${env.GW_PORT ?? 8821}/${label}`;
@@ -181,7 +226,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     name: "gateway", uid: UID.gateway, cmd: [node, join(app, "gateway/gateway.mjs")], cwd: app, stopPhase: 3,
     env: sentry("gateway", "gateway\\.mjs$", {
       ...base, GW_PORT: gwPort, GW_UPSTREAMS: need("GW_UPSTREAMS"), GW_RATE: env.GW_RATE ?? "1.9", GW_METHOD_RATE: env.GW_METHOD_RATE ?? "40", GW_BURST_CAP: "20", GW_GPA_RATE: "0.4",
-      GW_INFLIGHT: "24", GW_SOCKETS: "16", GW_DEADLINE_MS: "30000", GW_ACCT_MAX: "600", GW_SEND_FAILOVER: "1", GW_LABEL_RATES: "keeper=20,indexer=8,pusher=8,pushfeed=6", ...keyed,
+      GW_INFLIGHT: "24", GW_SOCKETS: "16", GW_DEADLINE_MS: "30000", GW_ACCT_MAX: "600", GW_SEND_FAILOVER: "1", GW_LABEL_RATES: seat ? "orders=30,pushfeed=6" : "keeper=20,indexer=8,pusher=8,pushfeed=6", ...keyed,
     }),
     ready: httpOk(`http://127.0.0.1:${gwPort}/health`, (_b, s) => s === 200), alive: httpOk(`http://127.0.0.1:${gwPort}/health`, (_b, s) => s === 200),
     graceMs: 30_000, everyMs: 15_000, failures: 4,
@@ -198,56 +243,53 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     return { refused: why, keyFile: secret(proc, "keypair.json", text) };
   };
   const signing = { LEAN_CLUSTER: "devnet", LEAN_STACK_MANIFEST: manifestFile, LEAN_RPC_HOST_SCALE: "127.0.0.1=20" };
-
-  // long-tail prices (PushFeed): off unless switched on. A price needs two of the three signers that the set on chain names.
-  const pushfeed = () => {
-    if (!manifest.programs?.push_feed) throw new Error("PUSHFEED=on but the manifest names no push_feed program");
-    const data_ = state("pushfeed"), policy = dir(join(data_, "policy"), 0o700, UID.pushfeed), health = join(data_, "health.json");
-    const f = signer("pushfeed", "PUSHFEED_KEYPAIR", "PUSHFEED_PUBKEY");
-    const own = Object.fromEntries(Object.entries(env).filter(([n]) => n.startsWith("PFP_")));
-    // a seat only: waits for its place in the set instead of exiting, is woken by the keyed websocket like the first home's (a new token is priced in
-    // about a second), and may read the pools through a keyed mainnet url. Both urls are files, read in-process (env-from-file.mjs).
-    const more = {}, shim = [];
-    if (seat) {
-      more.PFP_STANDBY = "1";
-      if (rpcUrls) Object.assign(more, { PFP_WS_WAKE: "1", PFP_WARM: "1", PFP_WS_URL_SECRET_FILE: secret("pushfeed", "ws.url", wsOf(rpcUrls)) });
-      const pool = env.POOL_RPC_URL?.trim();
-      if (pool) { redacted(pool.split("|")[0]); more.PFP_POOL_RPC_URL_SECRET_FILE = secret("pushfeed", "pool.url", pool); }
-      shim.push("--import", `file://${join(app, "sup/env-from-file.mjs")}`);
-    }
-    specs.push({
-      name: "pushfeed", uid: UID.pushfeed, cmd: [node, ...shim, "--import", "tsx/esm", "src/lean-pushfeed-pusher.ts", ...live], cwd: join(app, "keeper"), after: ["gateway"], stopPhase: 0,
-      env: {
-        ...base, PFP_PROGRAM_ID: manifest.programs.push_feed.id, PFP_SET: manifest.singletons?.pushSet ?? "", PFP_CORE_PROGRAM: manifest.programs.percolator?.id ?? "",
-        PFP_RELAY_PROGRAM: manifest.programs.feed_relay?.id ?? "", PFP_USER_FEEDS: "1", PFP_TICK_MS: "10000", PFP_LAND_WAIT_MS: "5000", PFP_LOW_BALANCE_SOL: seat ? "0.2" : "0.05",
-        PFP_POOL_RPC_URL: "https://api.mainnet-beta.solana.com,https://solana-rpc.publicnode.com|10", PFP_POLICY_DIR: policy, PFP_USER_FEEDS_STATE: join(data_, "user-feeds.json"), PFP_LUT_FILE: join(data_, "lut.json"), PFP_ARCHIVE_DIR: join(data_, "archive"),
-        PFP_SOURCE_CACHE_DIR: join(data_, "source-cache"), ...own, ...more, PFP_KEYPAIR: f.keyFile, PFP_RPC_URL: gw("pushfeed"), PFP_EXPECT_GENESIS: manifest.genesisHash,
-        ...(env.HERMES_KEY ? { HERMES_KEY_FILE: secret("pushfeed", "hermes.key", env.HERMES_KEY.trim()) } : {}), PFP_HEALTH_FILE: health,
-      },
-      refused: f.refused, alive: fileFresh(health, 180_000), graceMs: 300_000, everyMs: 10_000, failures: 1,
-    });
-    return health;
+  const tunnel = () => {
+    const token = env.TUNNEL_TOKEN?.trim();
+    if (token) specs.push({ name: "tunnel", uid: UID.tunnel, cmd: [bin.cloudflared ?? "cloudflared", "tunnel", "--no-autoupdate", "run", "--token-file", secret("tunnel", "tunnel.token", token)], env: base, stopPhase: 0 });
+    return !!token;
   };
+  if (seat) return buildSeat();
 
-  if (seat) {
-    const health = pushfeed();
-    return { specs, secrets, skipped, notes: watchSeat({ healthFile: health, live: live.length > 0 }) };
-  }
 
-  // the keeper of the public launch: no takeover portfolio, no money of ours, no journal. Another one runs on the Mac with its own key: a price or a
+  // the launch keeper (KEEPER=launch): no takeover portfolio, no money of ours, no journal. Another one runs on the Mac with its own key: a price or a
   // closing that both send lands once, the program refuses or ignores the second. No websocket here by default, so this one finds a price in its
   // next round (1 to 5 s), after the one that was told at once has moved the mark: it mostly watches while the other one works.
-  const k = signer("keeper", "KEEPER_KEYPAIR", "KEEPER_PUBKEY");
-  specs.push({
-    name: "keeper", uid: UID.keeper, cmd: [node, "--import", "tsx/esm", "src/lean-keeper.ts", ...live], cwd: join(app, "keeper"), after: ["gateway"], stopPhase: 0, stopMs: 25_000,
-    env: sentry("keeper", "lean-keeper\\.ts$", {
-      ...base, ...signing, LEAN_MANIFEST: manifestFile, LEAN_KEEPER: "launch", SVC_DIR: keeperData, LEAN_KEYPAIR: k.keyFile,
-      LEAN_RPC_URL: gw("keeper"), LEAN_RPC_FALLBACKS: "off", LEAN_RPC_PER_MIN: env.LEAN_RPC_PER_MIN ?? "240", LEAN_MAX_MARKETS: "250", LEAN_WS_URL: env.KEEPER_WS_URL?.trim() || "off",
-      LEAN_PAYER_WARN_SOL: "0.3", LEAN_PAYER_CRIT_SOL: "0.1", LEAN_KEEPER_NAME: "lean-keeper-rewrite",
-      LEAN_HEALTH_FILE: join(keeperData, "health.json"), LEAN_INFLIGHT_FILE: join(keeperData, "takeovers.json"),
-    }),
-    refused: k.refused, alive: fileFresh(join(keeperData, "health.json"), 180_000), graceMs: 300_000, everyMs: 10_000, failures: 1,
-  });
+  let outsiderHealth;
+  if (keeperKind === "saver") {
+    // keeper#612: the saver keeps the pools' money and signs with the AWS keeper's key; the outsider signs nothing and says whether savers do their work.
+    // Each has nodes of its own (not this task's gateway): one process, one worker a node, so one good node is enough.
+    const k = signer("saver", "KEEPER_KEYPAIR", "KEEPER_PUBKEY");
+    const nodes = (n) => (env[n] ?? "").split(",").map((u) => u.trim()).filter(Boolean);
+    const keyedFirst = (proc, name) => { const u = env[name]?.trim(); if (!u) return undefined; redacted(u); return secret(proc, "rpc.url", u); };
+    const part = (proc, kind, keyedUrl, free, extra) => {
+      if (free.length + (keyedUrl ? 1 : 0) < (kind === "saver" ? 3 : 2)) throw new Error(`the ${kind} needs at least ${kind === "saver" ? "three" : "two"} nodes`);
+      const health = join(state(proc), "health.json"), [first, ...rest] = keyedUrl ? [undefined, ...free] : free;
+      specs.push({
+        name: proc, uid: UID[proc], cwd: join(app, "saver"), after: [], stopPhase: 0, stopMs: 10_000,
+        cmd: [node, "--import", `file://${join(app, "sup/env-from-file.mjs")}`, "--import", "tsx/esm", "src/lean-keeper.ts", ...(kind === "saver" ? live : [])],
+        env: sentry(proc, "lean-keeper\\.ts$", {
+          ...base, LEAN_KEEPER: kind, LEAN_CLUSTER: "devnet", LEAN_STACK_MANIFEST: manifestFile,
+          ...(keyedUrl ? { LEAN_RPC_URL_SECRET_FILE: keyedUrl } : { LEAN_RPC_URL: first }), LEAN_RPC_FALLBACKS: rest.join(","), LEAN_HEALTH_FILE: health, ...extra,
+        }),
+        ...(kind === "saver" ? { refused: k.refused, alive: saverAlive(health) } : { alive: fileFresh(health, 60_000) }), graceMs: 120_000, everyMs: 10_000, failures: 3,
+      });
+      return health;
+    };
+    part("saver", "saver", keyedFirst("saver", "SAVER_RPC_URL"), nodes("SAVER_NODES"), { LEAN_KEYPAIR: k.keyFile, LEAN_RPC_PER_MIN: env.LEAN_RPC_PER_MIN ?? "240", LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" });
+    outsiderHealth = part("outsider", "outsider", keyedFirst("outsider", "OUTSIDER_RPC_URL"), nodes("OUTSIDER_NODES"), { LEAN_WATCH_KEYS: need("KEEPER_KEYS"), LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" });
+  } else {
+    const k = signer("keeper", "KEEPER_KEYPAIR", "KEEPER_PUBKEY");
+    specs.push({
+      name: "keeper", uid: UID.keeper, cmd: [node, "--import", "tsx/esm", "src/lean-keeper.ts", ...live], cwd: join(app, "keeper"), after: ["gateway"], stopPhase: 0, stopMs: 25_000,
+      env: sentry("keeper", "lean-keeper\\.ts$", {
+        ...base, ...signing, LEAN_MANIFEST: manifestFile, LEAN_KEEPER: "launch", SVC_DIR: keeperData, LEAN_KEYPAIR: k.keyFile,
+        LEAN_RPC_URL: gw("keeper"), LEAN_RPC_FALLBACKS: "off", LEAN_RPC_PER_MIN: env.LEAN_RPC_PER_MIN ?? "240", LEAN_MAX_MARKETS: "250", LEAN_WS_URL: env.KEEPER_WS_URL?.trim() || "off",
+        LEAN_PAYER_WARN_SOL: "0.3", LEAN_PAYER_CRIT_SOL: "0.1", LEAN_KEEPER_NAME: "lean-keeper-rewrite",
+        LEAN_HEALTH_FILE: join(keeperData, "health.json"), LEAN_INFLIGHT_FILE: join(keeperData, "takeovers.json"),
+      }),
+      refused: k.refused, alive: fileFresh(join(keeperData, "health.json"), 180_000), graceMs: 300_000, everyMs: 10_000, failures: 1,
+    });
+  }
 
   // Pyth BTC, SOL, ETH: off unless switched on. The closed dex reads the feeds that Pyth sponsors on devnet.
   let pusherHealth;
@@ -266,8 +308,24 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     });
   } else skipped.push("pusher off (PYTH_PUSHER=off)");
 
-  if (flag("PUSHFEED")) pushfeed();
-  else skipped.push("pushfeed off (PUSHFEED=off)");
+  // long-tail prices (PushFeed): off unless switched on. A price needs two of the three signers that the set on chain names; an AWS key is none of them yet.
+  if (flag("PUSHFEED")) {
+    if (!manifest.programs?.push_feed) throw new Error("PUSHFEED=on but the manifest names no push_feed program");
+    const data_ = state("pushfeed"), policy = dir(join(data_, "policy"), 0o700, UID.pushfeed);
+    const f = signer("pushfeed", "PUSHFEED_KEYPAIR", "PUSHFEED_PUBKEY");
+    const own = Object.fromEntries(Object.entries(env).filter(([n]) => n.startsWith("PFP_")));
+    specs.push({
+      name: "pushfeed", uid: UID.pushfeed, cmd: [node, "--import", "tsx/esm", "src/lean-pushfeed-pusher.ts", ...live], cwd: join(app, "keeper"), after: ["gateway"], stopPhase: 0,
+      env: {
+        ...base, PFP_PROGRAM_ID: manifest.programs.push_feed.id, PFP_SET: manifest.singletons?.pushSet ?? "", PFP_CORE_PROGRAM: manifest.programs.percolator?.id ?? "",
+        PFP_RELAY_PROGRAM: manifest.programs.feed_relay?.id ?? "", PFP_USER_FEEDS: "1", PFP_TICK_MS: "10000", PFP_LAND_WAIT_MS: "5000", PFP_LOW_BALANCE_SOL: "0.05",
+        PFP_POOL_RPC_URL: "https://api.mainnet-beta.solana.com,https://solana-rpc.publicnode.com|10", PFP_POLICY_DIR: policy, PFP_USER_FEEDS_STATE: join(data_, "user-feeds.json"), PFP_LUT_FILE: join(data_, "lut.json"), PFP_ARCHIVE_DIR: join(data_, "archive"),
+        PFP_SOURCE_CACHE_DIR: join(data_, "source-cache"), ...own, PFP_KEYPAIR: f.keyFile, PFP_RPC_URL: gw("pushfeed"), PFP_EXPECT_GENESIS: manifest.genesisHash,
+        ...(env.HERMES_KEY ? { HERMES_KEY_FILE: secret("pushfeed", "hermes.key", env.HERMES_KEY.trim()) } : {}), PFP_HEALTH_FILE: join(data_, "health.json"),
+      },
+      refused: f.refused,
+    });
+  } else skipped.push("pushfeed off (PUSHFEED=off)");
 
   // indexer and its database copy. The indexer and the copy start only after the restore: an empty database must never replace the copy.
   const port = env.INDEXER_PORT ?? "8791"; // the tunnel's public hostnames point at it
@@ -289,17 +347,78 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     alive: httpOk(`http://127.0.0.1:${port}/health`, indexerAlive), graceMs: 300_000, everyMs: 60_000, failures: 5,
   });
 
-  const token = env.TUNNEL_TOKEN?.trim();
-  if (token) specs.push({ name: "tunnel", uid: UID.tunnel, cmd: [bin.cloudflared ?? "cloudflared", "tunnel", "--no-autoupdate", "run", "--token-file", secret("tunnel", "tunnel.token", token)], env: base, stopPhase: 0 });
-  else skipped.push("tunnel off (no TUNNEL_TOKEN): the indexer answers inside the task only");
+  if (!tunnel()) skipped.push("tunnel off (no TUNNEL_TOKEN): the indexer answers inside the task only");
 
-  const watch = watchWork({ keeperHealth: join(keeperData, "health.json"), pusherHealth });
+  const watch = watchWork({ keeperHealth: outsiderHealth ?? join(keeperData, "health.json"), keeperFaultMs: outsiderHealth ? 120_000 : 600_000, pusherHealth });
   setInterval(() => { void fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(8_000) }).then((r) => r.json()).then((h) => watch.indexer(h)).catch(() => {}); }, 60_000).unref();
   const notes = (now) => watch.notes(now);
 
   return { specs, secrets, notes, skipped };
+
+  function buildSeat() {
+    for (const n of ["push_feed", "feed_relay", "risk_controller", "percolator"]) if (!manifest.programs?.[n]) throw new Error(`the manifest names no ${n} program`);
+    const idx = Number(need("SEAT_IDX")), keys = need("SET_KEYS").split(",").map((x) => x.trim()), orders = env.ORDERS?.trim() || "dry";
+    if (idx !== 1 && idx !== 2) throw new Error("SEAT_IDX is 1 or 2: the Mac keeps 0");
+    if (keys.length !== 3 || new Set(keys).size !== 3) throw new Error("SET_KEYS names the three keys of the price set, in the set's order");
+    if (orders !== "dry" && orders !== "live") throw new Error("ORDERS is dry or live");
+    // one key, one user: the robot posts prices with it and the price server signs fills with it (as on the Mac)
+    const f = signer("pushfeed", "PUSHFEED_KEYPAIR", "PUSHFEED_PUBKEY");
+    const mine = need("PUSHFEED_PUBKEY");
+    const refused = f.refused ?? (keys[idx] !== mine ? `the set's key ${idx} is ${keys[idx]}, the seat's key is ${mine}` : null);
+    const robotDir = state("pushfeed"), shimDir = state("shim");
+    const free = (n) => Object.fromEntries(Object.entries(env).filter(([k]) => k.startsWith(n)));
+    const poolFile = (name) => { const v = need(name).trim(); redacted(v); return secret("pushfeed", `${name}.key`, v); };
+    const robotProviders = file(join(cfgDir, "providers.json"), providers(need("ROBOT_PROVIDERS"), poolFile), 0o444);
+    const feedProviders = file(join(cfgDir, "providers-feed.json"), providers(need("FEED_PROVIDERS"), poolFile), 0o444);
+    const wsKey = secret("pushfeed", "ws.key", need("ORDERS_WS_KEY").trim()), shimKey = secret("shim", "ws.key", need("ORDERS_WS_KEY").trim());
+
+    const subs = [["risk_controller", 0], ["feed_relay", 352], ["percolator", 0], ["push_feed", 0]].map(([k, size]) => ({ program: manifest.programs[k].id, size }));
+    const shimPort = env.SHIM_PORT ?? "24870", feedPort = env.FEED_PORT ?? "24860", port = Number(env.ORDERS_PORT ?? 24851 + idx);
+    specs.push({
+      name: "shim", uid: UID.shim, cmd: [node, join(app, "orders/shim.mjs")], cwd: join(app, "orders"), after: ["gateway"], stopPhase: 2,
+      env: { ...base, PORT: shimPort, UP: gw("orders"), CAP: "30", BURST: "60", RESEND: "1000", WSS_KEY: shimKey, SUBS: JSON.stringify(subs), LISTS: join(shimDir, "shim-lists.json"), ...(env.SNAP_URL ? { SNAP: env.SNAP_URL } : {}), ...(env.ORDERS_WSS ? { WSS: env.ORDERS_WSS } : {}), ...(env.ORDERS_WSS_PAID ? { WSS_PAID: env.ORDERS_WSS_PAID } : {}) },
+      ready: httpOk(`http://127.0.0.1:${shimPort}/`), alive: httpOk(`http://127.0.0.1:${shimPort}/`), graceMs: 60_000, everyMs: 15_000, failures: 4,
+    });
+
+    const phase = need("PFP_TICK_PHASE_MS"), health = join(robotDir, "health.json"), feedsState = join(robotDir, "user-feeds.json");
+    specs.push({
+      name: "pushfeed", uid: UID.pushfeed, cmd: [node, "--import", "tsx/esm", "src/lean-pushfeed-pusher.ts", ...live], cwd: join(app, "price"), after: ["gateway"], stopPhase: 0,
+      env: {
+        ...base, PFP_TICK_MS: "10000", PFP_USER_FEEDS_MS: "3000", PFP_LAND_WAIT_MS: "5000", PFP_LOW_BALANCE_SOL: "0.3", ...free("PFP_"),
+        PFP_TICK_PHASE_MS: phase, PFP_PROGRAM_ID: manifest.programs.push_feed.id, PFP_SET: manifest.singletons?.pushSet ?? "", PFP_CORE_PROGRAM: manifest.programs.percolator.id,
+        PFP_RELAY_PROGRAM: manifest.programs.feed_relay.id, PFP_PROVIDERS: robotProviders, PFP_USER_FEEDS_STATE: feedsState, PFP_LUT_FILE: join(robotDir, "lut.json"),
+        PFP_ARCHIVE_DIR: join(robotDir, "archive"), PFP_HEALTH_FILE: health, PFP_KEYPAIR: f.keyFile, PFP_RPC_URL: gw("pushfeed"), PFP_EXPECT_GENESIS: manifest.genesisHash,
+      },
+      refused, alive: fileFresh(health, 180_000), graceMs: 300_000, everyMs: 10_000, failures: 1,
+    });
+
+    const markets = join(robotDir, "markets.json");
+    specs.push({
+      name: "feed", uid: UID.pushfeed, cmd: [node, "--import", "tsx/esm", "src/lean-orders-feed.ts"], cwd: join(app, "price"), after: ["shim"], stopPhase: 1,
+      env: { ...base, ...free("OF_"), OF_RPC_URL: `http://127.0.0.1:${shimPort}`, OF_PROVIDERS: feedProviders, OF_MANIFEST: manifestFile, OF_FEEDS: feedsState, OF_MARKETS: markets, OF_PORT: feedPort },
+      ready: httpOk(`http://127.0.0.1:${feedPort}/`), alive: httpOk(`http://127.0.0.1:${feedPort}/`), graceMs: 180_000, everyMs: 15_000, failures: 4,
+    });
+
+    // the price server. Live: the three public names, so it finds the other two wherever they run. Dry: no other server, so it can put no second
+    // signature on anything and nothing can leave it; the app cannot reach it either until its name points at this task's tunnel
+    const peers = orders === "live" ? need("ORDERS_PEERS").split(",").map((x) => x.trim()) : ["ws://127.0.0.1:1", "ws://127.0.0.1:1", "ws://127.0.0.1:1"];
+    if (peers.length !== 3) throw new Error("ORDERS_PEERS names the three servers, in the set's order");
+    const wsFree = env.ORDERS_WSS ?? "wss://api.devnet.solana.com";
+    const cfg = file(join(cfgDir, "orders.json"), JSON.stringify({ idx, host: "127.0.0.1", port, peers, rpc: `http://127.0.0.1:${shimPort}`, wss: wsFree, wssKeyFile: wsKey, wssPaid: env.ORDERS_WSS_PAID,
+      feed: `http://127.0.0.1:${feedPort}`, markets, keys, keyFile: f.keyFile, via: "cf-connecting-ip" }), 0o444);
+    specs.push({
+      name: "orders", uid: UID.pushfeed, cmd: [node, join(app, "orders/orders-server.mjs")], cwd: join(app, "orders"), after: ["shim", "feed"], stopPhase: 0,
+      env: { ...base, CFG: cfg }, refused, alive: httpOk(`http://127.0.0.1:${port}/`, (b) => JSON.parse(b).slot !== undefined), graceMs: 120_000, everyMs: 15_000, failures: 4,
+    });
+    if (!tunnel()) skipped.push("tunnel off (no TUNNEL_TOKEN): the price server answers inside the task only");
+
+    const robot = watchRobot({ healthFile: health, live: live.length > 0 }), server = watchServer({ live: orders === "live" });
+    setInterval(() => { void fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(8_000) }).then((r) => r.json()).then((h) => server.see(h)).catch(() => {}); }, 30_000).unref();
+    return { specs, secrets, skipped, notes: (now) => [...robot(now), ...server.notes(now)] };
+  }
 }
 
 /** The names of the environment variables that carry secrets: the entry point drops them as soon as the files are written. */
-export const SECRET_ENV = ["KEEPER_KEYPAIR", "PUSHER_KEYPAIR", "PUSHFEED_KEYPAIR", "HERMES_KEY", "TUNNEL_TOKEN", "RPC_URLS", "POOL_RPC_URL", "INDEXER_WS_URL", "SENTRY_DSN"];
+export const SECRET_ENV = ["KEEPER_KEYPAIR", "PUSHER_KEYPAIR", "PUSHFEED_KEYPAIR", "HERMES_KEY", "TUNNEL_TOKEN", "RPC_URLS", "INDEXER_WS_URL", "SENTRY_DSN",
+  "SAVER_RPC_URL", "OUTSIDER_RPC_URL", "ORDERS_WS_KEY", "POOL_KEY_1", "POOL_KEY_3"];
 export const readManifest = (path) => JSON.parse(readFileSync(path, "utf8"));

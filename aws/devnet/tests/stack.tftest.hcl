@@ -83,8 +83,8 @@ run "running" {
     error_message = "a stuck process inside the task raises an alarm"
   }
   assert {
-    condition     = length(aws_budgets_budget.month) == 1 && aws_budgets_budget.month[0].limit_amount == "60" && !one(aws_budgets_budget.month[0].cost_types).include_credit && length(aws_budgets_budget.month[0].notification) == 3
-    error_message = "a 60 USD budget alert on usage before credits"
+    condition     = length(aws_budgets_budget.month) == 1 && aws_budgets_budget.month[0].limit_amount == "75" && !one(aws_budgets_budget.month[0].cost_types).include_credit && length(aws_budgets_budget.month[0].notification) == 3
+    error_message = "a 75 USD budget alert on usage before credits"
   }
 }
 
@@ -231,10 +231,10 @@ run "no_seat_by_default" {
 run "two_seats" {
   command = apply
   variables {
-    seat_image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:1111111111111111111111111111111111111111111111111111111111111111"
     seats = {
-      a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E", run = true, live = true }
-      b = { pubkey = "7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2", run = true, pool_key = true }
+      a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, run = true, live = true, tunnel = true }
+      b = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true, run = true, orders_live = true }
     }
   }
   assert {
@@ -246,20 +246,20 @@ run "two_seats" {
     error_message = "one task per seat, never two with one key, and a settled one before the apply goes on"
   }
   assert {
-    condition     = alltrue([for d in aws_ecs_task_definition.seat : d.cpu == "256" && d.memory == "1024" && one(d.runtime_platform).cpu_architecture == "ARM64" && d.task_role_arn == null])
+    condition     = alltrue([for d in aws_ecs_task_definition.seat : d.cpu == "256" && d.memory == "2048" && one(d.runtime_platform).cpu_architecture == "ARM64" && d.task_role_arn == null])
     error_message = "a small ARM task with no AWS role of its own"
   }
   assert {
     condition = alltrue([for d in aws_ecs_task_definition.seat : alltrue([for c in jsondecode(d.container_definitions) :
-    c.readonlyRootFilesystem && !can(c.linuxParameters.capabilities.add) && length(c.linuxParameters.capabilities.drop) == 8 && strcontains(c.healthCheck.command[3], "/run/sup/heartbeat")])])
-    error_message = "hardened like the main task"
+    c.image == var.image && c.readonlyRootFilesystem && !can(c.linuxParameters.capabilities.add) && length(c.linuxParameters.capabilities.drop) == 8 && strcontains(c.healthCheck.command[3], "/run/sup/heartbeat")])])
+    error_message = "the one image, hardened like the main task"
   }
   assert {
     condition = toset([for s in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].secrets : "${s.name}=${s.valueFrom}"]) == toset([
-      "PUSHFEED_KEYPAIR=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/seat-a-keypair",
-      "RPC_URLS=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/seat-a-rpc-urls",
-    ]) && toset([for s in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].secrets : s.name]) == toset(["PUSHFEED_KEYPAIR", "RPC_URLS", "POOL_RPC_URL"])
-    error_message = "each seat has its own parameters"
+      for n, p in { PUSHFEED_KEYPAIR = "keypair", RPC_URLS = "rpc-urls", ORDERS_WS_KEY = "ws-key", POOL_KEY_1 = "pool-key-1", POOL_KEY_3 = "pool-key-3", TUNNEL_TOKEN = "tunnel-token" } :
+      "${n}=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/seat-a-${p}"
+    ]) && toset([for s in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].secrets : s.name]) == toset(["PUSHFEED_KEYPAIR", "RPC_URLS", "ORDERS_WS_KEY", "POOL_KEY_1", "POOL_KEY_3"])
+    error_message = "each seat has its own parameters: the providers name the pool keys, the tunnel is a switch"
   }
   assert {
     condition = alltrue([for k, p in aws_iam_role_policy.seat_exec : alltrue([for s in jsondecode(p.policy).Statement :
@@ -269,25 +269,29 @@ run "two_seats" {
   assert {
     condition = alltrue([for k, d in aws_ecs_task_definition.seat : alltrue([
       one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "ROLE"]) == "seat",
-      one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "PUSHFEED"]) == "on",
       strcontains(one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "DENY_PUBKEYS"]), "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt"),
       strcontains(one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "DENY_PUBKEYS"]), "CybhmHCCfYaevK86jkNZx7mYaZLWAdZ67VRxSoo2U5E5"),
       strcontains(one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "DENY_PUBKEYS"]), "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd"),
-      length([for e in jsondecode(d.container_definitions)[0].environment : e if contains(["PUSHFEED_KEYPAIR", "RPC_URLS", "POOL_RPC_URL"], e.name)]) == 0,
+      length([for e in jsondecode(d.container_definitions)[0].environment : e if contains(["PUSHFEED_KEYPAIR", "RPC_URLS", "ORDERS_WS_KEY", "POOL_KEY_1", "POOL_KEY_3", "TUNNEL_TOKEN"], e.name)]) == 0,
     ])])
     error_message = "a seat runs as a seat, denies the Mac's, admin and keeper keys, and has no secret as a plain value"
   }
   assert {
-    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "on" && one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "off"
-    error_message = "each seat signs only when it is told to"
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "SEAT_IDX"]) == "1" && one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "SEAT_IDX"]) == "2" && one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "SET_KEYS"]) == join(",", var.set_pubkeys)
+    error_message = "a holds the set's key 1, b its key 2"
+  }
+  # one setting each: the robot's and the price server's
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "on" && one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "ORDERS"]) == "dry" && one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "off" && one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "ORDERS"]) == "live"
+    error_message = "each seat's robot and price server go live only when told to, each by its own setting"
   }
   assert {
     condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "PFP_TICK_PHASE_MS"]) == "3333" && one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "PFP_TICK_PHASE_MS"]) == "6666"
     error_message = "the three seats post a third of a round apart"
   }
   assert {
-    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "PFP_POOL_RPC_URL"]) != one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "PFP_POOL_RPC_URL"])
-    error_message = "the two seats ask the free nodes in another order"
+    condition     = [for p in jsondecode(one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "ROBOT_PROVIDERS"])) : try(p.key, "")] == ["POOL_KEY_1", "", "POOL_KEY_3"] && jsondecode(one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "ROBOT_PROVIDERS"]))[1].callsPerSecond == 0.3 && jsondecode(one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "FEED_PROVIDERS"]))[1].callsPerSecond == 0.6
+    error_message = "Helius in places 1 and 3, mainnet-beta in place 2 inside its limit per address (0.3 robot + 0.6 feed)"
   }
   assert {
     condition     = toset(keys(aws_cloudwatch_metric_alarm.seat_down)) == toset(["a", "b"]) && alltrue([for a in aws_cloudwatch_metric_alarm.seat_down : a.treat_missing_data == "breaching" && length(a.alarm_actions) == 1])
@@ -299,77 +303,115 @@ run "two_seats" {
   }
   # the running task is not touched: a seat never restarts the keeper and the indexer
   assert {
-    condition     = length([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e if e.name == "ROLE" || startswith(e.name, "PFP_")]) == 0 && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PUSHFEED"]) == "off"
-    error_message = "seats change nothing of the one-container task"
+    condition     = length([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e if e.name == "ROLE" || e.name == "KEEPER" || startswith(e.name, "PFP_")]) == 0 && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PUSHFEED"]) == "off"
+    error_message = "seats change nothing of the main task"
   }
 }
 
 run "a_seat_is_made_stopped_and_dry" {
   command = apply
   variables {
-    seats = { a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E" } }
+    seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true } }
   }
   assert {
     condition     = aws_ecs_service.seat_a[0].desired_count == 0 && length(aws_cloudwatch_metric_alarm.seat_down) == 0 && length(aws_ecs_service.seat_b) == 0
     error_message = "parameters first, then the task"
   }
   assert {
-    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "off"
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "off" && one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "ORDERS"]) == "dry"
     error_message = "dry by default"
   }
 }
 
-run "refuses_a_mac_key_for_a_seat" {
-  command = plan
-  variables { seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2" } } }
-  expect_failures = [terraform_data.seats_ready]
-}
-run "a_seat_takes_over_a_mac_price_key_only_when_it_says_so" {
+run "a_moved_seat_is_let_off_its_own_key_and_nothing_else" {
   command = plan
   variables {
     seats = {
-      a = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true }
-      b = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true }
+      a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true }
+      b = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true }
     }
   }
   assert {
-    condition = alltrue([for k, own in { a = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", b = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2" } :
+    condition = alltrue([for k, own in { a = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", b = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC" } :
       !contains(split(",", local.seat_environment[k].DENY_PUBKEYS), own)
       && contains(split(",", local.seat_environment[k].DENY_PUBKEYS), "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt")
     && length(split(",", local.seat_environment[k].DENY_PUBKEYS)) == length(var.mac_pubkeys) + length(var.push_admin_pubkeys) + 1])
     error_message = "a moved seat is let off its own key and nothing else"
   }
 }
+
+# a new key that the set names (put in on chain first): no moved_key
+run "a_seat_with_a_new_key_of_the_set" {
+  command = plan
+  variables {
+    set_pubkeys = ["ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E", "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC"]
+    seats       = { a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E" } }
+  }
+  assert {
+    condition     = contains(split(",", local.seat_environment["a"].DENY_PUBKEYS), "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2")
+    error_message = "without moved_key every Mac key stays refused"
+  }
+}
+
+run "refuses_a_mac_key_for_a_seat" {
+  command = plan
+  variables {
+    seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2" } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_a_key_that_is_not_at_the_seats_place" {
+  command = plan
+  variables {
+    seats = { a = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
 run "refuses_a_moved_key_that_is_not_a_movable_price_key" {
   command = plan
-  variables { seats = { a = { pubkey = "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", moved_key = true } } }
+  variables {
+    set_pubkeys = ["5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC"]
+    seats       = { a = { pubkey = "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", moved_key = true } }
+  }
   expect_failures = [terraform_data.seats_ready]
 }
 run "refuses_the_price_set_admin_on_a_seat" {
   command = plan
-  variables { seats = { a = { pubkey = "CybhmHCCfYaevK86jkNZx7mYaZLWAdZ67VRxSoo2U5E5" } } }
+  variables {
+    set_pubkeys = ["ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", "CybhmHCCfYaevK86jkNZx7mYaZLWAdZ67VRxSoo2U5E5", "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC"]
+    seats       = { a = { pubkey = "CybhmHCCfYaevK86jkNZx7mYaZLWAdZ67VRxSoo2U5E5" } }
+  }
   expect_failures = [terraform_data.seats_ready]
 }
 run "refuses_the_keeper_key_on_a_seat" {
   command = plan
-  variables { seats = { a = { pubkey = "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd" } } }
+  variables {
+    set_pubkeys = ["ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd", "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC"]
+    seats       = { a = { pubkey = "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd" } }
+  }
   expect_failures = [terraform_data.seats_ready]
 }
 run "refuses_an_upgrade_key_on_a_seat" {
   command = plan
-  variables { seats = { a = { pubkey = "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm" } } }
+  variables {
+    set_pubkeys = ["ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm", "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC"]
+    seats       = { a = { pubkey = "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm" } }
+  }
   expect_failures = [terraform_data.seats_ready]
 }
 run "refuses_one_key_for_both_seats" {
   command = plan
-  variables { seats = { a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E" }, b = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E" } } }
+  variables {
+    seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true }, b = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true } }
+  }
   expect_failures = [terraform_data.seats_ready]
 }
 run "refuses_to_run_an_unpinned_seat" {
   command = plan
   variables {
-    seat_image = "ghcr.io/dcccrypto/percolator-devnet-one:seat"
-    seats      = { a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E", run = true } }
+    run   = false
+    image = "ghcr.io/dcccrypto/percolator-devnet-one:latest"
+    seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, run = true } }
   }
   expect_failures = [terraform_data.seats_ready]
 }
@@ -378,8 +420,8 @@ run "refuses_a_running_seat_without_an_alert_address" {
   variables {
     alert_email = null
     run         = false
-    seat_image  = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:1111111111111111111111111111111111111111111111111111111111111111"
-    seats       = { a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E", run = true } }
+    image       = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    seats       = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, run = true } }
   }
   expect_failures = [terraform_data.seats_ready]
 }
@@ -388,12 +430,81 @@ run "refuses_seats_beside_the_old_switch" {
   variables {
     longtail_pushers = true
     pushfeed_pubkey  = "DdPgeMUwWteU7rQF7XqehhrSmoWs2vE7hV8JkBUuhKDy"
-    seats            = { a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E" } }
+    seats            = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true } }
   }
   expect_failures = [terraform_data.seats_ready]
 }
 run "refuses_a_third_seat" {
   command = plan
-  variables { seats = { c = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E" } } }
+  variables {
+    seats = { c = { pubkey = "7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2" } }
+  }
   expect_failures = [var.seats]
+}
+run "refuses_a_key_in_the_providers" {
+  command = plan
+  variables {
+    robot_providers = "[{\"url\":\"https://rpc.example/?api-key=not-a-real-key\"}]"
+  }
+  expect_failures = [var.robot_providers]
+}
+run "refuses_a_key_in_the_feed_providers" {
+  command = plan
+  variables {
+    feed_providers = "[{\"url\":\"https://rpc.example/?api-key=not-a-real-key\"}]"
+  }
+  expect_failures = [var.feed_providers]
+}
+
+# ---- the saver (keeper = "saver") -------------------------------------------------------------------------------------------------------------
+run "the_saver_and_the_outsider" {
+  command = apply
+  variables {
+    keeper        = "saver"
+    watch_pubkeys = ["3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E"]
+  }
+  assert {
+    condition     = toset([for s in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].secrets : s.name]) == toset(["KEEPER_KEYPAIR", "RPC_URLS", "SAVER_RPC_URL"])
+    error_message = "the saver's keyed node is a parameter"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "KEEPER"]) == "saver" && length(split(",", one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "SAVER_NODES"]))) == 2 && length(split(",", one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "OUTSIDER_NODES"]))) == 2 && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "KEEPER_KEYS"]) == "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd,3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E"
+    error_message = "three nodes for the saver with the keyed one, and the outsider counts every keeper's key"
+  }
+}
+run "refuses_a_saver_with_two_nodes" {
+  command = plan
+  variables {
+    keeper           = "saver"
+    saver_keyed_node = false
+  }
+  expect_failures = [terraform_data.ready]
+}
+run "refuses_a_keyed_saver_node_as_a_setting" {
+  command = plan
+  variables {
+    saver_nodes = ["https://devnet.helius-rpc.com/?api-key=not-a-real-key"]
+  }
+  expect_failures = [var.saver_nodes]
+}
+run "refuses_an_outsider_with_one_node" {
+  command = plan
+  variables {
+    outsider_nodes = ["https://api.devnet.solana.com"]
+  }
+  expect_failures = [var.outsider_nodes]
+}
+run "refuses_an_unknown_keeper" {
+  command = plan
+  variables {
+    keeper = "both"
+  }
+  expect_failures = [var.keeper]
+}
+run "refuses_a_named_server_with_a_key" {
+  command = plan
+  variables {
+    orders_peers = ["wss://a.example/?k=1", "wss://b.example", "wss://c.example"]
+  }
+  expect_failures = [var.orders_peers]
 }

@@ -1,17 +1,20 @@
-# Long-tail price seats (PushFeed). A price needs two of the three keys that the set on chain names; one seat stays on the Mac. Each seat here is its OWN
-# task in its OWN zone (ROLE=seat of images/devnet-one: a gateway and a pusher) with its own key, parameters, log, alarms and image pin, so that nothing
-# short of the account or the Region takes both. Nothing in this file changes the task of main.tf. Nothing is created while `seats` is empty.
+# Price seats. A price needs two of the three keys that the price set on chain names, and so does an order's fill; one seat stays on the Mac. Each seat
+# here is its OWN task in its OWN zone (ROLE=seat of images/devnet-one: gateway, node shim, price robot, orders feed, price server, tunnel) with its own
+# key, parameters, log, alarms and image pin, so that nothing short of the account or the Region takes both. Nothing is created while `seats` is empty.
 locals {
-  # the pushers post a third of a 10 s round apart (the Mac's seat at 0), and the two seats ask the two free mainnet nodes in opposite order
+  # the set's key that a seat holds, and when in the 10 s round it posts (the Mac's seat, key 0, at 0)
   seat_place = {
-    a = { subnet = "a", phase_ms = 3333, pools = "https://api.mainnet-beta.solana.com,https://solana-rpc.publicnode.com|10" }
-    b = { subnet = "b", phase_ms = 6666, pools = "https://solana-rpc.publicnode.com|10,https://api.mainnet-beta.solana.com" }
+    a = { subnet = "a", idx = 1, phase_ms = 3333 }
+    b = { subnet = "b", idx = 2, phase_ms = 6666 }
   }
   seats = { for k, s in var.seats : k => merge(s, local.seat_place[k]) }
 
+  # the pool keys that the provider settings name
+  pool_keys = distinct(flatten(regexall("POOL_KEY_[1-9]", "${var.robot_providers} ${var.feed_providers}")))
   seat_secret_names = { for k, s in local.seats : k => merge(
-    { PUSHFEED_KEYPAIR = "seat-${k}-keypair", RPC_URLS = "seat-${k}-rpc-urls" },
-    s.pool_key ? { POOL_RPC_URL = "seat-${k}-pool-rpc-url" } : {},
+    { PUSHFEED_KEYPAIR = "seat-${k}-keypair", RPC_URLS = "seat-${k}-rpc-urls", ORDERS_WS_KEY = "seat-${k}-ws-key" },
+    { for n in local.pool_keys : n => "seat-${k}-pool-key-${trimprefix(n, "POOL_KEY_")}" },
+    s.tunnel ? { TUNNEL_TOKEN = "seat-${k}-tunnel-token" } : {},
   ) }
   seat_secret_arns = { for k, names in local.seat_secret_names : k => { for e, n in names : e => "arn:aws:ssm:${local.region}:${var.account_id}:parameter/${local.prefix}/${n}" } }
 
@@ -22,22 +25,27 @@ locals {
     var.push_admin_pubkeys, [var.keeper_pubkey], [for o, x in local.seats : x.pubkey if o != k],
   )) }
 
-  seat_environment = { for k, s in local.seats : k => merge({
+  seat_environment = { for k, s in local.seats : k => merge(var.pushfeed_env, {
     ROLE              = "seat"
-    PUSHFEED          = "on"
+    SEAT_IDX          = tostring(s.idx)
+    SET_KEYS          = join(",", var.set_pubkeys)
     LIVE              = s.live ? "on" : "off"
+    ORDERS            = s.orders_live ? "live" : "dry"
+    ORDERS_PEERS      = join(",", var.orders_peers)
     MANIFEST_GZ_B64   = base64gzip(local.manifest)
     PUSHFEED_PUBKEY   = s.pubkey
     DENY_PUBKEYS      = join(",", local.seat_deny[k])
     GW_UPSTREAMS      = var.gw_upstreams
     GW_RATE           = "1.9"
-    PFP_POOL_RPC_URL  = s.pools
     PFP_TICK_PHASE_MS = tostring(s.phase_ms)
-  }, var.pushfeed_env) }
+    ROBOT_PROVIDERS   = jsonencode(jsondecode(var.robot_providers))
+    FEED_PROVIDERS    = jsonencode(jsondecode(var.feed_providers))
+    }, var.snap_url == "" ? {} : { SNAP_URL = var.snap_url })
+  }
 
   seat_container = { for k, s in local.seats : k => {
     name                   = "seat"
-    image                  = s.image != null ? s.image : var.seat_image
+    image                  = s.image != null ? s.image : var.image
     essential              = true
     user                   = "0"
     readonlyRootFilesystem = true
@@ -63,11 +71,15 @@ resource "terraform_data" "seats_ready" {
   lifecycle {
     precondition {
       condition     = !each.value.run || can(regex("@sha256:[0-9a-f]{64}$", local.seat_container[each.key].image))
-      error_message = "pin the seat's image by digest (seat_image, or image of the seat) before it runs."
+      error_message = "pin the seat's image by digest (image, or image of the seat) before it runs."
     }
     precondition {
       condition     = can(regex(local.address, each.value.pubkey)) && !contains(local.seat_deny[each.key], each.value.pubkey) && !contains(local.admin_keys, each.value.pubkey) && !(var.pyth_pusher && var.pusher_pubkey == each.value.pubkey)
       error_message = "a seat needs its own key: not a Mac key (unless moved_key takes over that price seat), admin, guardian, keeper or pusher key, and not the other seat's."
+    }
+    precondition {
+      condition     = each.value.pubkey == var.set_pubkeys[each.value.idx]
+      error_message = "a seat holds the key at its place in the price set: a is set_pubkeys[1], b is set_pubkeys[2]. The robot and the price server do not run with another."
     }
     precondition {
       condition     = !each.value.moved_key || contains(var.movable_pubkeys, each.value.pubkey)
@@ -118,8 +130,8 @@ resource "aws_ecs_task_definition" "seat" {
   family                   = "${local.prefix}-seat-${each.key}"
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
-  cpu                      = 256
-  memory                   = 1024
+  cpu                      = var.seat_cpu
+  memory                   = var.seat_memory
   execution_role_arn       = aws_iam_role.seat_exec[each.key].arn
   container_definitions    = jsonencode([local.seat_container[each.key]])
   runtime_platform {
@@ -211,7 +223,7 @@ resource "aws_cloudwatch_log_metric_filter" "seat" {
 resource "aws_cloudwatch_metric_alarm" "seat_process" {
   for_each            = local.seats
   alarm_name          = "${local.prefix}-seat-${each.key}"
-  alarm_description   = "price seat ${each.key} reads or lands nothing, lost its key in the set, or is low on SOL (log lines ALERT devnet-one)"
+  alarm_description   = "price seat ${each.key}: a dead process, no price read or landed, an old price for orders, no other price server, key out of the set, or low on SOL (log lines ALERT devnet-one)"
   namespace           = local.prefix
   metric_name         = "seat_${each.key}_alerts"
   statistic           = "Sum"
