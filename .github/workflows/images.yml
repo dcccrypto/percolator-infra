@@ -13,7 +13,7 @@ env:
   # the one-container image (images/devnet-one)
   # launch keeper: percolator-oracle-keeper#599 head (the launch keeper of #595 is in it); the Mac's frozen copy is this commit byte for byte
   KEEPER_SHA: a169991f0d5e069d2d08157a483d7c428b0e85c6
-  # indexer: percolator-indexer#596 head
+  # indexer: percolator-indexer#597 head (on #596)
   INDEXER_SHA: 66326597aef0787c183696d3f831ae90c71e8abc
   # saver and outsider (KEEPER=saver): percolator-oracle-keeper#612
   SAVER_SHA: e84724617de2ad2e85595fac2f6597a784215e76
@@ -124,7 +124,9 @@ jobs:
         run: a=$(docker image inspect one:ci -f '{{.Architecture}}'); echo "image architecture $a, host $(uname -m)"; [ "$a" = arm64 ]
       - name: "smoke: as the Fargate task runs it (own users and secrets, restart alone, stop, database restore), fake RPC, nothing signs"
         run: bash images/devnet-one/smoke.sh one:ci "$PWD"
-      - name: "smoke: the same image as a price seat and with the saver keeper, everything dry (fake RPC, nothing signs)"
+      - name: "smoke: the same image with the saver keeper, dry (fake RPC, nothing signs)"
+        run: bash images/devnet-one/smoke-saver.sh one:ci "$PWD"
+      - name: "smoke: the same image as a price seat, dry (fake RPC, nothing signs)"
         run: bash images/devnet-one/smoke-seat.sh one:ci "$PWD"
       - name: keep the tested image (publishing pushes exactly this)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'

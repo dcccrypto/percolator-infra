@@ -107,6 +107,7 @@ MUTANTS = [
     ("a key in the providers setting", V, 'can(jsondecode(var.robot_providers)) && !can(regex("[?@]|api-key=|keyFile", var.robot_providers))', "can(jsondecode(var.robot_providers))"),
     ("no limit on tokens", Q, 'merge({ PFP_MAX_TOKENS = "100" }, var.pushfeed_env, {', 'merge(var.pushfeed_env, {'),
     ("mainnet-beta asked too fast", V, '"callsPerSecond":0.3}', '"callsPerSecond":3}'),
+    ("a dry price server takes the set's keys for servers", T, 'orders === "live" ? keys : keys.map', "true ? keys : keys.map"),
     ("a dry price server has the others", T, 'orders === "live" ? need("ORDERS_PEERS")', 'env.ORDERS_PEERS ? need("ORDERS_PEERS")'),
     ("a seat with another key than the set's", T, "keys[idx] !== mine ?", "false ?"),
     ("the price server open to the network", T, 'host: "127.0.0.1", port, peers', 'host: "0.0.0.0", port, peers'),
@@ -122,6 +123,8 @@ MUTANTS = [
     ("a price server alone is silent", T, "if (now - met >= 300_000)", "if (false)"),
     ("a hung robot is never restarted", T, "alive: fileFresh(health, 180_000), graceMs: 300_000, everyMs: 10_000, failures: 1,\n    });\n\n    const markets", "graceMs: 300_000, everyMs: 10_000, failures: 1,\n    });\n\n    const markets"),
     # --- the saver
+    ("a dry outsider verdict holds the process alarm", T, "outsiderHealth ? (live.length ? outsiderHealth : undefined)", "outsiderHealth ? outsiderHealth"),
+    ("the gateway's options go to the saver's node", T, 'env[name]?.trim().split(";")[0]', "env[name]?.trim()"),
     ("the outsider signs", T, '...(kind === "saver" ? live : [])', "...live"),
     ("a saver with one node", T, 'if (free.length + (keyedUrl ? 1 : 0) < (kind === "saver" ? 3 : 2))', "if (false)"),
     ("the saver's keyed url as a plain setting", T, "...(keyedUrl ? { LEAN_RPC_URL_SECRET_FILE: keyedUrl } : { LEAN_RPC_URL: first })", '...(keyedUrl ? { LEAN_RPC_URL: env[`${proc.toUpperCase()}_RPC_URL`] } : { LEAN_RPC_URL: first })'),

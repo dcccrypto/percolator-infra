@@ -1,7 +1,7 @@
 #!/bin/bash
-# smoke-seat.sh IMAGE [INFRA_DIR] — the image as a price seat (ROLE=seat) and as the main task with the saver keeper (KEEPER=saver), run the way the
-# Fargate tasks run it, everything dry, against a fake RPC on this host. The seat: a price set on the fake chain that names its throwaway key at
-# place 1; gateway, shim, robot, orders feed and price server must stay up, hide their secrets and stop cleanly. The saver: saver and outsider look.
+# smoke-seat.sh IMAGE [INFRA_DIR] — the image as a price seat (ROLE=seat), run the way the Fargate task runs it, everything dry, against a fake RPC on
+# this host. A price set on the fake chain names the seat's throwaway key at place 1; gateway, shim, robot, orders feed and price server must stay up,
+# hide their secrets and stop cleanly, and a dry server takes nobody as another server. The saver's main task: smoke-saver.sh.
 # Needs docker (with network host), node, curl. Signs nothing and reaches no chain.
 set -euo pipefail
 IMG=${1:?image}; ROOT=${2:-$(cd "$(dirname "$0")/../.." && pwd)}
@@ -22,7 +22,7 @@ writeFileSync(`${dir}/accounts.json`, JSON.stringify({ [m.singletons.pushSet]: {
 const gz = (s) => gzipSync(s).toString("base64");
 // places 1 and 3 of one operator, as aws/devnet/variables.tf has them: the pinned robot must take that
 const providers = JSON.stringify([{ url: "https://a.one.invalid/", header: "x-api-key", key: "POOL_KEY_1" }, { url: "https://b.two.invalid/", callsPerSecond: 0.3 }, { url: "https://c.one.invalid/", header: "x-api-key", key: "POOL_KEY_3", sameOperator: true }]);
-const secrets = { "smoke-rpc": "smoke-rpc-key-0123456789", pool1: "smoke-pool-key-one-0123456789", pool3: "smoke-pool-key-three-0123456789", ws: "smoke-ws-key-0123456789", saver: "smoke-saver-key-0123456789" };
+const secrets = { "smoke-rpc": "smoke-rpc-key-0123456789", pool1: "smoke-pool-key-one-0123456789", pool3: "smoke-pool-key-three-0123456789", ws: "smoke-ws-key-0123456789" };
 const common = { LIVE: "off", MANIFEST_GZ_B64: gz(manifestText), GW_UPSTREAMS: "http://127.0.0.1:18898;rate=50", GW_RATE: "50", RPC_URLS: `http://127.0.0.1:18898/?api-key=${secrets["smoke-rpc"]};rate=50` };
 const file = (name, env) => writeFileSync(`${dir}/${name}`, Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
 file("seat", { ...common, ROLE: "seat", ORDERS: "dry", SEAT_IDX: "1", SET_KEYS: keys.map((k) => k.pub).join(","), PUSHFEED_PUBKEY: seat.pub, PUSHFEED_KEYPAIR: seat.text,
@@ -32,10 +32,7 @@ writeFileSync(`${dir}/peer0`, keys[0].text);
 file("seat-live", { ...common, ROLE: "seat", ORDERS: "live", ORDERS_PEERS: "ws://127.0.0.1:1,ws://127.0.0.1:1,ws://127.0.0.1:1", SEAT_IDX: "1", SET_KEYS: keys.map((k) => k.pub).join(","), PUSHFEED_PUBKEY: seat.pub, PUSHFEED_KEYPAIR: seat.text,
   DENY_PUBKEYS: key().pub, PFP_TICK_PHASE_MS: "3333", ROBOT_PROVIDERS: providers, FEED_PROVIDERS: providers, POOL_KEY_1: secrets.pool1, POOL_KEY_3: secrets.pool3,
   ORDERS_WS_KEY: secrets.ws, ORDERS_WSS: "ws://127.0.0.1:18898", ORDERS_WSS_PAID: "ws://127.0.0.1:18898/paid?api-key=" });
-const keeper = key();
-file("saver", { ...common, KEEPER: "saver", KEEPER_KEYPAIR: keeper.text, KEEPER_PUBKEY: keeper.pub, KEEPER_KEYS: keeper.pub, LITESTREAM_GZ_B64: gz("dbs:\n  - path: /data/indexer/lean.sqlite\n    replica:\n      type: file\n      path: /tmp/replica\n"),
-  SAVER_RPC_URL: `http://127.0.0.1:18898/?api-key=${secrets.saver}`, SAVER_NODES: "http://127.0.0.1:18898/b,http://127.0.0.1:18898/c", OUTSIDER_NODES: "http://127.0.0.1:18898/d,http://127.0.0.1:18898/e" });
-writeFileSync(`${dir}/hunt`, [seat.text, keeper.text, ...Object.values(secrets)].join("\n") + "\n");
+writeFileSync(`${dir}/hunt`, [seat.text, ...Object.values(secrets)].join("\n") + "\n");
 JS
 # calls the price server as server 1 of the set does (percolator-lean orders-server: x-peer, then a signature over the server's number)
 cat > "$T/peer.mjs" <<'JS'
@@ -120,19 +117,6 @@ run seat-live; up gateway shim pushfeed feed orders
 got=$(node "$T/peer.mjs" "$T/peer0"); [ "$got" = taken ] || fail "a live price server and a caller with the set's key 0: $got"
 stop
 
-# ---- the saver and the outsider ----
-run saver; up gateway saver outsider
-sleep 30
-echo "status: $(status)"
-for p in gateway saver outsider; do [ "$(field "$p" restarts1h)" = 0 ] || fail "$p restarted"; done
-[ -z "$(field keeper state)" ] || fail "the launch keeper runs beside the saver"
-docker exec -u 10007:10007 "$NAME" sh -c 'grep -q "\"mode\": *\"dry\"" /data/saver/health.json' || fail "the saver is not dry"
-docker exec -u 10007:10007 "$NAME" node -e 'const h=JSON.parse(require("fs").readFileSync("/data/saver/health.json")).health;process.exit(h.sinceLookMs<10000&&h.looks>0&&h.sent===0?0:1)' || fail "the saver does not look, or it sent something"
-docker exec -u 10008:10008 "$NAME" grep -q '"code"' /data/outsider/health.json || fail "the outsider gives no verdict"
-hidden gateway:10001 saver:10007 outsider:10008
-docker exec -u 10008:10008 "$NAME" cat /run/sup/secrets/saver/keypair.json > /dev/null 2>&1 && fail "the outsider can read the saver's key"
-echo "memory: $(docker stats --no-stream --format '{{.MemUsage}}' "$NAME")"
-stop
-echo "VERIFIED: a dry price seat and a dry saver keeper run from the one image, as their own users, with their secrets hidden; stop in ${seat_took}s and ${took}s"
-if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "- smoke price seat and saver: verified, stop ${seat_took}s / ${took}s" >> "$GITHUB_STEP_SUMMARY"; fi
+echo "VERIFIED: a dry price seat runs from the image, its processes as their own users, secrets hidden, no caller taken as a server; stop in ${seat_took}s"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "- smoke price seat: verified, stop ${seat_took}s" >> "$GITHUB_STEP_SUMMARY"; fi
 exit 0
