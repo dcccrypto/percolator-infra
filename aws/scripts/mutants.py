@@ -105,6 +105,7 @@ MUTANTS = [
     ("seats beside the old switch", Q, "!var.longtail_pushers", "var.longtail_pushers || true"),
     ("a third seat", V, 'contains(["a", "b"], k)', 'k != ""'),
     ("a key in the providers setting", V, 'can(jsondecode(var.robot_providers)) && !can(regex("[?@]|api-key=|keyFile", var.robot_providers))', "can(jsondecode(var.robot_providers))"),
+    ("no limit on tokens", Q, 'merge({ PFP_MAX_TOKENS = "100" }, var.pushfeed_env, {', 'merge(var.pushfeed_env, {'),
     ("mainnet-beta asked too fast", V, '"callsPerSecond":0.3}', '"callsPerSecond":3}'),
     ("a dry price server has the others", T, 'orders === "live" ? need("ORDERS_PEERS")', 'env.ORDERS_PEERS ? need("ORDERS_PEERS")'),
     ("a seat with another key than the set's", T, "keys[idx] !== mine ?", "false ?"),

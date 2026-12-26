@@ -25,7 +25,8 @@ locals {
     var.push_admin_pubkeys, [var.keeper_pubkey], [for o, x in local.seats : x.pubkey if o != k],
   )) }
 
-  seat_environment = { for k, s in local.seats : k => merge(var.pushfeed_env, {
+  # as many tokens as the Helius plan carries (keeper#610), the same for every robot of the set; pushfeed_env may say another number
+  seat_environment = { for k, s in local.seats : k => merge({ PFP_MAX_TOKENS = "100" }, var.pushfeed_env, {
     ROLE              = "seat"
     SEAT_IDX          = tostring(s.idx)
     SET_KEYS          = join(",", var.set_pubkeys)

@@ -196,12 +196,13 @@ variable "snap_url" {
 }
 # the three providers of the tokens' pools (keeper#610), as JSON, for the robot and for the orders feed. A keyed entry names its key by
 # "key": "POOL_KEY_<n>" (the parameter seat-<k>-pool-key-<n>); the key itself is never in a setting. Calls a second are PER TASK (own address).
+# Places 1 and 3 are both Helius, so place 3 says "sameOperator": Helius is trusted, and with Helius away there is no price.
 variable "robot_providers" {
   type    = string
   default = <<-JSON
     [{"url":"https://mainnet.helius-rpc.com/","header":"x-api-key","key":"POOL_KEY_1"},
      {"url":"https://api.mainnet-beta.solana.com/","callsPerSecond":0.3},
-     {"url":"https://mainnet.helius-rpc.com/","header":"x-api-key","key":"POOL_KEY_3"}]
+     {"url":"https://mainnet.helius-rpc.com/","header":"x-api-key","key":"POOL_KEY_3","sameOperator":true}]
   JSON
   validation {
     condition     = can(jsondecode(var.robot_providers)) && !can(regex("[?@]|api-key=|keyFile", var.robot_providers))
@@ -213,7 +214,7 @@ variable "feed_providers" {
   default = <<-JSON
     [{"url":"https://mainnet.helius-rpc.com/","header":"x-api-key","key":"POOL_KEY_1"},
      {"url":"https://api.mainnet-beta.solana.com/","callsPerSecond":0.6},
-     {"url":"https://mainnet.helius-rpc.com/","header":"x-api-key","key":"POOL_KEY_3"}]
+     {"url":"https://mainnet.helius-rpc.com/","header":"x-api-key","key":"POOL_KEY_3","sameOperator":true}]
   JSON
   validation {
     condition     = can(jsondecode(var.feed_providers)) && !can(regex("[?@]|api-key=|keyFile", var.feed_providers))

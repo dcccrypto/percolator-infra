@@ -20,7 +20,8 @@ const seat = key(), keys = [key(), seat, key()], set = Buffer.alloc(640); set[5]
 keys.forEach((k, i) => { const off = 200 + 48 * i; k.raw.copy(set, off); set.writeUInt32LE(1, off + 40); set[off + 44] = 1; });
 writeFileSync(`${dir}/accounts.json`, JSON.stringify({ [m.singletons.pushSet]: { owner: m.programs.push_feed.id, data: set.toString("base64") } }));
 const gz = (s) => gzipSync(s).toString("base64");
-const providers = JSON.stringify([{ url: "https://a.one.invalid/", header: "x-api-key", key: "POOL_KEY_1" }, { url: "https://b.two.invalid/", callsPerSecond: 0.3 }, { url: "https://c.three.invalid/", header: "x-api-key", key: "POOL_KEY_3" }]);
+// places 1 and 3 of one operator, as aws/devnet/variables.tf has them: the pinned robot must take that
+const providers = JSON.stringify([{ url: "https://a.one.invalid/", header: "x-api-key", key: "POOL_KEY_1" }, { url: "https://b.two.invalid/", callsPerSecond: 0.3 }, { url: "https://c.one.invalid/", header: "x-api-key", key: "POOL_KEY_3", sameOperator: true }]);
 const secrets = { "smoke-rpc": "smoke-rpc-key-0123456789", pool1: "smoke-pool-key-one-0123456789", pool3: "smoke-pool-key-three-0123456789", ws: "smoke-ws-key-0123456789", saver: "smoke-saver-key-0123456789" };
 const common = { LIVE: "off", MANIFEST_GZ_B64: gz(manifestText), GW_UPSTREAMS: "http://127.0.0.1:18898;rate=50", GW_RATE: "50", RPC_URLS: `http://127.0.0.1:18898/?api-key=${secrets["smoke-rpc"]};rate=50` };
 const file = (name, env) => writeFileSync(`${dir}/${name}`, Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");

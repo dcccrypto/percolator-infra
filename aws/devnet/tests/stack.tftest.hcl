@@ -294,6 +294,10 @@ run "two_seats" {
     error_message = "Helius in places 1 and 3, mainnet-beta in place 2 inside its limit per address (0.3 robot + 0.6 feed)"
   }
   assert {
+    condition     = [for p in jsondecode(one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "ROBOT_PROVIDERS"])) : try(p.sameOperator, false)] == [false, false, true] && one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "PFP_MAX_TOKENS"]) == "100"
+    error_message = "the second Helius entry says that it is Helius again, and the tokens are held to what the plan carries"
+  }
+  assert {
     condition     = toset(keys(aws_cloudwatch_metric_alarm.seat_down)) == toset(["a", "b"]) && alltrue([for a in aws_cloudwatch_metric_alarm.seat_down : a.treat_missing_data == "breaching" && length(a.alarm_actions) == 1])
     error_message = "a missing seat raises an alarm"
   }
