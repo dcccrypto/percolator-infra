@@ -16,7 +16,7 @@ env:
   # indexer: percolator-indexer#597 head (on #596)
   INDEXER_SHA: 66326597aef0787c183696d3f831ae90c71e8abc
   # saver and outsider (KEEPER=saver): percolator-oracle-keeper#612
-  SAVER_SHA: 9a0c6d13e64ba6031d46db7ab0204d1572037e74
+  SAVER_SHA: 69bde3bd64a3397671bcccf9d382824056b634e0
   # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#610
   PRICE_SHA: 259651f106aa563d92b3b1a73fdc2b046969bc08
   # price server of the price seats: percolator-lean#103
