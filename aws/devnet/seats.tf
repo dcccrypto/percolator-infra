@@ -159,8 +159,7 @@ resource "aws_ecs_task_definition" "seat" {
         file_system_id     = aws_efs_file_system.seat["${each.key}-${volume.value}"].id
         transit_encryption = "ENABLED"
         authorization_config {
-          access_point_id = aws_efs_access_point.seat["${each.key}-${volume.value}"].id
-          iam             = "DISABLED" # written out, as AWS may return it: a difference here replaces the task
+          access_point_id = aws_efs_access_point.seat["${each.key}-${volume.value}"].id # no `iam` here: ECS returns none, and naming one replaces the task
         }
       }
     }
