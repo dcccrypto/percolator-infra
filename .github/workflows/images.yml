@@ -20,7 +20,7 @@ env:
   # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#610
   PRICE_SHA: 259651f106aa563d92b3b1a73fdc2b046969bc08
   # price server of the price seats: percolator-lean#103
-  ORDERS_SHA: 0a5fe20f2adb41f99e7eaa2a6947c6bdf8f6d286
+  ORDERS_SHA: d5972694abc7a4bbfa8caf21ddc51c96dd251051
 jobs:
   check:
     runs-on: ubuntu-24.04
