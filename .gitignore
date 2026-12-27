@@ -9,4 +9,4 @@ node_modules
 *.tfstate*
 *.auto.tfvars
 *.tfplan
-aws/devnet/.step-journal.json
+aws/devnet/.step-*

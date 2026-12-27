@@ -34,10 +34,12 @@ def want():
         get = lambda n, d: (re.search(rf'\b{n} = "?([^",}}]*)"?', line) or [None, d])[1].strip()
         env = {"LIVE": "on" if get("live", "false") == "true" else "off", "ORDERS": "live" if get("orders_live", "false") == "true" else "dry", "MANIFEST_GZ_B64": m}
         if feeds: env["PFP_FIRST_FEEDS"] = feeds.group(1)
-        out[k] = {"image": get("image", ""), "env": env, "run": get("run", "false") == "true"}
+        out[k] = {"image": get("image", top("image")), "env": env, "run": get("run", "false") == "true"}
     return out
 def td(s): return {"family": "f", "cpu": "256", "volume": [{"name": "data", "efs_volume_configuration": []}],
     "container_definitions": json.dumps([{"name": "c", "image": s["image"], "environment": [{"name": k, "value": v} for k, v in s["env"].items()], "secrets": [], "portMappings": []}])}
+if cmd == "apply" and os.environ.get("FAKE_APPLY_FAIL"):
+    sys.exit("Error: the apply fails")
 if cmd == "plan":
     out = [a for a in args if a.startswith("-out=")][0][5:]; pathlib.Path(out).write_text(json.dumps(want()))
 elif cmd == "show":
@@ -65,17 +67,47 @@ elif cmd == "apply":
     with open(str(world) + ".applies", "a") as f: f.write(json.dumps({k: [v["env"]["LIVE"], v["env"].get("ORDERS"), v["run"]] for k, v in new.items()}) + "\n")
 '''
 
-# the logs a task with these settings would write
+# ECS and the logs of the tasks that these settings would run. A task's id follows its definition, so only a new task is "new".
 FAKE_AWS = r'''
-import json, os, sys, pathlib
-w = json.loads(pathlib.Path(os.environ["FAKE_WORLD"]).read_text()); group = sys.argv[sys.argv.index("--log-group-name") + 1]
-if group.endswith("/one"):
-    lines = [f'[saver] {{"keeper":"saver","mode":"{"live" if w["stack"]["env"]["LIVE"] == "on" else "dry"}","looks":3}}', '[outsider] {"keeper":"outsider"}']
+import base64, gzip, hashlib, json, os, sys, pathlib
+world = os.environ["FAKE_WORLD"]; w = json.loads(pathlib.Path(world).read_text()); a = sys.argv[1:]
+opt = lambda n: a[a.index(n) + 1]
+def unit(family): return "stack" if family.endswith("-one") else family[-1]
+def old():  # FAKE_ROLLBACK: ECS went back to the task before (the first state)
+    return json.loads(pathlib.Path(world + ".first").read_text())
+def state(u): return (old() if os.environ.get("FAKE_ROLLBACK") == u else w)[u]
+def tid(u): return u + "-" + hashlib.sha1(json.dumps([state(u)["image"], state(u)["env"]], sort_keys=True).encode()).hexdigest()[:8]
+if a[:2] == ["ecs", "list-tasks"]:
+    u = unit(opt("--family")); counter = pathlib.Path(world + ".stopping")
+    if opt("--desired-status") == "RUNNING":
+        print(json.dumps({"taskArns": [f"arn:task/{tid(u)}"] if state(u)["run"] else []}))
+    else:  # a task told to stop is still going down for the next two looks
+        left = int(counter.read_text()) if counter.exists() else 2
+        if not state(u)["run"] and left:
+            counter.write_text(str(left - 1)); print(json.dumps({"taskArns": [f"arn:task/stopping-{u}"]}))
+        else:
+            if not state(u)["run"]:
+                open(world + ".mac", "a").write("ecs: nothing left\n")
+            print(json.dumps({"taskArns": []}))
+elif a[:2] == ["ecs", "describe-tasks"]:
+    arn = opt("--tasks"); u = arn.split("/")[1].replace("stopping-", "")[0:1]; u = "stack" if u == "s" else u
+    print(json.dumps({"tasks": [{"taskArn": arn, "taskDefinitionArn": f"td/{u}", "lastStatus": "DEACTIVATING" if "stopping-" in arn else "RUNNING"}]}))
+elif a[:2] == ["ecs", "describe-task-definition"]:
+    s = state(opt("--task-definition").split("/")[1]); env = dict(s["env"])
+    env["MANIFEST_GZ_B64"] = base64.b64encode(gzip.compress(env["MANIFEST_GZ_B64"].encode())).decode()
+    print(json.dumps({"taskDefinition": {"containerDefinitions": [{"image": s["image"], "environment": [{"name": k, "value": v} for k, v in env.items()]}]}}))
 else:
-    k = group[-1]; s = w[k]; idx = {"a": 1, "b": 2}[k]
-    lines = [f'[pushfeed] PFP START pusher=x keyIdx={idx} mode={"live" if s["env"]["LIVE"] == "on" else "dryrun"}', f'sup: price server slot=9 peers={2 if s["env"]["ORDERS"] == "live" else 0} markets=3 fresh=3']
-    if s["env"]["LIVE"] == "on" and not os.environ.get("FAKE_NO_LAND"): lines.append("[pushfeed] PFP LAND sig=abc slot=9")
-print(json.dumps(lines))
+    group = opt("--log-group-name"); u = "stack" if group.endswith("/one") else group[-1]; s = state(u)
+    if not opt("--log-stream-names").endswith("/" + tid(u)):
+        print("[]"); sys.exit(0)
+    if u == "stack":
+        lines = [f'[saver] {{"keeper":"saver","mode":"{"live" if s["env"]["LIVE"] == "on" else "dry"}","looks":3}}', '[outsider] {"keeper":"outsider"}']
+    else:
+        idx = {"a": 1, "b": 2}[u]
+        lines = [f'[pushfeed] PFP START pusher=x keyIdx={idx} mode={"live" if s["env"]["LIVE"] == "on" else "dryrun"}', f'sup: price server slot=9 peers={2 if s["env"]["ORDERS"] == "live" else 0} markets=3 fresh=3']
+        if s["env"]["LIVE"] == "on" and not os.environ.get("FAKE_NO_LAND"): lines.append("[pushfeed] PFP LAND sig=abc slot=9")
+        if os.environ.get("FAKE_NO_DRY") == u and s["env"]["LIVE"] == "off": lines = ["ALERT devnet-one process=pushfeed"]
+    print(json.dumps(lines))
 '''
 
 FAKE_LAUNCHCTL = r'''
@@ -84,9 +116,19 @@ open(os.environ["FAKE_WORLD"] + ".mac", "a").write(" ".join(sys.argv[1:]) + "\n"
 '''
 
 
+def mac_server_up(world, i):
+    f, up = pathlib.Path(world + ".mac"), True
+    for line in f.read_text().splitlines() if f.exists() else []:
+        if line.endswith(f"com.percolator.livetest-orders{i}") or f"com.percolator.livetest-orders{i}.plist" in line:
+            up = {"disable": False, "bootout": False, "enable": True, "bootstrap": True}.get(line.split()[0], up)
+    return up
+
+
 class Web(BaseHTTPRequestHandler):
     log = []  # (method, path, body)
     records = {}
+    world = ""
+    dns_broken = False
 
     def log_message(self, *a):
         pass
@@ -108,9 +150,14 @@ class Web(BaseHTTPRequestHandler):
             n = int(p.split("/")[2])
             return self.send({"idx": n - 1, "peers": 2})
         if p.startswith("/mac/"):
-            return self.send({"idx": 0, "peers": 2})
+            i = int(p.split("/")[2]) - 24851
+            if not mac_server_up(Web.world, i):
+                return self.send_error(502)
+            return self.send({"idx": i, "peers": 2})
 
     def do_PATCH(self):
+        if Web.dns_broken:
+            return self.send_error(403)
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         Web.records[self.path.rsplit("/", 1)[1]] = body["content"]
         self.send({"success": True})
@@ -124,13 +171,13 @@ class Steps(unittest.TestCase):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
-        Web.records = {}
+        Web.records, Web.dns_broken, Web.world = {}, False, str(self.tmp / "world.json")
         base = f"http://127.0.0.1:{server.server_address[1]}"
         home = self.tmp / "home"
         self.run_dir = home / "leanmig/lanes/live-test-1225/svc/run"
         self.run_dir.mkdir(parents=True)
         (self.run_dir / "orders-extra.0.json").write_text('{"via":"cf-connecting-ip"}\n')
-        for n in (1, 2):
+        for n in (0, 1, 2):
             (self.run_dir / f"orders-bundle.{n}").write_text("orders-server-34.mjs\n")
         cf = home / ".config/percolator-cloudflare"
         cf.mkdir(parents=True)
@@ -147,6 +194,7 @@ class Steps(unittest.TestCase):
         state = {"image": IMG + OLD, "env": {"LIVE": "off", "MANIFEST_GZ_B64": '{"programs":{}}'}, "run": True}
         seat = {"image": IMG + OLD, "env": {"LIVE": "off", "ORDERS": "dry", "MANIFEST_GZ_B64": '{"programs":{}}'}, "run": True}
         self.world.write_text(json.dumps({"stack": state, "a": seat, "b": seat}))
+        pathlib.Path(str(self.world) + ".first").write_text(self.world.read_text())
 
         # the checkout: origin/main, and a clone of it where the steps run
         origin, self.root = self.tmp / "origin", self.tmp / "checkout"
@@ -225,15 +273,15 @@ class Steps(unittest.TestCase):
         self.assertEqual(code, 0, out)
         a = [x["a"] for x in self.applies()]
         # live on; then: stopped (still live), off while stopped, running dry
-        self.assertEqual(a, [["on", "dry", True], ["on", "dry", False], ["off", "dry", False], ["off", "dry", True]])
-        self.assertEqual(self.mac(), [])
+        self.assertEqual(a, [["on", "dry", True], ["off", "dry", False], ["off", "dry", True]])
+        self.assertEqual([x for x in self.mac() if not x.startswith("ecs:")], [], "a price step touches nothing on the Mac")
 
     def test_a_failed_check_says_so_and_back_undoes(self):
         code, out = self.step("price-live", "b", FAKE_NO_LAND="1")
         self.assertEqual(code, 3, out)
         self.assertIn("Way back", out)
         code, out = self.step("back")
-        self.assertEqual((code, self.state()["b"]["env"]["LIVE"], self.tf()), (0, "off", TFVARS), out)
+        self.assertEqual((code, self.state()["b"]["env"]["LIVE"], self.tf()), (0, "off", TFVARS.replace('b = { pubkey', 'b = { live = false, pubkey')), out)
 
     def test_keeper_live_and_back(self):
         code, out = self.step("keeper-live")
@@ -257,6 +305,8 @@ class Steps(unittest.TestCase):
         m = self.mac()
         self.assertGreater(m.index("enable gui/com.percolator.livetest-orders1"), m.index("disable gui/com.percolator.livetest-orders1"))
         self.assertIn("enable gui/com.percolator.livetest-servers-watch", m)
+        # the Mac's server comes back only after nothing of the seat was left running on AWS
+        self.assertLess(m.index("ecs: nothing left"), m.index("enable gui/com.percolator.livetest-orders1"))
 
     def test_orders_live_refused_puts_the_mac_back(self):
         code, out = self.step("orders-live", "a", FAKE_EXTRA="aws_ecs_service.stack")
@@ -269,6 +319,51 @@ class Steps(unittest.TestCase):
         code, out = self.step("orders-live", "a")
         self.assertEqual((code, self.applies(), self.tf()), (2, [], TFVARS), out)
         self.assertNotIn("disable gui/com.percolator.livetest-orders1", self.mac())
+
+    def disabled(self, i=1):
+        return not mac_server_up(str(self.world), i)
+
+    def test_orders_live_run_again_and_refused_leaves_the_mac_server_stopped(self):
+        self.assertEqual(self.step("orders-live", "a")[0], 0)
+        code, out = self.step("orders-live", "a", FAKE_EXTRA="aws_ecs_service.stack")
+        self.assertEqual((code, self.state()["a"]["env"]["ORDERS"], self.disabled()), (2, "live", True), out)
+
+    def test_an_apply_that_failed_then_worked_is_undone_to_dry(self):
+        for name, key in (("orders-live", "ORDERS"), ("price-live", "LIVE")):
+            self.assertEqual(self.step(name, "a", FAKE_APPLY_FAIL="1")[0], 3)
+            self.assertEqual(self.step(name, "a")[0], 0)
+            code, out = self.step("back")
+            self.assertEqual((code, self.state()["a"]["env"][key]), (0, "dry" if key == "ORDERS" else "off"), out)
+            self.assertNotIn("orders_live = true", self.tf())
+            self.assertNotIn("live = true", self.tf().split("seats")[1])
+            self.assertFalse(self.disabled())
+            self.assertEqual(self.step("back")[0], 2, "one step, one way back")
+
+    def test_back_after_an_apply_that_changed_nothing(self):
+        self.assertEqual(self.step("orders-live", "a", FAKE_APPLY_FAIL="1")[0], 3)
+        self.assertTrue(self.disabled())
+        code, out = self.step("back")
+        self.assertEqual((code, self.state()["a"]["env"]["ORDERS"], self.disabled()), (0, "dry", False), out)
+
+    def test_a_task_that_will_not_come_up_dry_is_left_stopped(self):
+        self.assertEqual(self.step("price-live", "a")[0], 0)
+        code, out = self.step("back", FAKE_NO_DRY="a")
+        self.assertEqual((code, self.state()["a"]["run"], self.state()["a"]["env"]["LIVE"]), (3, False, "off"), out)
+        self.assertIn("left STOPPED", out)
+
+    def test_a_rolled_back_task_is_not_done(self):
+        for name, unit in (("price-live", "a"), ("keeper-live", "stack")):
+            code, out = self.step(name, *(["a"] if unit == "a" else []), FAKE_ROLLBACK=unit)
+            self.assertEqual(code, 3, out)
+            self.assertIn("no running task has these settings", out)
+            self.assertEqual(self.step("back")[0], 0)
+
+    def test_dns_that_can_not_be_changed_back_is_said(self):
+        self.assertEqual(self.step("orders-live", "a")[0], 0)
+        Web.dns_broken = True
+        code, out = self.step("back")
+        self.assertEqual((code, self.disabled()), (3, False), out)
+        self.assertIn("still points at AWS", out)
 
     def test_manifest_replaces_all_three(self):
         new = self.tmp / "manifest.json"
@@ -294,8 +389,19 @@ class Steps(unittest.TestCase):
         (self.origin / "aws/devnet/devnet.tfvars").write_text(other)
         self.git(self.origin, "commit", "-qam", "another image")
         before, n = self.tf(), len(self.applies())
-        code, out = self.step("price-live", "a")
-        self.assertEqual((code, len(self.applies()), self.tf()), (2, n, before), out)
+        for again in range(2):  # refused the second time too
+            code, out = self.step("price-live", "a")
+            self.assertEqual((code, len(self.applies()), self.tf()), (2, n, before), out)
+
+    def test_back_of_an_image_for_seats_that_had_none_of_their_own(self):
+        plain = TFVARS.replace(f', image = "{IMG}{OLD}" }}', " }")
+        (self.origin / "aws/devnet/devnet.tfvars").write_text(plain)
+        self.git(self.origin, "commit", "-qam", "seats follow image")
+        w = self.state()
+        self.assertEqual(self.step("plan")[0], 0)
+        self.assertEqual(self.step("seats-image", NEW)[0], 0)
+        code, out = self.step("back")
+        self.assertEqual((code, self.state()["a"]["image"], self.tf()), (0, IMG + OLD, plain), out)
 
 
 class Guard(unittest.TestCase):

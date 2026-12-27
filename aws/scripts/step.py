@@ -14,11 +14,12 @@ A step brings the checkout's code to origin/main (keeping what was applied), edi
 changes what that step changes and nothing else. Then it reads the logs until it sees what it must see.
 Exit: 0 done. 2 refused, nothing applied. 3 applied (or partly), a check failed: run `step.py back`, or send the output.
 """
-import base64, json, os, pathlib, re, shlex, subprocess, sys, tempfile, time, urllib.request
+import base64, fcntl, gzip, json, os, pathlib, re, shlex, subprocess, sys, tempfile, time, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TF, MANIFEST = "aws/devnet/devnet.tfvars", "hosts/manifest/devnet2/stack-manifest.public.json"
-JOURNAL = "aws/devnet/.step-journal.json"
+JOURNAL, LOCK, SAVED = "aws/devnet/.step-journal.json", "aws/devnet/.step-lock", "aws/devnet/.step-applied.bak"
+REGION, CLUSTER = "eu-west-2", "percolator-devnet"
 HOME = pathlib.Path(os.environ.get("STEP_HOME", os.path.expanduser("~")))
 TOFU, AWSCLI, LAUNCHCTL = (shlex.split(os.environ.get(k, d)) for k, d in (("STEP_TOFU", "tofu"), ("STEP_AWSCLI", "aws"), ("STEP_LAUNCHCTL", "launchctl")))
 CF = os.environ.get("STEP_CF", "https://api.cloudflare.com/client/v4")
@@ -217,13 +218,22 @@ def run_rules(seat):
             **{f'aws_cloudwatch_metric_alarm.{n}["{seat}"]': {"kind": "alarm"} for n in ("seat_down", "seat_process")}}
 
 
-# ---- the steps: (new tfvars, plan rules, log checks) --------------------------------------------------------------------------------------
-def seat_checks(k, *need, minutes=8):
-    return (f"/percolator-devnet/seat-{k}", list(need), minutes)
+# ---- the steps: (new tfvars, plan rules, checks) ------------------------------------------------------------------------------------------
+# a check: (seat or None for the main task, log lines its running task must show, what that task must be)
+SAVER = r'"keeper":"saver","mode":"(dry|live)"'
+
+
+def start_line(k, mode=""):
+    return rf"PFP START .*keyIdx={SEAT_IDX[k]}\b" + (rf".*mode={mode}" if mode else "")
 
 
 def build(name, args, tf):
-    need_seat = lambda: args[0] if args and args[0] in SEAT_IDX and args[0] in seats_of(tf) else (_ for _ in ()).throw(Refused("name the seat: a or b"))
+    def need_seat():
+        if not args or args[0] not in SEAT_IDX or args[0] not in seats_of(tf):
+            raise Refused("name the seat: a or b")
+        return args[0]
+
+    running = lambda k: seat_get(tf, k, "run") == "true"
     if name in ("seats-image", "keeper-image"):
         if not args or not DIGEST.fullmatch(args[0]):
             raise Refused("give the image digest: sha256:<64 hex>")
@@ -233,33 +243,34 @@ def build(name, args, tf):
         for k in seats_of(tf):
             new = seat_set(new, k, "image", f'"{image}"')
             rules.update(seat_rules(k, image=image, env={"PFP_FIRST_FEEDS": None}))
-            checks.append(seat_checks(k, rf"PFP START .*keyIdx={SEAT_IDX[k]}\b", r"sup: price server slot=\d+"))
+            if running(k):
+                checks.append((k, [start_line(k), r"sup: price server slot=\d+"], {"image": image}))
         if not rules:
             raise Refused("devnet.tfvars has no seats")
     elif name == "keeper-image":
-        new = top_set(tf, "image", f'"{image}"')
-        rules, checks = main_rules(image=image), [("/percolator-devnet/one", [r'"keeper":"saver","mode":"(dry|live)"', r'"keeper":"outsider"'], 8)]
         for k in seats_of(tf):  # a seat that follows `image` moves with it: that is seats-image's step
             if seat_get(tf, k, "image") is None:
                 raise Refused(f"seat {k} has no image of its own: it would move with the main task. Run seats-image first")
+        new = top_set(tf, "image", f'"{image}"')
+        rules, checks = main_rules(image=image), [(None, [SAVER, r'"keeper":"outsider"'], {"image": image})]
     elif name == "keeper-live":
         new = top_set(tf, "live", "true")
-        rules, checks = main_rules(env={"LIVE": "on"}), [("/percolator-devnet/one", [r'"keeper":"saver","mode":"live"'], 8)]
+        rules, checks = main_rules(env={"LIVE": "on"}), [(None, [r'"keeper":"saver","mode":"live"'], {"env": {"LIVE": "on"}})]
     elif name == "manifest":
         new = tf
-        rules = main_rules(env={"MANIFEST_GZ_B64": None})
-        checks = [("/percolator-devnet/one", [r'"keeper":"saver","mode":"(dry|live)"'], 8)]
+        rules, checks = main_rules(env={"MANIFEST_GZ_B64": None}), [(None, [SAVER], {})]
         for k in seats_of(tf):
             rules.update(seat_rules(k, env={"MANIFEST_GZ_B64": None}))
-            checks.append(seat_checks(k, rf"PFP START .*keyIdx={SEAT_IDX[k]}\b"))
+            if running(k):
+                checks.append((k, [start_line(k)], {}))
     elif name == "price-live":
         k = need_seat()
         new = seat_set(tf, k, "live", "true")
-        rules, checks = seat_rules(k, env={"LIVE": "on"}), [seat_checks(k, rf"PFP START .*keyIdx={SEAT_IDX[k]}\b.*mode=live", r"PFP LAND ")]
+        rules, checks = seat_rules(k, env={"LIVE": "on"}), [(k, [start_line(k, "live"), r"PFP LAND "], {"env": {"LIVE": "on"}})]
     elif name == "orders-live":
         k = need_seat()
         new = seat_set(tf, k, "orders_live", "true")
-        rules, checks = seat_rules(k, env={"ORDERS": "live"}), [seat_checks(k, r"price server slot=\d+ peers=2 ")]
+        rules, checks = seat_rules(k, env={"ORDERS": "live"}), [(k, [r"price server slot=\d+ peers=2 "], {"env": {"ORDERS": "live"}})]
     else:
         raise Refused(f"unknown step {name}")
     return new, rules, checks
@@ -289,26 +300,70 @@ def plan_apply(root, rules, label):
     return True
 
 
-def log_lines(group, since_ms):
-    return json.loads(run(AWSCLI + ["logs", "filter-log-events", "--region", "eu-west-2", "--log-group-name", group, "--start-time", str(since_ms),
-                                    "--output", "json", "--query", "events[].message"]) or "[]")
+def ecs(*args):
+    return json.loads(run(AWSCLI + ["ecs", *args, "--region", REGION, "--output", "json"]))
 
 
-def check_logs(checks, since_ms):
-    for group, need, minutes in checks:
-        end = time.time() + minutes * 60 * WAIT
-        while True:
-            lines = log_lines(group, since_ms)
-            bad = [l for l in lines for p in FORBIDDEN if re.search(p, l)]
-            if bad:
-                raise Failed(f"{group}: {bad[0].strip()[:300]}")
-            missing = [p for p in need if not any(re.search(p, l) for l in lines)]
-            if not missing:
-                say(f"OK {group}: seen {' and '.join(need)}; no alert")
-                break
-            if time.time() >= end:
-                raise Failed(f"{group}: after {minutes} min not seen: {' / '.join(missing)}")
+def family(seat):
+    return f"{CLUSTER}-one" if seat is None else f"{CLUSTER}-seat-{seat}"
+
+
+def tasks_of(seat, desired):
+    arns = ecs("list-tasks", "--cluster", CLUSTER, "--family", family(seat), "--desired-status", desired)["taskArns"]
+    return ecs("describe-tasks", "--cluster", CLUSTER, "--tasks", *arns)["tasks"] if arns else []
+
+
+def wait_stopped(seat):
+    """until ECS shows no task of this unit that could still be running (an apply with run = false returns before that)"""
+    def probe():
+        left = [t["lastStatus"] for d in ("RUNNING", "STOPPED") for t in tasks_of(seat, d) if t["lastStatus"] != "STOPPED"]
+        return not left, ", ".join(left) or "none"
+    wait_for(f"no task of {family(seat)} left", probe, 6)
+
+
+def running_task(seat, expect):
+    """the id of the running task whose definition is what `expect` says, else None (an old or a rolled-back one does not count)"""
+    for t in tasks_of(seat, "RUNNING"):
+        if t["lastStatus"] != "RUNNING":
+            continue
+        c = ecs("describe-task-definition", "--task-definition", t["taskDefinitionArn"])["taskDefinition"]["containerDefinitions"][0]
+        env = {e["name"]: e["value"] for e in c.get("environment") or []}
+        if expect.get("image") and c["image"] != expect["image"]:
+            continue
+        if any(env.get(n) != v for n, v in expect.get("env", {}).items()):
+            continue
+        if "manifest" in expect and gzip.decompress(base64.b64decode(env.get("MANIFEST_GZ_B64", ""))).decode() != expect["manifest"]:
+            continue
+        return t["taskArn"].rsplit("/", 1)[1]
+    return None
+
+
+def log_lines(seat, task):
+    container = "stack" if seat is None else "seat"
+    group = f"/{CLUSTER}/one" if seat is None else f"/{CLUSTER}/seat-{seat}"
+    try:
+        return json.loads(run(AWSCLI + ["logs", "filter-log-events", "--region", REGION, "--log-group-name", group, "--log-stream-names",
+                                        f"{container}/{container}/{task}", "--output", "json", "--query", "events[].message"]) or "[]")
+    except Failed as e:
+        if "ResourceNotFound" in str(e):
+            return []  # the new task has written nothing yet
+        raise
+
+
+def check(seat, need, expect, minutes=8):
+    for left in range(int(minutes * 2), -1, -1):  # a look every 30 s
+        task = running_task(seat, expect)
+        lines = log_lines(seat, task) if task else []
+        bad = [l for l in lines for p in FORBIDDEN if re.search(p, l)]
+        if bad:
+            raise Failed(f"{family(seat)}: {bad[0].strip()[:300]}")
+        missing = [p for p in need if not any(re.search(p, l) for l in lines)]
+        if task and not missing:
+            say(f"OK {family(seat)} task {task}: seen {' and '.join(need)}; no alert")
+            return
+        if left:
             time.sleep(30 * WAIT)
+    raise Failed(f"{family(seat)}: after {minutes} min " + (f"not seen: {' / '.join(missing)}" if task else "no running task has these settings (rolled back, or not started)"))
 
 
 # ---- the checkout: code from origin/main, what was applied stays ---------------------------------------------------------------------------
@@ -323,28 +378,37 @@ def sync(root):
         raise Refused(f"the checkout has other changes: {', '.join(other)}")
     git(root, "fetch", "-q", "origin", "main")
     keep = {p: (root / p).read_text() for p in dirty}
-    old = git(root, "rev-parse", "HEAD").strip()
-    if dirty:
-        git(root, "checkout", "-q", "--", *dirty)
-    git(root, "checkout", "-q", "--detach", "origin/main")
-    for p, ours in keep.items():
-        theirs = (root / p).read_text()
-        if p == MANIFEST:  # one writer (the switch); what was applied wins
-            (root / p).write_text(ours)
-            continue
-        base = git(root, "show", f"{old}:{p}")
-        mine, was, main = (set(x.splitlines()) for x in (ours, base, theirs))
-        if mine - was <= main and not (was - mine) & main:
-            continue  # main records everything that was applied here (and may say more): main's file
-        with tempfile.TemporaryDirectory() as tmp:
-            files = [pathlib.Path(tmp) / n for n in ("applied", "base", "main")]
-            for f, text in zip(files, (ours, base, theirs)):
-                f.write_text(text)
-            r = subprocess.run(["git", "merge-file", "-p", *map(str, files)], capture_output=True, text=True)
-        if r.returncode:
-            (root / p).write_text(ours)
-            raise Refused(f"{p}: origin/main and what was applied here disagree")
-        (root / p).write_text(r.stdout)
+    merged = {p: merge(root, p, ours) for p, ours in keep.items()}  # refused here: nothing has moved
+    if keep:
+        (root / SAVED).write_text(json.dumps(keep))  # what was applied, on disk while the files are away
+    try:
+        if keep:
+            git(root, "checkout", "-q", "--", *keep)
+        git(root, "checkout", "-q", "--detach", "origin/main")
+    except Failed:
+        merged = keep
+        raise
+    finally:
+        for p, text in merged.items():
+            (root / p).write_text(text)
+
+
+def merge(root, p, ours):
+    """what the file says after the checkout moves to origin/main: main's, with what was applied here"""
+    if p == MANIFEST:  # one writer (the switch); what was applied wins
+        return ours
+    base, theirs = git(root, "show", f"HEAD:{p}"), git(root, "show", f"origin/main:{p}")
+    mine, was, main = (set(x.splitlines()) for x in (ours, base, theirs))
+    if mine - was <= main and not (was - mine) & main:
+        return theirs  # main records everything that was applied here (and may say more)
+    with tempfile.TemporaryDirectory() as tmp:
+        files = [pathlib.Path(tmp) / n for n in ("applied", "base", "main")]
+        for f, text in zip(files, (ours, base, theirs)):
+            f.write_text(text)
+        r = subprocess.run(["git", "merge-file", "-p", *map(str, files)], capture_output=True, text=True)
+    if r.returncode:
+        raise Refused(f"{p}: origin/main and what was applied here disagree")
+    return r.stdout
 
 
 def journal(root):
@@ -372,15 +436,14 @@ def status_of(url):
 
 
 def wait_for(what, probe, minutes):
-    end = time.time() + minutes * 60 * WAIT
-    while True:
+    for left in range(int(minutes * 12), -1, -1):  # a look every 5 s
         ok, got = probe()
         if ok:
             say(f"OK {what}: {got}")
             return
-        if time.time() >= end:
-            raise Failed(f"{what}: after {minutes} min still {got}")
-        time.sleep(5 * WAIT)
+        if left:
+            time.sleep(5 * WAIT)
+    raise Failed(f"{what}: after {minutes} min still {got}")
 
 
 def lctl(*args, must=True):
@@ -389,26 +452,34 @@ def lctl(*args, must=True):
         raise Failed(f"launchctl {' '.join(args)}: exit {r.returncode} {r.stderr.strip()}")
 
 
-def mac_stop(label):
+def answers(i):
+    return status_of(MAC.format(port=24851 + i))[0] == i
+
+
+def mac_stop(label, server=None):
     u = f"gui/{os.getuid()}"
     lctl("disable", f"{u}/{label}")
-    lctl("bootout", f"{u}/{label}", must=False)  # not loaded = already out
+    lctl("bootout", f"{u}/{label}", must=False)  # not loaded = already out; the port says whether it is
+    if server is not None:
+        wait_for(f"Mac server {server + 1} is gone", lambda: (not answers(server), "its port " + ("answers" if answers(server) else "is shut")), 1)
     say(f"Mac: {label} disabled and stopped")
 
 
-def mac_start(label):
+def mac_start(label, server=None):
     u = f"gui/{os.getuid()}"
     lctl("enable", f"{u}/{label}")
     lctl("bootstrap", u, str(HOME / f"Library/LaunchAgents/{label}.plist"), must=False)  # loaded already = fine
+    if server is not None:
+        wait_for(f"Mac server {server + 1} answers", lambda: (answers(server), "answers" if answers(server) else "no answer"), 2)
     say(f"Mac: {label} enabled and started")
 
 
-def mac_peers(public):
-    """Mac server 1 finds the other two by their public names (True), or on this machine as before (False)"""
+def mac_peers(i, public):
+    """a Mac server finds the other two by their public names (True), or on this machine as before (False)"""
     run_dir = HOME / "leanmig/lanes/live-test-1225/svc/run"
-    f = run_dir / "orders-extra.0.json"
+    f = run_dir / f"orders-extra.{i}.json"
     extra = json.loads(f.read_text()) if f.exists() else {}
-    want = ["ws://127.0.0.1:24851", "wss://devnet-price-2.percolator.trade", "wss://devnet-price-3.percolator.trade"] if public else None
+    want = [f"ws://127.0.0.1:{24851 + n}" if n == i else f"wss://devnet-price-{n + 1}.{ZONE}" for n in range(3)] if public else None
     if extra.get("peers") == want:
         return
     old = f.read_text() if f.exists() else None
@@ -422,15 +493,36 @@ def mac_peers(public):
             f.unlink(missing_ok=True)
         else:
             f.write_text(text)
-        lctl("kickstart", "-k", f"gui/{os.getuid()}/com.percolator.livetest-orders0")
+        lctl("kickstart", "-k", f"gui/{os.getuid()}/com.percolator.livetest-orders{i}")
 
     put(json.dumps(extra) + "\n")
-    try:
-        wait_for("Mac server 1 has both other servers", lambda: ((s := status_of(MAC.format(port=24851)))[1] == 2, f"idx/peers {s}"), 2)
+    try:  # one at a time: it is back, and with another, before the next is touched
+        wait_for(f"Mac server {i + 1} is back with another", lambda: (((s := status_of(MAC.format(port=24851 + i)))[0] == i and (s[1] or 0) >= 1), f"idx/peers {s}"), 2)
     except Failed:
         put(old)
         raise
-    say("Mac server 1: peers by " + ("public names" if public else "this machine"))
+    say(f"Mac server {i + 1}: peers by " + ("public names" if public else "this machine"))
+
+
+def on_aws(tf):
+    return {SEAT_IDX[k] for k in seats_of(tf) if seat_get(tf, k, "orders_live") == "true"}
+
+
+WATCH = "com.percolator.livetest-servers-watch"
+
+
+def mac_is(moved):
+    """the Mac as it must be when the servers `moved` (places in the set) sign on AWS: the others run and find each other, those do not run"""
+    for i in (i for i in range(3) if i not in moved):
+        if not answers(i):
+            mac_start(f"com.percolator.livetest-orders{i}", i)
+        mac_peers(i, bool(moved))
+    if moved:
+        mac_stop(WATCH)  # it looks at this machine's ports and would call a moved server gone (the outside watch looks at the public names)
+        for i in sorted(moved):
+            mac_stop(f"com.percolator.livetest-orders{i}", i)
+    else:
+        mac_start(WATCH)
 
 
 def tunnel_id(seat, back):
@@ -442,6 +534,7 @@ def tunnel_id(seat, back):
 
 
 def dns(seat, back):
+    """-> True when the record was changed"""
     name = f"devnet-price-{SEAT_IDX[seat] + 1}.{ZONE}"
     want = f"{tunnel_id(seat, back)}.cfargotunnel.com"
     try:
@@ -450,45 +543,79 @@ def dns(seat, back):
         rec = get_json(f"{CF}/zones/{zone}/dns_records?type=CNAME&name={name}", h)["result"][0]
         get_json(f"{CF}/zones/{zone}/dns_records/{rec['id']}", h, json.dumps({"content": want}).encode(), "PATCH")
         say(f"DNS: {name} -> {want}")
-    except Exception as e:  # noqa: BLE001 - the token may not edit DNS; the check that follows waits for a hand
-        say(f"DNS NOT CHANGED ({type(e).__name__}). Do it by hand NOW: CNAME {name} -> {want} (proxied). Waiting for it.")
+        return True
+    except Exception as e:  # noqa: BLE001 - the token may not edit DNS
+        say(f"DNS NOT CHANGED ({type(e).__name__}). Do it by hand NOW: CNAME {name} -> {want} (proxied).")
+        return False
 
 
-WATCH = "com.percolator.livetest-servers-watch"
-
-
-def orders_before(k):
+def orders_before(k, tf):
     n = SEAT_IDX[k]
-    bundle = HOME / f"leanmig/lanes/live-test-1225/svc/run/orders-bundle.{n}"
-    if not bundle.exists():
+    run_dir = HOME / "leanmig/lanes/live-test-1225/svc/run"
+    if not all((run_dir / f"orders-bundle.{i}").exists() for i in range(3)):
         raise Refused("the Mac's price servers are not on the new build yet (switch step 01): AWS can not sign beside them")
-    mac_peers(True)
-    mac_stop(WATCH)  # it looks at this machine's ports and would call a moved server gone (the outside watch looks at the public names)
-    mac_stop(f"com.percolator.livetest-orders{n}")
-
-
-def orders_undo_mac(k, tf):
-    """the Mac's server of this seat again (AWS is not signing with its key); with no seat left on AWS, the peers and the watch as before"""
-    mac_start(f"com.percolator.livetest-orders{SEAT_IDX[k]}")
-    if not any(seat_get(tf, x, "orders_live") == "true" for x in seats_of(tf)):
-        mac_peers(False)
-        mac_start(WATCH)
+    mac_is(on_aws(tf) | {n})
 
 
 def orders_after(k):
     n = SEAT_IDX[k]
-    dns(k, back=False)
+    dns(k, back=False)  # by hand if it failed: the check waits for it
     wait_for(f"public devnet-price-{n + 1}", lambda: ((s := status_of(PUBLIC.format(n=n + 1))) == (n, 2), f"idx/peers {s}"), 10)
     wait_for("public devnet-price-1", lambda: ((s := status_of(PUBLIC.format(n=1))) == (0, 2), f"idx/peers {s}"), 3)
     say("now place one test order: it has to fill. If it does not: step.py back")
 
 
 # ---- way back ------------------------------------------------------------------------------------------------------------------------------
-SIGNING = {"keeper-live": (None, "live", "false"), "price-live": ("a|b", "live", "false"), "orders-live": ("a|b", "orders_live", "false")}
+# step -> (setting, the task's variable, its dry value, the line a dry task logs)
+SIGNING = {"keeper-live": ("live", "LIVE", "off", lambda k: r'"keeper":"saver","mode":"dry"'),
+           "price-live": ("live", "LIVE", "off", lambda k: start_line(k, "dryrun")),
+           "orders-live": ("orders_live", "ORDERS", "dry", lambda k: r"price server slot=\d+ peers=0 ")}
+
+
+def run_get(tf, seat):
+    return re.search(r"(?m)^run[ \t]*=[ \t]*(true|false)", tf).group(1) if seat is None else seat_get(tf, seat, "run")
 
 
 def run_set(tf, seat, value):
     return top_set(tf, "run", value) if seat is None else seat_set(tf, seat, "run", value)
+
+
+def back_signing(root, name, seat, before):
+    """Stop, and change the setting while stopped: a failed deployment rolls back to the last good one, which is the signing one.
+    Ends with the task dry, or stopped; only then does anything of the Mac start again."""
+    setting, variable, dry, line = SIGNING[name]
+    now = (root / TF).read_text()
+    off = top_set(now, setting, "false") if seat is None else seat_set(now, seat, setting, "false")  # off, whatever `before` said
+    task = main_rules(env={variable: dry}) if seat is None else seat_rules(seat, env={variable: dry})
+    stop_rules = {**task, **run_rules(seat)}
+    (root / TF).write_text(run_set(off, seat, "false"))
+    try:
+        plan_apply(root, stop_rules, "back 1/2: stop the task, the setting off")
+    except Refused:
+        (root / TF).write_text(now)
+        raise
+    wait_stopped(seat)
+    left = None
+    if run_get(before, seat) == "true":
+        try:
+            (root / TF).write_text(run_set(off, seat, "true"))
+            plan_apply(root, stop_rules, "back 2/2: start it again, dry")
+            check(seat, [line(seat)], {"env": {variable: dry}})
+        except (Refused, Failed) as e:
+            say(f"it does not come up dry: stopping it again\n{e}")
+            (root / TF).write_text(run_set(off, seat, "false"))
+            plan_apply(root, stop_rules, "stop it again")
+            wait_stopped(seat)
+            left = f"{family(seat)} is left STOPPED (run = false): it did not come up dry"
+    if name == "orders-live":
+        mac_is(on_aws((root / TF).read_text()))
+        ok = dns(seat, back=True)
+        n = SEAT_IDX[seat]
+        if not ok:
+            left = f"devnet-price-{n + 1} still points at AWS: set its CNAME to the Mac's tunnel by hand (line above)"
+        else:
+            wait_for(f"public devnet-price-{n + 1} is the Mac's again", lambda: ((s := status_of(PUBLIC.format(n=n + 1)))[0] == n, f"idx/peers {s}"), 5)
+    return left
 
 
 def back(root):
@@ -497,58 +624,50 @@ def back(root):
         raise Refused("nothing to undo here")
     e = entries[-1]
     name, args, before = e["step"], e["args"], e["before"]
-    since = int(time.time() * 1000)
     say(f"back: undoing {name} {' '.join(args)}")
-    tf = (root / TF).read_text()
-    _, rules, _ = build(name, args, tf) if name != "manifest" else build(name, [], tf)
     if name in SIGNING:
-        # stop signing in this order: a failed deployment rolls back to the last good one, which is the signing one
-        seat = args[0] if SIGNING[name][0] else None
-        (root / TF).write_text(run_set(tf, seat, "false"))
-        plan_apply(root, run_rules(seat), "back 1/3: stop the task")
-        if name == "orders-live":  # nothing on AWS signs now: the Mac's server and the name go back at once
-            orders_undo_mac(seat, before[TF])
-            dns(seat, back=True)
-        (root / TF).write_text(run_set(before[TF], seat, "false"))
-        env = {"LIVE": "off"} if name != "orders-live" else {"ORDERS": "dry"}
-        plan_apply(root, main_rules(env=env) if seat is None else seat_rules(seat, env=env), "back 2/3: the setting off")
-        (root / TF).write_text(before[TF])
-        plan_apply(root, run_rules(seat), "back 3/3: start it again, dry")
-        group = "/percolator-devnet/one" if seat is None else f"/percolator-devnet/seat-{seat}"
-        dry = {"keeper-live": r'"keeper":"saver","mode":"dry"', "price-live": r"PFP START .*mode=dryrun", "orders-live": r"price server slot=\d+ peers=0 "}[name]
-        check_logs([(group, [dry], 8)], since)
+        left = back_signing(root, name, args[0] if name != "keeper-live" else None, before[TF])
+        if left:
+            raise Failed(left)
     else:
+        _, rules, checks = build(name, args, (root / TF).read_text())
+        prev = before[TF]
+        top = re.search(r'(?m)^image[ \t]*=[ \t]*"([^"]*)"', prev).group(1)
+        if name == "keeper-image":
+            rules, checks = main_rules(image=top), [(None, [SAVER], {"image": top})]
+        elif name == "seats-image":
+            rules, checks = {}, []
+            for k in seats_of(prev):
+                image = (seat_get(prev, k, "image") or f'"{top}"').strip('"')
+                rules.update(seat_rules(k, image=image, env={"PFP_FIRST_FEEDS": None}))
+                if run_get(prev, k) == "true":
+                    checks.append((k, [start_line(k)], {"image": image}))
+        else:  # the manifest
+            checks = [(k, need, {"manifest": before[MANIFEST]}) for k, need, _ in checks]
         for p, text in before.items():
             (root / p).write_text(text)
-        if name in ("seats-image", "keeper-image"):
-            prev = before[TF]
-            if name == "keeper-image":
-                rules = main_rules(image=re.search(r'(?m)^image[ \t]*=[ \t]*"([^"]*)"', prev).group(1))
-            else:
-                rules = {}
-                for k in seats_of(prev):
-                    rules.update(seat_rules(k, image=(seat_get(prev, k, "image") or '""').strip('"'), env={"PFP_FIRST_FEEDS": None}))
         plan_apply(root, rules, "back")
+        for c in checks:
+            check(*c)
     write_journal(root, entries[:-1])
     say("back: done")
 
 
 def step(root, name, args):
-    before = {TF: (root / TF).read_text()}
+    files = {TF: (root / TF).read_text()}
     if name == "manifest":
         src = pathlib.Path(args[0] if args else HOME / "leanmig/lanes/live-test-1225/out/stack-manifest.closed.public.json")
-        before[MANIFEST] = (root / MANIFEST).read_text()
+        files[MANIFEST] = (root / MANIFEST).read_text()
         text = src.read_text()
         if "programs" not in json.loads(text):
             raise Refused(f"{src} is not a stack manifest")
-    new, rules, checks = build(name, args, before[TF])
-    since = int(time.time() * 1000)
+    new, rules, checks = build(name, args, files[TF])
+    if name == "manifest":
+        checks = [(k, need, {"manifest": text}) for k, need, _ in checks]
     entries = journal(root)
-
-    def put_back():
-        for p, t in before.items():
-            (root / p).write_text(t)
-        write_journal(root, entries)
+    retry = bool(entries) and (entries[-1]["step"], entries[-1]["args"]) == (name, args)  # run again: the way back stays that of the first try
+    if not retry:
+        write_journal(root, entries + [{"step": name, "args": args, "before": files}])  # before anything changes
 
     try:
         (root / TF).write_text(new)
@@ -556,19 +675,21 @@ def step(root, name, args):
             (root / MANIFEST).write_text(text)
         if name == "orders-live":
             try:
-                orders_before(args[0])
+                orders_before(args[0], files[TF])
             except Failed as e:
                 raise Refused(str(e))
-        write_journal(root, entries + [{"step": name, "args": args, "before": before}])
         applied = plan_apply(root, rules, name)
     except Refused:
-        put_back()
-        if name == "orders-live":
-            orders_undo_mac(args[0], before[TF])
+        for p, t in files.items():
+            (root / p).write_text(t)
+        write_journal(root, entries)
+        if name == "orders-live" and SEAT_IDX[args[0]] not in on_aws(files[TF]):
+            mac_is(on_aws(files[TF]))  # this run moved the Mac and nothing on AWS changed
         raise
-    if not applied:
-        write_journal(root, journal(root)[:-1])
-    check_logs(checks, since if applied else since - 3_600_000)
+    if not applied and not retry and new == files[TF]:
+        write_journal(root, entries)  # nothing was changed: nothing to undo
+    for c in checks:
+        check(*c)
     if name == "orders-live":
         orders_after(args[0])
     say(f"DONE {name} {' '.join(args)}. Way back: {sys.argv[0]} back")
@@ -579,8 +700,17 @@ def main(argv, root=ROOT):
         print(__doc__)
         return 2
     name, args = argv[0], argv[1:]
+    lock = open(root / LOCK, "w")
     try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise Refused("another step is running from this checkout")
+        mine = (root / "aws/scripts/step.py").read_bytes()
         sync(root)
+        if (root / "aws/scripts/step.py").read_bytes() != mine and os.environ.get("STEP_SYNCED") != "1":
+            os.environ["STEP_SYNCED"] = "1"  # main brought a newer step.py: that one runs (the lock goes with this process image)
+            os.execv(sys.executable, [sys.executable, str(root / "aws/scripts/step.py"), *argv])
         if name == "plan":
             plan_apply(root, {}, "plan")
         elif name == "back":
@@ -597,15 +727,4 @@ def main(argv, root=ROOT):
 
 
 if __name__ == "__main__":
-    # the code must be that of origin/main before it runs: bring the checkout up first, and start again if this file moved
-    if os.environ.get("STEP_SYNCED") != "1" and len(sys.argv) > 1 and sys.argv[1] not in ("-h", "--help"):
-        mine = pathlib.Path(__file__).read_bytes()
-        try:
-            sync(ROOT)
-        except (Refused, Failed) as e:
-            say(f"REFUSED, nothing applied: {e}")
-            sys.exit(2)
-        if pathlib.Path(__file__).read_bytes() != mine:
-            os.environ["STEP_SYNCED"] = "1"
-            os.execv(sys.executable, [sys.executable, __file__, *sys.argv[1:]])
     sys.exit(main(sys.argv[1:]))
