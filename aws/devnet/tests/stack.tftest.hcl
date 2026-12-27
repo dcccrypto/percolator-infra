@@ -105,6 +105,7 @@ run "nothing_runs_and_nothing_signs_by_default" {
     tunnel           = null
     indexer_own_key  = null
     keeper           = null
+    limits_store     = null
   }
   assert {
     condition     = !contains([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.name], "KEEPER")
@@ -139,6 +140,34 @@ run "each_switch_adds_its_parameters" {
     condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PYTH_PUSHER"]) == "on" && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PUSHER_PUBKEY"]) == "DdPgeMUwWteU7rQF7XqehhrSmoWs2vE7hV8JkBUuhKDy"
     error_message = "the pusher is switched on with its address"
   }
+}
+
+run "the_limit_store_adds_its_token_and_nothing_else" {
+  command = apply
+  variables {
+    tunnel       = true
+    limits_store = true
+  }
+  assert {
+    condition     = toset([for s in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].secrets : s.name]) == toset(["KEEPER_KEYPAIR", "RPC_URLS", "TUNNEL_TOKEN", "LIMITS_TOKEN"])
+    error_message = "the store's token, from its parameter"
+  }
+  assert {
+    condition     = one([for s in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].secrets : s.valueFrom if s.name == "LIMITS_TOKEN"]) == "arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/limits-token"
+    error_message = "its own parameter"
+  }
+  assert {
+    condition     = contains(one([for s in jsondecode(aws_iam_role_policy.exec.policy).Statement : s.Resource if contains(s.Action, "ssm:GetParameters")]), "arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/limits-token")
+    error_message = "the task's starter may read it"
+  }
+}
+run "refuses_a_limit_store_without_the_tunnel" {
+  command = plan
+  variables {
+    tunnel       = false
+    limits_store = true
+  }
+  expect_failures = [terraform_data.ready]
 }
 
 run "refuses_unpinned_image" {
@@ -326,7 +355,7 @@ run "two_seats" {
     error_message = "two encrypted disks a seat"
   }
   assert {
-    condition = alltrue([for p in aws_efs_access_point.seat : length(p.posix_user) == 0 && p.root_directory[0].creation_info[0].owner_uid == 10006 && p.root_directory[0].creation_info[0].permissions == "0700"])
+    condition     = alltrue([for p in aws_efs_access_point.seat : length(p.posix_user) == 0 && p.root_directory[0].creation_info[0].owner_uid == 10006 && p.root_directory[0].creation_info[0].permissions == "0700"])
     error_message = "one folder for the user of the robot and the server, closed to the others"
   }
   assert {

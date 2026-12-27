@@ -3,8 +3,8 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 
-/** What is wrong, as lines. `seen`: servers [{url, body|error}], indexer {body|error}, wallets [{name, minSol, lamports|error}] */
-export function judge({ servers, indexer, wallets }) {
+/** What is wrong, as lines. `seen`: servers [{url, body|error}], indexer {body|error}, limits {body|error} if there is one, wallets [{name, minSol, lamports|error}] */
+export function judge({ servers, indexer, limits, wallets }) {
   const out = [], host = (u) => new URL(u).hostname;
   let sound = 0;
   for (const s of servers) {
@@ -19,6 +19,7 @@ export function judge({ servers, indexer, wallets }) {
   const h = indexer.body;
   if (!h) out.push(`indexer: no answer (${indexer.error})`);
   else if (h.behind !== false || !(h.lastPassAgeSec < 1800)) out.push(`indexer: behind, or no pass for ${h.lastPassAgeSec} s`);
+  if (limits && limits.body?.ok !== true) out.push(`limit store: no answer (${limits.error ?? "not the store's answer"}): the site's faucet is closed`);
   for (const w of wallets) {
     if (w.lamports === undefined) out.push(`${w.name}: its balance could not be read (${w.error})`);
     else if (w.lamports < w.minSol * 1e9) out.push(`${w.name}: ${(w.lamports / 1e9).toFixed(3)} SOL, under ${w.minSol}: send devnet SOL`);
@@ -32,6 +33,7 @@ const json = async (url, init) => { const r = await fetch(url, { ...init, signal
 export async function look(cfg) {
   const servers = await Promise.all(cfg.servers.map(async (url) => ({ url, ...(await tried(() => json(url))) })));
   const indexer = await tried(() => json(cfg.indexer));
+  const limits = cfg.limits ? await tried(() => json(cfg.limits)) : undefined;
   const wallets = [];
   for (const w of cfg.wallets) {
     const r = await tried(async () => {
@@ -41,7 +43,7 @@ export async function look(cfg) {
     });
     wallets.push({ ...w, lamports: r.body, error: r.error });
   }
-  return { servers, indexer, wallets };
+  return { servers, indexer, limits, wallets };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

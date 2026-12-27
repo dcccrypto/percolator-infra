@@ -22,6 +22,7 @@ locals {
     var.pyth_pusher ? { PUSHER_KEYPAIR = "pusher-keypair", HERMES_KEY = "hermes-key" } : {},
     var.sentry ? { SENTRY_DSN = "sentry-dsn" } : {},
     var.longtail_pushers ? { PUSHFEED_KEYPAIR = "pushfeed-keypair" } : {},
+    var.limits_store ? { LIMITS_TOKEN = "limits-token" } : {},
     var.keeper == "saver" && var.saver_keyed_node ? { SAVER_RPC_URL = "saver-rpc-url" } : {},
   )
   secret_arns = { for k, n in local.secret_names : k => "arn:aws:ssm:${local.region}:${var.account_id}:parameter/${local.prefix}/${n}" }
@@ -127,6 +128,10 @@ resource "terraform_data" "ready" {
     precondition {
       condition     = !var.longtail_pushers || (can(local.m.programs.push_feed) && can(regex(local.address, var.pushfeed_pubkey)))
       error_message = "long-tail pushers need a manifest that names the push_feed program and their own key."
+    }
+    precondition {
+      condition     = !var.limits_store || var.tunnel
+      error_message = "the limit store is reached through the tunnel: tunnel = true."
     }
   }
 }

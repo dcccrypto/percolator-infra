@@ -2,6 +2,7 @@
 // Everything comes from the environment the task definition sets; secrets arrive as env vars (ECS reads them from SSM Parameter Store),
 // are written to 0400 files of the one process that needs them, and are never handed on in an environment.
 // The least that starts it: the keeper's key and the keyed RPC url. No tunnel token = no tunnel; the price pushers are switches, both off.
+// LIMITS_TOKEN = the site's limit store runs too.
 // KEEPER=saver runs the keeper of #612 (a saver with its own nodes, and the outsider that says whether it does its work) in place of the launch keeper.
 // ROLE=seat is another task from the same image: ONE home of one price key outside the Mac. Gateway, the node shim, the price robot (#610), the
 // orders feed, one price server (percolator-lean orders-server) and its tunnel; nothing else of the stack.
@@ -10,7 +11,7 @@ import { chmodSync, chownSync, mkdirSync, readFileSync, rmSync, statSync, writeF
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
-export const UID = { gateway: 10001, keeper: 10002, pusher: 10003, indexer: 10004, tunnel: 10005, pushfeed: 10006, saver: 10007, outsider: 10008, shim: 10009 };
+export const UID = { gateway: 10001, keeper: 10002, pusher: 10003, indexer: 10004, tunnel: 10005, pushfeed: 10006, saver: 10007, outsider: 10008, shim: 10009, limits: 10010 };
 const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 /** the options of the Mac's keyed upstream, for one that names none: without a rate the gateway gives it 1 request a second; and Helius devnet leaves
  *  accounts out of getProgramAccounts with no error, so lists are not simply asked of it (the gateway's gpaComplete puts them together) */
@@ -357,6 +358,17 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   });
 
   if (!tunnel()) skipped.push("tunnel off (no TUNNEL_TOKEN): the indexer answers inside the task only");
+  // the site's store for its limits (limits.mjs), in place of Upstash: on 127.0.0.1 only, the tunnel gives it a public name of its own
+  const limitsToken = env.LIMITS_TOKEN?.trim();
+  if (limitsToken) {
+    const limitsData = state("limits"), limitsPort = env.LIMITS_PORT ?? "24880";
+    specs.push({
+      name: "limits", uid: UID.limits, cmd: [node, join(app, "sup/limits.mjs")], cwd: join(app, "sup"), stopPhase: 1,
+      env: { ...base, LIMITS_TOKEN_FILE: secret("limits", "token", limitsToken), LIMITS_FILE: join(limitsData, "store.json"), LIMITS_PORT: limitsPort },
+      refused: limitsToken.length < 32 ? "the limits store's token is shorter than 32 characters" : null,
+      alive: httpOk(`http://127.0.0.1:${limitsPort}/health`, (_b, s) => s === 200), graceMs: 30_000, everyMs: 15_000, failures: 3,
+    });
+  }
 
   // dry, the outsider's code 2 is expected (no market with a seat yet): said in its own lines, never held on the one process alarm
   const watch = watchWork({ keeperHealth: outsiderHealth ? (live.length ? outsiderHealth : undefined) : join(keeperData, "health.json"), keeperFaultMs: outsiderHealth ? 120_000 : 600_000, pusherHealth });
@@ -439,5 +451,5 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
 
 /** The names of the environment variables that carry secrets: the entry point drops them as soon as the files are written. */
 export const SECRET_ENV = ["KEEPER_KEYPAIR", "PUSHER_KEYPAIR", "PUSHFEED_KEYPAIR", "HERMES_KEY", "TUNNEL_TOKEN", "RPC_URLS", "INDEXER_WS_URL", "SENTRY_DSN",
-  "SAVER_RPC_URL", "OUTSIDER_RPC_URL", "ORDERS_WS_KEY", "POOL_KEY_1", "POOL_KEY_3"];
+  "SAVER_RPC_URL", "OUTSIDER_RPC_URL", "ORDERS_WS_KEY", "POOL_KEY_1", "POOL_KEY_3", "LIMITS_TOKEN"];
 export const readManifest = (path) => JSON.parse(readFileSync(path, "utf8"));
