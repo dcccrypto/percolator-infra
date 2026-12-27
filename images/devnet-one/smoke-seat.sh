@@ -112,6 +112,7 @@ echo "memory: $(docker stats --no-stream --format '{{.MemUsage}}' "$NAME")"
 # the list and the server's mark are on the disk that stays, and only their user gets in
 pid=$(field pushfeed pid); docker exec -u 10006:10006 "$NAME" sh -c "tr '\\0' '\\n' < /proc/$pid/environ" | grep -qx 'PFP_USER_FEEDS_STATE=/keep/user-feeds.json' || fail "the robot's list is not on the disk that stays"
 grep -q '"memory":"/keep/orders.slot"' <(docker exec "$NAME" cat /run/sup/config/orders.json) || fail "the price server is not told where to remember"
+docker exec -u 10006:10006 "$NAME" test -s /keep/orders.slot || fail "the price server has not written what it answered"
 docker logs "$NAME" 2>&1 | grep -F 'cannot write' && fail "a process cannot write where it was told to"
 docker exec -u 10001:10001 "$NAME" ls /keep > /dev/null 2>&1 && fail "another user can read the seat's disk"
 # dry signs nothing with anybody: who holds a real key of the set is not taken as a server
