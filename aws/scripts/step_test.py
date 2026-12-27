@@ -1,0 +1,332 @@
+"""step.py: the plan guard, and whole steps against stand-ins for tofu, the logs, launchctl, the Mac's servers and Cloudflare."""
+import base64, contextlib, io, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = pathlib.Path(__file__).resolve().parent
+OLD = "sha256:" + "1" * 64
+NEW = "sha256:" + "2" * 64
+IMG = "ghcr.io/dcccrypto/percolator-devnet-one@"
+FEED = "7" * 44
+TFVARS = f'''run  = true
+live = false # DRY
+image         = "{IMG}{OLD}"
+tunnel           = true
+
+seats = {{
+  a = {{ pubkey = "5zKb", moved_key = true, tunnel = true, run = true, image = "{IMG}{OLD}" }}
+  b = {{ pubkey = "F3Hi", moved_key = true, tunnel = true, run = true, image = "{IMG}{OLD}" }}
+}}
+snap_url = "https://example.invalid/api/lean/snapshot"
+'''
+
+# a stand-in for tofu: the "cloud" is a json file; a plan is the difference between it and what devnet.tfvars asks
+FAKE_TOFU = r'''
+import json, os, re, sys, pathlib
+args = [a for a in sys.argv[1:]]
+root = pathlib.Path(args[0].split("=", 1)[1]); cmd = args[1]; world = pathlib.Path(os.environ["FAKE_WORLD"])
+def want():
+    t = (root / "devnet.tfvars").read_text(); m = (root / "../../hosts/manifest/devnet2/stack-manifest.public.json").resolve().read_text()
+    top = lambda n: re.search(rf'(?m)^{n}[ \t]*=[ \t]*"?([^"\s#]*)', t).group(1)
+    out = {"stack": {"image": top("image"), "env": {"LIVE": "on" if top("live") == "true" else "off", "MANIFEST_GZ_B64": m}, "run": top("run") == "true"}}
+    feeds = re.search(r'PFP_FIRST_FEEDS = "([^"]*)"', t)
+    for k in ("a", "b"):
+        line = re.search(rf"(?m)^[ \t]*{k} = \{{.*$", t).group(0)
+        get = lambda n, d: (re.search(rf'\b{n} = "?([^",}}]*)"?', line) or [None, d])[1].strip()
+        env = {"LIVE": "on" if get("live", "false") == "true" else "off", "ORDERS": "live" if get("orders_live", "false") == "true" else "dry", "MANIFEST_GZ_B64": m}
+        if feeds: env["PFP_FIRST_FEEDS"] = feeds.group(1)
+        out[k] = {"image": get("image", ""), "env": env, "run": get("run", "false") == "true"}
+    return out
+def td(s): return {"family": "f", "cpu": "256", "volume": [{"name": "data", "efs_volume_configuration": []}],
+    "container_definitions": json.dumps([{"name": "c", "image": s["image"], "environment": [{"name": k, "value": v} for k, v in s["env"].items()], "secrets": [], "portMappings": []}])}
+if cmd == "plan":
+    out = [a for a in args if a.startswith("-out=")][0][5:]; pathlib.Path(out).write_text(json.dumps(want()))
+elif cmd == "show":
+    new = json.loads(pathlib.Path(args[-1]).read_text()); old = json.loads(world.read_text()); rc = []
+    add = lambda a, actions, before=None, after=None, unknown=None: rc.append({"address": a, "change": {"actions": actions, "before": before, "after": after, "after_unknown": unknown or {}}})
+    for k in ("stack", "a", "b"):
+        o, n = old[k], new[k]; main = k == "stack"
+        task = "aws_ecs_task_definition.stack" if main else f'aws_ecs_task_definition.seat["{k}"]'
+        svc = "aws_ecs_service.stack" if main else f"aws_ecs_service.seat_{k}[0]"
+        replaced = (o["image"], o["env"]) != (n["image"], n["env"])
+        if replaced: add(task, ["delete", "create"], td(o), td(n), {"arn": True})
+        if replaced or o["run"] != n["run"]:
+            b = {"desired_count": int(o["run"]), "wait_for_steady_state": o["run"], "task_definition": "x"}
+            add(svc, ["update"], b, {"desired_count": int(n["run"]), "wait_for_steady_state": n["run"], "task_definition": "x"}, {"task_definition": True} if replaced else {})
+        if o["run"] != n["run"]:
+            act = ["create"] if n["run"] else ["delete"]
+            add("terraform_data.ready" if main else f'terraform_data.seats_ready["{k}"]', ["update"])
+            for name in (("down", "memory") if main else ("seat_down", "seat_process")):
+                add(f"aws_cloudwatch_metric_alarm.{name}[0]" if main else f'aws_cloudwatch_metric_alarm.{name}["{k}"]', act)
+    extra = os.environ.get("FAKE_EXTRA")
+    if extra: add(extra, ["delete"], {}, None)
+    print(json.dumps({"resource_changes": rc}))
+elif cmd == "apply":
+    new = json.loads(pathlib.Path(args[-1]).read_text()); world.write_text(json.dumps(new))
+    with open(str(world) + ".applies", "a") as f: f.write(json.dumps({k: [v["env"]["LIVE"], v["env"].get("ORDERS"), v["run"]] for k, v in new.items()}) + "\n")
+'''
+
+# the logs a task with these settings would write
+FAKE_AWS = r'''
+import json, os, sys, pathlib
+w = json.loads(pathlib.Path(os.environ["FAKE_WORLD"]).read_text()); group = sys.argv[sys.argv.index("--log-group-name") + 1]
+if group.endswith("/one"):
+    lines = [f'[saver] {{"keeper":"saver","mode":"{"live" if w["stack"]["env"]["LIVE"] == "on" else "dry"}","looks":3}}', '[outsider] {"keeper":"outsider"}']
+else:
+    k = group[-1]; s = w[k]; idx = {"a": 1, "b": 2}[k]
+    lines = [f'[pushfeed] PFP START pusher=x keyIdx={idx} mode={"live" if s["env"]["LIVE"] == "on" else "dryrun"}', f'sup: price server slot=9 peers={2 if s["env"]["ORDERS"] == "live" else 0} markets=3 fresh=3']
+    if s["env"]["LIVE"] == "on" and not os.environ.get("FAKE_NO_LAND"): lines.append("[pushfeed] PFP LAND sig=abc slot=9")
+print(json.dumps(lines))
+'''
+
+FAKE_LAUNCHCTL = r'''
+import os, sys
+open(os.environ["FAKE_WORLD"] + ".mac", "a").write(" ".join(sys.argv[1:]) + "\n")
+'''
+
+
+class Web(BaseHTTPRequestHandler):
+    log = []  # (method, path, body)
+    records = {}
+
+    def log_message(self, *a):
+        pass
+
+    def send(self, x):
+        body = json.dumps(x).encode()
+        self.send_response(200)
+        self.send_header("content-length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        p = self.path
+        if p.startswith("/cf/zones?"):
+            return self.send({"result": [{"id": "z1"}]})
+        if p.startswith("/cf/zones/z1/dns_records?"):
+            return self.send({"result": [{"id": p.split("name=")[1]}]})
+        if p.startswith("/public/"):
+            n = int(p.split("/")[2])
+            return self.send({"idx": n - 1, "peers": 2})
+        if p.startswith("/mac/"):
+            return self.send({"idx": 0, "peers": 2})
+
+    def do_PATCH(self):
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        Web.records[self.path.rsplit("/", 1)[1]] = body["content"]
+        self.send({"success": True})
+
+
+class Steps(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Web)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        Web.records = {}
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        home = self.tmp / "home"
+        self.run_dir = home / "leanmig/lanes/live-test-1225/svc/run"
+        self.run_dir.mkdir(parents=True)
+        (self.run_dir / "orders-extra.0.json").write_text('{"via":"cf-connecting-ip"}\n')
+        for n in (1, 2):
+            (self.run_dir / f"orders-bundle.{n}").write_text("orders-server-34.mjs\n")
+        cf = home / ".config/percolator-cloudflare"
+        cf.mkdir(parents=True)
+        (cf / "api.token").write_text("t\n")
+        (cf / "devnet-launch-mac.id").write_text("mac-id\n")
+        for n in (2, 3):
+            (cf / f"aws-price-{n}.token").write_text(base64.b64encode(json.dumps({"a": "acc", "t": f"ecs-{n}", "s": "secret"}).encode()).decode())
+        feeds = home / "leanmig/lanes/pushers-1225/switch"
+        feeds.mkdir(parents=True)
+        (feeds / "launch-feeds.txt").write_text(FEED + "\n")
+        for name, code in (("tofu", FAKE_TOFU), ("awscli", FAKE_AWS), ("lctl", FAKE_LAUNCHCTL)):
+            (self.tmp / f"{name}.py").write_text(code)
+        self.world = self.tmp / "world.json"
+        state = {"image": IMG + OLD, "env": {"LIVE": "off", "MANIFEST_GZ_B64": '{"programs":{}}'}, "run": True}
+        seat = {"image": IMG + OLD, "env": {"LIVE": "off", "ORDERS": "dry", "MANIFEST_GZ_B64": '{"programs":{}}'}, "run": True}
+        self.world.write_text(json.dumps({"stack": state, "a": seat, "b": seat}))
+
+        # the checkout: origin/main, and a clone of it where the steps run
+        origin, self.root = self.tmp / "origin", self.tmp / "checkout"
+        (origin / "aws/devnet").mkdir(parents=True)
+        (origin / "aws/scripts").mkdir()
+        (origin / "hosts/manifest/devnet2").mkdir(parents=True)
+        (origin / "aws/devnet/devnet.tfvars").write_text(TFVARS)
+        (origin / "hosts/manifest/devnet2/stack-manifest.public.json").write_text('{"programs":{}}')
+        shutil.copy(HERE / "step.py", origin / "aws/scripts/step.py")
+        self.git(origin, "init", "-q", "-b", "main")
+        self.git(origin, "add", ".")
+        self.git(origin, "commit", "-qm", "start")
+        self.git(self.tmp, "clone", "-q", str(origin), str(self.root))
+        self.origin = origin
+
+        self.env = {"STEP_HOME": str(home), "STEP_TOFU": f"{sys.executable} {self.tmp}/tofu.py", "STEP_AWSCLI": f"{sys.executable} {self.tmp}/awscli.py",
+                    "STEP_LAUNCHCTL": f"{sys.executable} {self.tmp}/lctl.py", "STEP_CF": base + "/cf", "STEP_PUBLIC": base + "/public/{n}/", "STEP_MAC": base + "/mac/{port}",
+                    "STEP_WAIT": "0", "FAKE_WORLD": str(self.world)}
+
+    def git(self, cwd, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(cwd), *args], check=True, capture_output=True)
+
+    def step(self, *args, **extra):
+        env = {**os.environ, **self.env, **extra}
+        r = subprocess.run([sys.executable, str(self.root / "aws/scripts/step.py"), *args], env=env, capture_output=True, text=True, timeout=120)
+        return r.returncode, r.stdout + r.stderr
+
+    def tf(self):
+        return (self.root / "aws/devnet/devnet.tfvars").read_text()
+
+    def state(self):
+        return json.loads(self.world.read_text())
+
+    def applies(self):
+        f = pathlib.Path(str(self.world) + ".applies")
+        return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
+
+    def mac(self):
+        f = pathlib.Path(str(self.world) + ".mac")
+        return [x.replace(f"gui/{os.getuid()}", "gui").split("/Library/")[0] for x in f.read_text().splitlines()] if f.exists() else []
+
+    def test_nothing_to_change(self):
+        code, out = self.step("plan")
+        self.assertEqual((code, self.applies()), (0, []), out)
+        self.assertIn("nothing to change", out)
+
+    def test_seats_image_and_back(self):
+        code, out = self.step("seats-image", NEW)
+        self.assertEqual(code, 0, out)
+        w = self.state()
+        self.assertEqual((w["a"]["image"], w["b"]["image"], w["stack"]["image"]), (IMG + NEW, IMG + NEW, IMG + OLD))
+        self.assertEqual(w["a"]["env"]["PFP_FIRST_FEEDS"], FEED)
+        code, out = self.step("back")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.state()["a"]["image"], self.tf()), (IMG + OLD, TFVARS))
+
+    def test_a_plan_that_does_more_is_refused_and_nothing_changes(self):
+        for extra in ('aws_efs_file_system.seat["a-keep"]', "aws_ecs_service.stack"):
+            code, out = self.step("price-live", "a", FAKE_EXTRA=extra)
+            self.assertEqual((code, self.applies(), self.tf()), (2, [], TFVARS), out)
+            self.assertIn(extra, out)
+
+    def test_a_stale_setting_is_not_slipped_in(self):
+        # the cloud signs on seat b; a checkout that lost it must not put it back to dry inside another step
+        w = self.state()
+        w["b"] = {**w["b"], "env": {**w["b"]["env"], "LIVE": "on"}}
+        self.world.write_text(json.dumps(w))
+        code, out = self.step("price-live", "a")
+        self.assertEqual((code, self.applies()), (2, []), out)
+        self.assertIn('seat["b"]', out)
+
+    def test_price_live_and_back_stops_signing_before_the_setting(self):
+        code, out = self.step("price-live", "a")
+        self.assertEqual(code, 0, out)
+        code, out = self.step("back")
+        self.assertEqual(code, 0, out)
+        a = [x["a"] for x in self.applies()]
+        # live on; then: stopped (still live), off while stopped, running dry
+        self.assertEqual(a, [["on", "dry", True], ["on", "dry", False], ["off", "dry", False], ["off", "dry", True]])
+        self.assertEqual(self.mac(), [])
+
+    def test_a_failed_check_says_so_and_back_undoes(self):
+        code, out = self.step("price-live", "b", FAKE_NO_LAND="1")
+        self.assertEqual(code, 3, out)
+        self.assertIn("Way back", out)
+        code, out = self.step("back")
+        self.assertEqual((code, self.state()["b"]["env"]["LIVE"], self.tf()), (0, "off", TFVARS), out)
+
+    def test_keeper_live_and_back(self):
+        code, out = self.step("keeper-live")
+        self.assertEqual((code, self.state()["stack"]["env"]["LIVE"]), (0, "on"), out)
+        code, out = self.step("back")
+        self.assertEqual((code, self.state()["stack"]["env"]["LIVE"], self.state()["stack"]["run"]), (0, "off", True), out)
+
+    def test_orders_live_moves_mac_then_cloud_then_name_and_back(self):
+        code, out = self.step("orders-live", "a")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.state()["a"]["env"]["ORDERS"], "live")
+        self.assertEqual(Web.records, {"devnet-price-2.percolator.trade": "ecs-2.cfargotunnel.com"})
+        self.assertEqual(json.loads((self.run_dir / "orders-extra.0.json").read_text())["peers"][1], "wss://devnet-price-2.percolator.trade")
+        self.assertIn("disable gui/com.percolator.livetest-orders1", self.mac())
+        self.assertNotIn("secret", out)
+        code, out = self.step("back")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.state()["a"]["env"]["ORDERS"], "dry")
+        self.assertEqual(Web.records, {"devnet-price-2.percolator.trade": "mac-id.cfargotunnel.com"})
+        self.assertNotIn("peers", json.loads((self.run_dir / "orders-extra.0.json").read_text()))
+        m = self.mac()
+        self.assertGreater(m.index("enable gui/com.percolator.livetest-orders1"), m.index("disable gui/com.percolator.livetest-orders1"))
+        self.assertIn("enable gui/com.percolator.livetest-servers-watch", m)
+
+    def test_orders_live_refused_puts_the_mac_back(self):
+        code, out = self.step("orders-live", "a", FAKE_EXTRA="aws_ecs_service.stack")
+        self.assertEqual((code, self.tf(), Web.records), (2, TFVARS, {}), out)
+        self.assertIn("enable gui/com.percolator.livetest-orders1", self.mac())
+        self.assertNotIn("peers", json.loads((self.run_dir / "orders-extra.0.json").read_text()))
+
+    def test_orders_live_waits_for_the_new_servers_on_the_mac(self):
+        (self.run_dir / "orders-bundle.1").unlink()
+        code, out = self.step("orders-live", "a")
+        self.assertEqual((code, self.applies(), self.tf()), (2, [], TFVARS), out)
+        self.assertNotIn("disable gui/com.percolator.livetest-orders1", self.mac())
+
+    def test_manifest_replaces_all_three(self):
+        new = self.tmp / "manifest.json"
+        new.write_text('{"programs":{},"launcherCfg":"x"}')
+        code, out = self.step("manifest", str(new))
+        self.assertEqual(code, 0, out)
+        self.assertEqual({k: v["env"]["MANIFEST_GZ_B64"] for k, v in self.state().items()}, {k: new.read_text() for k in ("stack", "a", "b")})
+
+    def test_the_checkout_follows_main_and_keeps_what_was_applied(self):
+        self.assertEqual(self.step("seats-image", NEW)[0], 0)
+        # main records the same, and adds a line of its own
+        (self.origin / "aws/devnet/devnet.tfvars").write_text(self.tf() + "sentry = false\n")
+        self.git(self.origin, "commit", "-qam", "record")
+        code, out = self.step("price-live", "a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("sentry = false", self.tf())
+        self.assertIn(NEW, self.tf())
+        self.assertIn("live = true", self.tf())
+
+    def test_a_main_that_says_otherwise_stops_the_step(self):
+        self.assertEqual(self.step("seats-image", NEW)[0], 0)
+        other = TFVARS.replace(OLD, "sha256:" + "3" * 64)
+        (self.origin / "aws/devnet/devnet.tfvars").write_text(other)
+        self.git(self.origin, "commit", "-qam", "another image")
+        before, n = self.tf(), len(self.applies())
+        code, out = self.step("price-live", "a")
+        self.assertEqual((code, len(self.applies()), self.tf()), (2, n, before), out)
+
+
+class Guard(unittest.TestCase):
+    def setUp(self):
+        sys.path.insert(0, str(HERE))
+        self.addCleanup(sys.path.remove, str(HERE))
+        import step
+        self.s = step
+
+    def task(self, before, after, **rule):
+        c = lambda d: {"family": "f", "volume": d.pop("volume", []), "container_definitions": json.dumps([{"name": "c", "image": "i", **d}])}
+        plan = {"resource_changes": [{"address": "t", "change": {"actions": ["delete", "create"], "before": c(before), "after": c(after), "after_unknown": {}}}]}
+        return self.s.guard(plan, {"t": {"kind": "task", **rule}})[1]
+
+    def test_empty_is_absent_and_iam_default_is_disabled(self):
+        efs = lambda iam: [{"name": "keep", "efs_volume_configuration": [{"file_system_id": "fs", "authorization_config": [{"access_point_id": "ap", "iam": iam}]}]}]
+        self.assertEqual(self.task({"portMappings": [], "linuxParameters": {"capabilities": {"add": []}}, "volume": efs("")},
+                                   {"linuxParameters": {"capabilities": {}}, "volume": efs("DISABLED")}), [])
+
+    def test_as_a_real_plan_shows_an_unchanged_attribute(self):
+        d = {"family": "f", "container_definitions": json.dumps([{"name": "c", "image": "i"}])}
+        plan = {"resource_changes": [{"address": "t", "change": {"actions": ["delete", "create"], "before": {**d, "ipc_mode": "", "pid_mode": ""}, "after": {**d, "ipc_mode": None}, "after_unknown": {}}}]}
+        self.assertEqual(self.s.guard(plan, {"t": {"kind": "task"}})[1], [])
+
+    def test_anything_else_is_named(self):
+        self.assertIn("setting LIVE changes", self.task({"environment": [{"name": "LIVE", "value": "off"}]}, {"environment": [{"name": "LIVE", "value": "on"}]})[0])
+        self.assertIn("image changes", self.task({}, {"image": "j"}, image="k")[0])
+        self.assertIn("secrets changes", self.task({}, {"secrets": [{"name": "K", "valueFrom": "arn"}]})[0])
+        self.assertIn("volumes change", self.task({"volume": [{"name": "keep"}]}, {"volume": []})[0])
+        self.assertIn("setting LIVE changes", self.task({"environment": [{"name": "LIVE", "value": "on"}]}, {"environment": [{"name": "LIVE", "value": "off"}]}, env={"LIVE": "on"})[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
