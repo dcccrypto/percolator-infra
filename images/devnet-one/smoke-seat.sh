@@ -27,7 +27,7 @@ const common = { LIVE: "off", MANIFEST_GZ_B64: gz(manifestText), GW_UPSTREAMS: "
 const file = (name, env) => writeFileSync(`${dir}/${name}`, Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
 file("seat", { ...common, ROLE: "seat", ORDERS: "dry", SEAT_IDX: "1", SET_KEYS: keys.map((k) => k.pub).join(","), PUSHFEED_PUBKEY: seat.pub, PUSHFEED_KEYPAIR: seat.text,
   DENY_PUBKEYS: key().pub, PFP_TICK_PHASE_MS: "3333", ROBOT_PROVIDERS: providers, FEED_PROVIDERS: providers, POOL_KEY_1: secrets.pool1, POOL_KEY_3: secrets.pool3,
-  ORDERS_WS_KEY: secrets.ws, ORDERS_WSS: "ws://127.0.0.1:18898", ORDERS_WSS_PAID: "ws://127.0.0.1:18898/paid?api-key=" });
+  ORDERS_WS_KEY: secrets.ws, ORDERS_WSS: "ws://127.0.0.1:18898", ORDERS_WSS_PAID: "ws://127.0.0.1:18898/paid?api-key=", SEAT_KEEP_DIR: "/keep", SEAT_COPY_DIR: "/copy" });
 writeFileSync(`${dir}/peer0`, keys[0].text);
 file("seat-live", { ...common, ROLE: "seat", ORDERS: "live", ORDERS_PEERS: "ws://127.0.0.1:1,ws://127.0.0.1:1,ws://127.0.0.1:1", SEAT_IDX: "1", SET_KEYS: keys.map((k) => k.pub).join(","), PUSHFEED_PUBKEY: seat.pub, PUSHFEED_KEYPAIR: seat.text,
   DENY_PUBKEYS: key().pub, PFP_TICK_PHASE_MS: "3333", ROBOT_PROVIDERS: providers, FEED_PROVIDERS: providers, POOL_KEY_1: secrets.pool1, POOL_KEY_3: secrets.pool3,
@@ -56,7 +56,7 @@ field() { status | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",(
 
 # the same list as linuxParameters.capabilities.drop in aws/devnet/main.tf
 DROP=(); for c in AUDIT_WRITE FSETID MKNOD NET_BIND_SERVICE NET_RAW SETFCAP SETPCAP SYS_CHROOT; do DROP+=(--cap-drop "$c"); done
-run() { docker rm -f "$NAME" > /dev/null 2>&1 || true; docker run -d --name "$NAME" --network host --read-only "${DROP[@]}" --env-file "$T/$1" --tmpfs /data:mode=0755 --tmpfs /run/sup:mode=0755 --tmpfs /tmp:mode=0755 "$IMG" > /dev/null; }
+run() { docker rm -f "$NAME" > /dev/null 2>&1 || true; docker run -d --name "$NAME" --network host --read-only "${DROP[@]}" --env-file "$T/$1" --tmpfs /data:mode=0755 --tmpfs /run/sup:mode=0755 --tmpfs /tmp:mode=0755 --tmpfs /keep:mode=0700,uid=10006,gid=10006 --tmpfs /copy:mode=0700,uid=10006,gid=10006 "$IMG" > /dev/null; } # /keep, /copy: as the access points of seats.tf make them
 up() { # the named processes run
   for _ in $(seq 1 90); do
     sleep 2
@@ -109,6 +109,11 @@ for who in 10001:pushfeed/keypair.json 10006:gateway/rpc.urls 10009:pushfeed/key
   docker exec -u "${who%%:*}:${who%%:*}" "$NAME" cat "/run/sup/secrets/${who#*:}" > /dev/null 2>&1 && fail "uid ${who%%:*} can read ${who#*:}"
 done
 echo "memory: $(docker stats --no-stream --format '{{.MemUsage}}' "$NAME")"
+# the list and the server's mark are on the disk that stays, and only their user gets in
+pid=$(field pushfeed pid); docker exec -u 10006:10006 "$NAME" sh -c "tr '\\0' '\\n' < /proc/$pid/environ" | grep -qx 'PFP_USER_FEEDS_STATE=/keep/user-feeds.json' || fail "the robot's list is not on the disk that stays"
+grep -q '"memory":"/keep/orders.slot"' <(docker exec "$NAME" cat /run/sup/config/orders.json) || fail "the price server is not told where to remember"
+docker logs "$NAME" 2>&1 | grep -F 'cannot write' && fail "a process cannot write where it was told to"
+docker exec -u 10001:10001 "$NAME" ls /keep > /dev/null 2>&1 && fail "another user can read the seat's disk"
 # dry signs nothing with anybody: who holds a real key of the set is not taken as a server
 got=$(node "$T/peer.mjs" "$T/peer0"); [ "$got" = refused ] || fail "a dry price server and a caller with the set's key 0: $got"
 stop; seat_took=$took

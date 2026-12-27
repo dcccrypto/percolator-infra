@@ -117,6 +117,7 @@ export function watchRobot({ healthFile, live, born = Date.now() }) {
   return (now) => {
     const h = readJson(healthFile);
     if (!h) return now - born >= 600_000 ? ["process=pushfeed has written no health for 10 min"] : [];
+    if (h.stopped === "no_list") return ["process=pushfeed does not start: it has no list of who has a place (aws/RUNBOOK.md, the list)"];
     const out = [], markets = Object.values(h.markets ?? {});
     const hasKey = h.keyIdx !== null && h.keyIdx !== undefined;
     if (hasKey) seated = true;
@@ -389,16 +390,22 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
       ready: httpOk(`http://127.0.0.1:${shimPort}/`), alive: httpOk(`http://127.0.0.1:${shimPort}/`), graceMs: 60_000, everyMs: 15_000, failures: 4,
     });
 
-    const phase = need("PFP_TICK_PHASE_MS"), health = join(robotDir, "health.json"), feedsState = join(robotDir, "user-feeds.json");
+    // what must outlive a task, whose /data is empty when it starts: the robot's list of who has a place (keeper#610) and what the price server has
+    // answered (lean#104). SEAT_KEEP_DIR and SEAT_COPY_DIR are two disks of their own, made for this user (seats.tf); without them /data (a test)
+    const keep = env.SEAT_KEEP_DIR?.trim() || robotDir, copy = env.SEAT_COPY_DIR?.trim(), listFrom = env.SEAT_LIST_FROM?.trim();
+    const phase = need("PFP_TICK_PHASE_MS"), health = join(robotDir, "health.json"), feedsState = join(keep, "user-feeds.json");
+    // SEAT_LIST_FROM: this run only gives the robot a list from that file; it sends nothing and ends
+    if (listFrom) skipped.push(`pushfeed takes its list from ${listFrom} and stops: take SEAT_LIST_FROM out afterwards`);
     specs.push({
-      name: "pushfeed", uid: UID.pushfeed, cmd: [node, "--import", "tsx/esm", "src/lean-pushfeed-pusher.ts", ...live], cwd: join(app, "price"), after: ["gateway"], stopPhase: 0,
+      name: "pushfeed", uid: UID.pushfeed, cmd: [node, "--import", "tsx/esm", "src/lean-pushfeed-pusher.ts", ...(listFrom ? ["--list", listFrom] : live)], cwd: join(app, "price"), after: ["gateway"], stopPhase: 0,
       env: {
         ...base, PFP_TICK_MS: "10000", PFP_USER_FEEDS_MS: "3000", PFP_LAND_WAIT_MS: "5000", PFP_LOW_BALANCE_SOL: "0.3", ...free("PFP_"),
         PFP_TICK_PHASE_MS: phase, PFP_PROGRAM_ID: manifest.programs.push_feed.id, PFP_SET: manifest.singletons?.pushSet ?? "", PFP_CORE_PROGRAM: manifest.programs.percolator.id,
         PFP_RELAY_PROGRAM: manifest.programs.feed_relay.id, PFP_PROVIDERS: robotProviders, PFP_USER_FEEDS_STATE: feedsState, PFP_LUT_FILE: join(robotDir, "lut.json"),
         PFP_HEALTH_FILE: health, PFP_KEYPAIR: f.keyFile, PFP_RPC_URL: gw("pushfeed"), PFP_EXPECT_GENESIS: manifest.genesisHash,
+        ...(copy ? { PFP_USER_FEEDS_COPY: join(copy, "user-feeds.json") } : {}),
       },
-      refused, alive: fileFresh(health, 180_000), graceMs: 300_000, everyMs: 10_000, failures: 1,
+      refused, ...(listFrom ? { oneShot: true } : { alive: fileFresh(health, 180_000), graceMs: 300_000, everyMs: 10_000, failures: 1 }),
     });
 
     const markets = join(robotDir, "markets.json");
@@ -416,7 +423,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     const serverKeys = orders === "live" ? keys : keys.map((k, i) => (i === idx ? k : stranger()));
     const wsFree = env.ORDERS_WSS ?? "wss://api.devnet.solana.com";
     const cfg = file(join(cfgDir, "orders.json"), JSON.stringify({ idx, host: "127.0.0.1", port, peers, rpc: `http://127.0.0.1:${shimPort}`, wss: wsFree, wssKeyFile: wsKey, wssPaid: env.ORDERS_WSS_PAID,
-      feed: `http://127.0.0.1:${feedPort}`, markets, keys: serverKeys, keyFile: f.keyFile, via: "cf-connecting-ip" }), 0o444);
+      feed: `http://127.0.0.1:${feedPort}`, markets, keys: serverKeys, keyFile: f.keyFile, via: "cf-connecting-ip", memory: join(keep, "orders.slot") }), 0o444);
     specs.push({
       name: "orders", uid: UID.pushfeed, cmd: [node, join(app, "orders/orders-server.mjs")], cwd: join(app, "orders"), after: ["shim", "feed"], stopPhase: 0,
       env: { ...base, CFG: cfg }, refused, alive: httpOk(`http://127.0.0.1:${port}/`, (b) => JSON.parse(b).slot !== undefined), graceMs: 120_000, everyMs: 15_000, failures: 4,

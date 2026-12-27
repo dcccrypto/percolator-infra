@@ -185,3 +185,32 @@ test("check-keys lets a Mac price key go up only to a seat, only when named, and
   assert.equal(check("seat-a-keypair", other, other.pub), 1, "a Mac key that is no price seat");
   assert.equal(check("keeper-keypair", price, price.pub), 1, "not a seat");
 });
+
+test("what must outlive a task is on the seat's own disks: the list of places, its copy, and what the price server has answered", (t) => {
+  const s = build(t, env({ SEAT_KEEP_DIR: "/keep", SEAT_COPY_DIR: "/copy" })), r = s.spec("pushfeed");
+  assert.equal(r.env.PFP_USER_FEEDS_STATE, "/keep/user-feeds.json");
+  assert.equal(r.env.PFP_USER_FEEDS_COPY, "/copy/user-feeds.json", "a second place, not the same disk");
+  assert.equal(s.spec("feed").env.OF_FEEDS, "/keep/user-feeds.json", "the feed reads the list where the robot writes it");
+  assert.equal(orders(s).memory, "/keep/orders.slot", "the settings folder is read only: the server is told where to remember");
+  assert.equal(build(t, env({ SEAT_KEEP_DIR: "/keep", PFP_USER_FEEDS_COPY: "/elsewhere" })).spec("pushfeed").env.PFP_USER_FEEDS_STATE, "/keep/user-feeds.json");
+  const bare = build(t);
+  assert.equal(bare.spec("pushfeed").env.PFP_USER_FEEDS_STATE, join(bare.root, "data/pushfeed/user-feeds.json"));
+  assert.equal(bare.spec("pushfeed").env.PFP_USER_FEEDS_COPY, undefined);
+  assert.ok(r.alive && !r.oneShot && !r.cmd.includes("--list"));
+});
+
+test("giving the robot a list: one run that takes the file and sends nothing, even on a live seat", (t) => {
+  const s = build(t, env({ LIVE: "on", SEAT_KEEP_DIR: "/keep", SEAT_LIST_FROM: "/copy/user-feeds.json" })), r = s.spec("pushfeed");
+  assert.deepEqual(r.cmd.slice(-2), ["--list", "/copy/user-feeds.json"]);
+  assert.ok(!r.cmd.includes("--live"));
+  assert.equal(r.oneShot, true);
+  assert.equal(r.alive, undefined);
+  assert.match(s.skipped.join(), /take SEAT_LIST_FROM out/);
+});
+
+test("a robot without its list says so at once", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "nolist-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "health.json"), JSON.stringify({ stopped: "no_list", markets: {} }));
+  assert.match(watchRobot({ healthFile: join(dir, "health.json"), live: true })(Date.now()).join(), /no list of who has a place/);
+});

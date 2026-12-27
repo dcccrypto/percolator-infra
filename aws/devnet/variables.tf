@@ -152,12 +152,19 @@ variable "seats" {
     moved_key = optional(bool, false)
     tunnel    = optional(bool, false) # true: the parameter seat-<k>-tunnel-token exists
     image     = optional(string)      # this seat alone, to change one seat at a time; else image
+    # only to give a robot that says it has no list one: the file to take it from ("/copy/user-feeds.json" or "/keep/user-feeds.json.copy").
+    # The robot takes it and stops; take the setting out and apply again (runbook: the list)
+    list_from = optional(string)
   }))
   default  = {}
   nullable = false
   validation {
     condition     = alltrue([for k in keys(var.seats) : contains(["a", "b"], k)])
     error_message = "two seats at most, a and b: the third is the Mac's"
+  }
+  validation {
+    condition     = alltrue([for s in values(var.seats) : s.list_from == null || can(regex("^/(keep|copy)/[A-Za-z0-9._-]+$", s.list_from))])
+    error_message = "list_from is a file on the seat's disks: /keep/... or /copy/..."
   }
 }
 # the keys of the price set on chain, in the set's order

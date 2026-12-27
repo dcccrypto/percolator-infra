@@ -320,6 +320,38 @@ run "two_seats" {
     condition     = toset(keys(aws_cloudwatch_metric_alarm.seat_process)) == toset(["a", "b"]) && alltrue([for k, f in aws_cloudwatch_log_metric_filter.seat : strcontains(f.pattern, "ALERT devnet-one") && aws_cloudwatch_metric_alarm.seat_process[k].metric_name == f.metric_transformation[0].name])
     error_message = "a seat that reads or lands nothing raises its own alarm"
   }
+  # what outlives a task: two encrypted disks a seat, one folder each for the robot's user alone, reached by that seat's task and no other
+  assert {
+    condition     = toset(keys(aws_efs_file_system.seat)) == toset(["a-copy", "a-keep", "b-copy", "b-keep"]) && alltrue([for f in aws_efs_file_system.seat : f.encrypted])
+    error_message = "two encrypted disks a seat"
+  }
+  assert {
+    condition = alltrue([for p in aws_efs_access_point.seat : length(p.posix_user) == 0 && p.root_directory[0].creation_info[0].owner_uid == 10006 && p.root_directory[0].creation_info[0].permissions == "0700"])
+    error_message = "one folder for the user of the robot and the server, closed to the others"
+  }
+  assert {
+    condition = alltrue([for k, d in aws_ecs_task_definition.seat : toset([for v in d.volume : v.name if length(v.efs_volume_configuration) > 0]) == toset(["copy", "keep"]) &&
+      alltrue([for v in d.volume : length(v.efs_volume_configuration) == 0 || (v.efs_volume_configuration[0].transit_encryption == "ENABLED" && v.efs_volume_configuration[0].file_system_id == aws_efs_file_system.seat["${k}-${v.name}"].id)]) &&
+    toset([for m in jsondecode(d.container_definitions)[0].mountPoints : "${m.sourceVolume}:${m.containerPath}"]) == toset(["data:/data", "sup:/run/sup", "tmp:/tmp", "keep:/keep", "copy:/copy"])])
+    error_message = "each seat mounts its own two disks, encrypted in transit"
+  }
+  assert {
+    condition     = alltrue([for k, t in aws_efs_mount_target.seat : t.security_groups == toset([aws_security_group.seat_disk[split("-", k)[0]].id]) && t.subnet_id == aws_subnet.public[split("-", k)[0]].id])
+    error_message = "a disk is in its seat's zone, behind its seat's own group"
+  }
+  assert {
+    condition = alltrue([for k, r in aws_vpc_security_group_ingress_rule.seat_disk : r.referenced_security_group_id == aws_security_group.seat_nfs[k].id && r.from_port == 2049 && r.to_port == 2049 && r.cidr_ipv4 == null]) && alltrue([
+    for k, r in aws_vpc_security_group_egress_rule.seat_nfs : r.referenced_security_group_id == aws_security_group.seat_disk[k].id && r.from_port == 2049 && r.to_port == 2049 && r.cidr_ipv4 == null])
+    error_message = "NFS between a seat and its own disks, no address range"
+  }
+  assert {
+    condition     = contains(one(aws_ecs_service.seat_a[0].network_configuration).security_groups, aws_security_group.seat_nfs["a"].id) && contains(one(aws_ecs_service.seat_b[0].network_configuration).security_groups, aws_security_group.seat_nfs["b"].id) && length(aws_security_group.seat_nfs) == 2 && length(aws_security_group.seat_disk) == 2 && length(one(aws_ecs_service.stack.network_configuration).security_groups) == 1
+    error_message = "a seat's task reaches its disks; the main task has its one group"
+  }
+  assert {
+    condition     = alltrue([for k, d in aws_ecs_task_definition.seat : one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "SEAT_KEEP_DIR"]) == "/keep" && one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "SEAT_COPY_DIR"]) == "/copy" && length([for e in jsondecode(d.container_definitions)[0].environment : e if e.name == "SEAT_LIST_FROM"]) == 0])
+    error_message = "the robot and the server are told where to keep"
+  }
   # the running task is not touched: a seat never restarts the keeper and the indexer
   assert {
     condition     = length([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e if e.name == "ROLE" || e.name == "KEEPER" || startswith(e.name, "PFP_")]) == 0 && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PUSHFEED"]) == "off"
@@ -340,6 +372,24 @@ run "a_seat_is_made_stopped_and_dry" {
     condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "off" && one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "ORDERS"]) == "dry"
     error_message = "dry by default"
   }
+}
+
+run "a_seat_takes_a_list_when_told_to" {
+  command = plan
+  variables {
+    seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, list_from = "/copy/user-feeds.json" } }
+  }
+  assert {
+    condition     = local.seat_environment["a"].SEAT_LIST_FROM == "/copy/user-feeds.json"
+    error_message = "the robot is given the file"
+  }
+}
+run "refuses_a_list_from_outside_the_seats_disks" {
+  command = plan
+  variables {
+    seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, list_from = "/run/sup/secrets/pushfeed/keypair.json" } }
+  }
+  expect_failures = [var.seats]
 }
 
 run "a_moved_seat_is_let_off_its_own_key_and_nothing_else" {

@@ -9,6 +9,11 @@ locals {
   }
   seats = { for k, s in var.seats : k => merge(s, local.seat_place[k]) }
 
+  # what a seat keeps over a new task, whose own disk is empty: the robot's list of who has a place (keeper#610: without it a robot with half the
+  # places taken does not start) and what the price server has answered (lean#104). Two small file systems a seat: "keep" (both) and "copy" (the
+  # robot's hourly second copy of the list). No key or token is on them. Only that seat's task reaches them.
+  seat_disks = { for p in setproduct(keys(local.seats), ["copy", "keep"]) : "${p[0]}-${p[1]}" => { seat = p[0], disk = p[1] } }
+
   # the pool keys that the provider settings name
   pool_keys = distinct(flatten(regexall("POOL_KEY_[1-9]", "${var.robot_providers} ${var.feed_providers}")))
   seat_secret_names = { for k, s in local.seats : k => merge(
@@ -34,6 +39,8 @@ locals {
     ORDERS            = s.orders_live ? "live" : "dry"
     ORDERS_PEERS      = join(",", var.orders_peers)
     MANIFEST_GZ_B64   = base64gzip(local.manifest)
+    SEAT_KEEP_DIR     = "/keep"
+    SEAT_COPY_DIR     = "/copy"
     PUSHFEED_PUBKEY   = s.pubkey
     DENY_PUBKEYS      = join(",", local.seat_deny[k])
     GW_UPSTREAMS      = var.gw_upstreams
@@ -41,7 +48,7 @@ locals {
     PFP_TICK_PHASE_MS = tostring(s.phase_ms)
     ROBOT_PROVIDERS   = jsonencode(jsondecode(var.robot_providers))
     FEED_PROVIDERS    = jsonencode(jsondecode(var.feed_providers))
-    }, var.snap_url == "" ? {} : { SNAP_URL = var.snap_url })
+    }, var.snap_url == "" ? {} : { SNAP_URL = var.snap_url }, s.list_from == null ? {} : { SEAT_LIST_FROM = s.list_from })
   }
 
   seat_container = { for k, s in local.seats : k => {
@@ -58,6 +65,8 @@ locals {
       { sourceVolume = "data", containerPath = "/data", readOnly = false },
       { sourceVolume = "sup", containerPath = "/run/sup", readOnly = false },
       { sourceVolume = "tmp", containerPath = "/tmp", readOnly = false },
+      { sourceVolume = "keep", containerPath = "/keep", readOnly = false },
+      { sourceVolume = "copy", containerPath = "/copy", readOnly = false },
     ]
     healthCheck = local.container.healthCheck
     logConfiguration = { logDriver = "awslogs", options = {
@@ -142,6 +151,72 @@ resource "aws_ecs_task_definition" "seat" {
   volume { name = "data" }
   volume { name = "sup" }
   volume { name = "tmp" }
+  dynamic "volume" {
+    for_each = toset(["copy", "keep"])
+    content {
+      name = volume.value
+      efs_volume_configuration {
+        file_system_id     = aws_efs_file_system.seat["${each.key}-${volume.value}"].id
+        transit_encryption = "ENABLED"
+        authorization_config { access_point_id = aws_efs_access_point.seat["${each.key}-${volume.value}"].id }
+      }
+    }
+  }
+}
+
+resource "aws_efs_file_system" "seat" {
+  for_each  = local.seat_disks
+  encrypted = true
+  tags      = { Name = "${local.prefix}-seat-${each.key}" }
+}
+# one folder, made for the user that the robot and the price server run as (10006, UID.pushfeed in stack.mjs) and closed to the others: no
+# posix_user, which would give every process in the task that user's rights
+resource "aws_efs_access_point" "seat" {
+  for_each       = local.seat_disks
+  file_system_id = aws_efs_file_system.seat[each.key].id
+  root_directory {
+    path = "/seat"
+    creation_info {
+      owner_uid   = 10006
+      owner_gid   = 10006
+      permissions = "0700"
+    }
+  }
+}
+resource "aws_efs_mount_target" "seat" {
+  for_each        = local.seat_disks
+  file_system_id  = aws_efs_file_system.seat[each.key].id
+  subnet_id       = aws_subnet.public[local.seats[each.value.seat].subnet].id
+  security_groups = [aws_security_group.seat_disk[each.value.seat].id]
+}
+# NFS from a seat to its own disks and nothing else: the main task and the other seat are members of neither group
+resource "aws_security_group" "seat_nfs" {
+  for_each    = local.seats
+  name        = "${local.prefix}-seat-${each.key}-nfs"
+  description = "seat ${each.key}: out to its own disks"
+  vpc_id      = aws_vpc.this.id
+}
+resource "aws_security_group" "seat_disk" {
+  for_each    = local.seats
+  name        = "${local.prefix}-seat-${each.key}-disk"
+  description = "seat ${each.key} disks: from that seat's task only"
+  vpc_id      = aws_vpc.this.id
+}
+resource "aws_vpc_security_group_egress_rule" "seat_nfs" {
+  for_each                     = local.seats
+  security_group_id            = aws_security_group.seat_nfs[each.key].id
+  referenced_security_group_id = aws_security_group.seat_disk[each.key].id
+  ip_protocol                  = "tcp"
+  from_port                    = 2049
+  to_port                      = 2049
+}
+resource "aws_vpc_security_group_ingress_rule" "seat_disk" {
+  for_each                     = local.seats
+  security_group_id            = aws_security_group.seat_disk[each.key].id
+  referenced_security_group_id = aws_security_group.seat_nfs[each.key].id
+  ip_protocol                  = "tcp"
+  from_port                    = 2049
+  to_port                      = 2049
 }
 
 # Two resources, not one for_each: b is changed only after a has settled, so one apply never restarts both seats at once.
@@ -164,10 +239,11 @@ resource "aws_ecs_service" "seat_a" {
   }
   network_configuration {
     subnets          = [aws_subnet.public[local.seats["a"].subnet].id]
-    security_groups  = [aws_security_group.task.id]
+    security_groups  = [aws_security_group.task.id, aws_security_group.seat_nfs["a"].id]
     assign_public_ip = true
   }
-  depends_on = [terraform_data.seats_ready, aws_iam_role_policy.seat_exec, aws_route_table_association.public, aws_vpc_security_group_egress_rule.task]
+  depends_on = [terraform_data.seats_ready, aws_iam_role_policy.seat_exec, aws_route_table_association.public, aws_vpc_security_group_egress_rule.task,
+  aws_efs_mount_target.seat, aws_vpc_security_group_egress_rule.seat_nfs, aws_vpc_security_group_ingress_rule.seat_disk]
 }
 resource "aws_ecs_service" "seat_b" {
   count                              = contains(keys(var.seats), "b") ? 1 : 0
@@ -188,10 +264,11 @@ resource "aws_ecs_service" "seat_b" {
   }
   network_configuration {
     subnets          = [aws_subnet.public[local.seats["b"].subnet].id]
-    security_groups  = [aws_security_group.task.id]
+    security_groups  = [aws_security_group.task.id, aws_security_group.seat_nfs["b"].id]
     assign_public_ip = true
   }
-  depends_on = [aws_ecs_service.seat_a, terraform_data.seats_ready, aws_iam_role_policy.seat_exec, aws_route_table_association.public, aws_vpc_security_group_egress_rule.task]
+  depends_on = [aws_ecs_service.seat_a, terraform_data.seats_ready, aws_iam_role_policy.seat_exec, aws_route_table_association.public, aws_vpc_security_group_egress_rule.task,
+  aws_efs_mount_target.seat, aws_vpc_security_group_egress_rule.seat_nfs, aws_vpc_security_group_ingress_rule.seat_disk]
 }
 
 resource "aws_cloudwatch_metric_alarm" "seat_down" {
