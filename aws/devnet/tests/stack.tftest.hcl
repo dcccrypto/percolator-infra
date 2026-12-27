@@ -7,6 +7,13 @@ mock_provider "aws" {
   mock_resource "aws_ecs_task_definition" { defaults = { arn = "arn:aws:ecs:eu-west-2:000000000000:task-definition/mock:1" } }
 }
 
+# devnet.tfvars records what is applied, and the runs are read on top of it: no run sees recorded seats unless it sets its own
+variables {
+  seats        = {}
+  snap_url     = ""
+  pushfeed_env = {}
+}
+
 run "running" {
   command = apply
 
@@ -222,6 +229,9 @@ run "refuses_long_log_retention" {
 # ---- the long-tail price seats (seats.tf) --------------------------------------------------------------------------------------------------
 run "no_seat_by_default" {
   command = plan
+  variables {
+    seats = null # the default of variables.tf
+  }
   assert {
     condition     = length(aws_ecs_task_definition.seat) == 0 && length(aws_ecs_service.seat_a) == 0 && length(aws_ecs_service.seat_b) == 0 && length(aws_cloudwatch_log_group.seat) == 0
     error_message = "nothing of a seat without the setting"
