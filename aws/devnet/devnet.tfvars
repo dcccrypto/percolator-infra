@@ -16,3 +16,10 @@ gw_upstreams = "https://api.devnet.solana.com;rate=1.9"
 
 keeper       = "saver" # saver and outsider, dry while live = false
 limits_store = true    # the site's shared limits, in place of Upstash
+
+# price seats, DRY (live is not set): robot, orders feed and price server each. The public names stay on the Mac until step W7
+seats = {
+  a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, tunnel = true, run = true, image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:3ac5f8c994be3aaa1235eb2851ecb63197cb84e1e4c417aeba3f688a13f8fd51" }
+  b = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true, tunnel = true, run = true, image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:3ac5f8c994be3aaa1235eb2851ecb63197cb84e1e4c417aeba3f688a13f8fd51" }
+}
+snap_url = "https://percolator-test-build.vercel.app/api/lean/snapshot"
