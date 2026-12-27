@@ -199,7 +199,7 @@ resource "aws_security_group" "seat_nfs" {
 resource "aws_security_group" "seat_disk" {
   for_each    = local.seats
   name        = "${local.prefix}-seat-${each.key}-disk"
-  description = "seat ${each.key} disks: from that seat's task only"
+  description = "seat ${each.key} disks: from the task of that seat only"
   vpc_id      = aws_vpc.this.id
 }
 resource "aws_vpc_security_group_egress_rule" "seat_nfs" {
