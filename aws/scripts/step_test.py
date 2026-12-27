@@ -1,5 +1,5 @@
 """step.py: the plan guard, and whole steps against stand-ins for tofu, the logs, launchctl, the Mac's servers and Cloudflare."""
-import base64, contextlib, io, json, os, pathlib, shutil, subprocess, sys, tempfile, threading, unittest
+import base64, json, os, pathlib, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -63,6 +63,9 @@ elif cmd == "show":
     if extra: add(extra, ["delete"], {}, None)
     print(json.dumps({"resource_changes": rc}))
 elif cmd == "apply":
+    if os.environ.get("FAKE_APPLY_SLOW"):
+        import time
+        pathlib.Path(str(world) + ".applying").write_text("1"); time.sleep(2)
     new = json.loads(pathlib.Path(args[-1]).read_text()); world.write_text(json.dumps(new))
     with open(str(world) + ".applies", "a") as f: f.write(json.dumps({k: [v["env"]["LIVE"], v["env"].get("ORDERS"), v["run"]] for k, v in new.items()}) + "\n")
 '''
@@ -89,6 +92,9 @@ if a[:2] == ["ecs", "list-tasks"]:
             if not state(u)["run"]:
                 open(world + ".mac", "a").write("ecs: nothing left\n")
             print(json.dumps({"taskArns": []}))
+elif a[:2] == ["ecs", "describe-services"]:
+    u = unit(opt("--services"))
+    print(json.dumps({"services": [{"status": "ACTIVE", "desiredCount": int(state(u)["run"]), "taskDefinition": f"td/{u}"}]}))
 elif a[:2] == ["ecs", "describe-tasks"]:
     arn = opt("--tasks"); u = arn.split("/")[1].replace("stopping-", "")[0:1]; u = "stack" if u == "s" else u
     print(json.dumps({"tasks": [{"taskArn": arn, "taskDefinitionArn": f"td/{u}", "lastStatus": "DEACTIVATING" if "stopping-" in arn else "RUNNING"}]}))
@@ -148,6 +154,11 @@ class Web(BaseHTTPRequestHandler):
             return self.send({"result": [{"id": p.split("name=")[1]}]})
         if p.startswith("/public/"):
             n = int(p.split("/")[2])
+            if Web.records.get(f"devnet-price-{n}.percolator.trade", "").startswith("ecs-"):  # the AWS server answers: a dry one has no peers
+                seat = json.loads(pathlib.Path(Web.world).read_text())["a" if n == 2 else "b"]
+                return self.send({"idx": n - 1, "peers": 2 if seat["env"]["ORDERS"] == "live" else 0})
+            if not mac_server_up(Web.world, n - 1):
+                return self.send_error(502)
             return self.send({"idx": n - 1, "peers": 2})
         if p.startswith("/mac/"):
             i = int(p.split("/")[2]) - 24851
@@ -364,6 +375,52 @@ class Steps(unittest.TestCase):
         code, out = self.step("back")
         self.assertEqual((code, self.disabled()), (3, False), out)
         self.assertIn("still points at AWS", out)
+
+    def test_dns_set_back_by_hand_lets_back_finish(self):
+        self.assertEqual(self.step("orders-live", "a")[0], 0)
+        Web.dns_broken = True
+        self.assertEqual(self.step("back")[0], 3)
+        Web.records["devnet-price-2.percolator.trade"] = "mac-id.cfargotunnel.com"  # the token still cannot
+        code, out = self.step("back")
+        self.assertEqual((code, self.disabled()), (0, False), out)
+
+    def test_no_mac_server_is_started_for_a_key_aws_can_still_sign_with(self):
+        # a: moved; its way back fails at the apply, so AWS still signs although the settings may say otherwise
+        self.assertEqual(self.step("orders-live", "a")[0], 0)
+        self.assertEqual(self.step("back", FAKE_APPLY_FAIL="1")[0], 3)
+        self.assertEqual(self.state()["a"]["env"]["ORDERS"], "live")
+        code, out = self.step("orders-live", "b")
+        self.assertEqual((self.state()["a"]["env"]["ORDERS"], self.disabled(1)), ("live", True), out)
+
+    def test_a_lost_setting_does_not_start_the_mac_server(self):
+        self.assertEqual(self.step("orders-live", "a")[0], 0)
+        (self.root / "aws/devnet/devnet.tfvars").write_text(TFVARS)
+        code, out = self.step("orders-live", "b")
+        self.assertEqual((code, self.state()["a"]["env"]["ORDERS"], self.disabled(1)), (2, "live", True), out)
+
+    def test_an_interrupted_apply_is_let_finish(self):
+        env = {**os.environ, **self.env, "FAKE_APPLY_SLOW": "1"}
+        p = subprocess.Popen([sys.executable, str(self.root / "aws/scripts/step.py"), "price-live", "a"], env=env,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
+        marker = pathlib.Path(str(self.world) + ".applying")
+        for _ in range(600):
+            if marker.exists():
+                break
+            time.sleep(0.05)
+        os.killpg(p.pid, signal.SIGINT)  # as ctrl-C in a terminal: the whole group
+        out = p.communicate(timeout=60)[0]
+        self.assertEqual((p.returncode, self.state()["a"]["env"]["LIVE"]), (3, "on"), out)
+        self.assertIn("interrupted", out)
+        self.assertEqual(self.step("back")[0], 0)
+        self.assertEqual(self.state()["a"]["env"]["LIVE"], "off")
+
+    def test_applied_settings_left_aside_by_a_killed_run_come_back(self):
+        self.assertEqual(self.step("seats-image", NEW)[0], 0)
+        applied = self.tf()
+        (self.root / "aws/devnet/.step-applied.bak").write_text(json.dumps({"aws/devnet/devnet.tfvars": applied}))
+        (self.root / "aws/devnet/devnet.tfvars").write_text(TFVARS)  # killed between checkout and write-back
+        code, out = self.step("plan")
+        self.assertEqual((code, self.tf()), (0, applied), out)
 
     def test_manifest_replaces_all_three(self):
         new = self.tmp / "manifest.json"

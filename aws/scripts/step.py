@@ -52,6 +52,23 @@ def run(cmd, **kw):
     return r.stdout
 
 
+def run_to_the_end(cmd):
+    """an apply is never cut short: tofu gets a session of its own, so ctrl-C (or whoever kills this script) leaves it to finish and unlock"""
+    with tempfile.TemporaryFile("w+") as out:
+        p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        stopped = False
+        while True:
+            try:
+                p.wait()
+                break
+            except KeyboardInterrupt:
+                stopped = True
+                say("interrupted: the apply is running and is let finish")
+        out.seek(0)
+        if p.returncode or stopped:
+            raise Failed(f"{' '.join(cmd[:4])} ...: " + ("interrupted" if stopped else f"exit {p.returncode}") + f"\n{out.read()[-3000:]}")
+
+
 # ---- devnet.tfvars -------------------------------------------------------------------------------------------------------------------------
 def seat_line(text, seat):
     found = [m for m in re.finditer(rf"(?m)^[ \t]*{seat}[ \t]*=[ \t]*\{{.*\}}[ \t]*$", text)]
@@ -294,7 +311,7 @@ def plan_apply(root, rules, label):
             return False
         say(f"{label}: applying {', '.join(changed)}")
         try:
-            run(TOFU + d + ["apply", "-input=false", "-no-color", out])
+            run_to_the_end(TOFU + d + ["apply", "-input=false", "-no-color", out])
         except Failed as e:
             raise Failed(f"the apply did not finish (ECS rolls a failed deployment back):\n{e}")
     return True
@@ -310,7 +327,7 @@ def family(seat):
 
 def tasks_of(seat, desired):
     arns = ecs("list-tasks", "--cluster", CLUSTER, "--family", family(seat), "--desired-status", desired)["taskArns"]
-    return ecs("describe-tasks", "--cluster", CLUSTER, "--tasks", *arns)["tasks"] if arns else []
+    return [t for i in range(0, len(arns), 100) for t in ecs("describe-tasks", "--cluster", CLUSTER, "--tasks", *arns[i:i + 100])["tasks"]]
 
 
 def wait_stopped(seat):
@@ -321,14 +338,31 @@ def wait_stopped(seat):
     wait_for(f"no task of {family(seat)} left", probe, 6)
 
 
+def definition(arn):
+    c = ecs("describe-task-definition", "--task-definition", arn)["taskDefinition"]["containerDefinitions"][0]
+    return c["image"], {e["name"]: e["value"] for e in c.get("environment") or []}
+
+
+def signing_on_aws():
+    """places in the price set whose key AWS can sign orders with NOW: a task not yet stopped, or a service that would start one, with ORDERS=live.
+    Asked of ECS itself, not of devnet.tfvars: a failed or half-undone apply leaves the two apart. No answer from ECS = the step stops."""
+    out = set()
+    for k in SEAT_IDX:
+        arns = {t["taskDefinitionArn"] for d in ("RUNNING", "STOPPED") for t in tasks_of(k, d) if t["lastStatus"] != "STOPPED"}
+        services = ecs("describe-services", "--cluster", CLUSTER, "--services", family(k)).get("services") or []
+        arns |= {s["taskDefinition"] for s in services if s.get("status") == "ACTIVE" and s.get("desiredCount", 0) > 0}
+        if any(definition(a)[1].get("ORDERS") == "live" for a in arns):
+            out.add(SEAT_IDX[k])
+    return out
+
+
 def running_task(seat, expect):
     """the id of the running task whose definition is what `expect` says, else None (an old or a rolled-back one does not count)"""
     for t in tasks_of(seat, "RUNNING"):
         if t["lastStatus"] != "RUNNING":
             continue
-        c = ecs("describe-task-definition", "--task-definition", t["taskDefinitionArn"])["taskDefinition"]["containerDefinitions"][0]
-        env = {e["name"]: e["value"] for e in c.get("environment") or []}
-        if expect.get("image") and c["image"] != expect["image"]:
+        image, env = definition(t["taskDefinitionArn"])
+        if expect.get("image") and image != expect["image"]:
             continue
         if any(env.get(n) != v for n, v in expect.get("env", {}).items()):
             continue
@@ -372,6 +406,12 @@ def git(root, *args):
 
 
 def sync(root):
+    saved = root / SAVED
+    if saved.exists():  # the last run was killed while the files were away
+        for p, text in json.loads(saved.read_text()).items():
+            (root / p).write_text(text)
+        saved.unlink()
+        say("put back what was applied (the last run was cut off while updating the checkout)")
     dirty = [l[3:] for l in git(root, "status", "--porcelain", "--untracked-files=no").splitlines()]
     other = [p for p in dirty if p not in (TF, MANIFEST)]
     if other:
@@ -391,6 +431,7 @@ def sync(root):
     finally:
         for p, text in merged.items():
             (root / p).write_text(text)
+        (root / SAVED).unlink(missing_ok=True)
 
 
 def merge(root, p, ours):
@@ -466,6 +507,8 @@ def mac_stop(label, server=None):
 
 
 def mac_start(label, server=None):
+    if server is not None and server in signing_on_aws():
+        raise Failed(f"Mac server {server + 1} is NOT started: AWS can sign with its key. Run `step.py back` (or set that seat's run = false) first")
     u = f"gui/{os.getuid()}"
     lctl("enable", f"{u}/{label}")
     lctl("bootstrap", u, str(HOME / f"Library/LaunchAgents/{label}.plist"), must=False)  # loaded already = fine
@@ -513,6 +556,7 @@ WATCH = "com.percolator.livetest-servers-watch"
 
 def mac_is(moved):
     """the Mac as it must be when the servers `moved` (places in the set) sign on AWS: the others run and find each other, those do not run"""
+    moved = moved | signing_on_aws()  # whatever the settings say
     for i in (i for i in range(3) if i not in moved):
         if not answers(i):
             mac_start(f"com.percolator.livetest-orders{i}", i)
@@ -609,12 +653,12 @@ def back_signing(root, name, seat, before):
             left = f"{family(seat)} is left STOPPED (run = false): it did not come up dry"
     if name == "orders-live":
         mac_is(on_aws((root / TF).read_text()))
-        ok = dns(seat, back=True)
+        dns(seat, back=True)  # if it could not, the check below waits for a hand
         n = SEAT_IDX[seat]
-        if not ok:
-            left = f"devnet-price-{n + 1} still points at AWS: set its CNAME to the Mac's tunnel by hand (line above)"
-        else:
-            wait_for(f"public devnet-price-{n + 1} is the Mac's again", lambda: ((s := status_of(PUBLIC.format(n=n + 1)))[0] == n, f"idx/peers {s}"), 5)
+        try:
+            wait_for(f"public devnet-price-{n + 1} is the Mac's again", lambda: (((s := status_of(PUBLIC.format(n=n + 1)))[0] == n and (s[1] or 0) >= 1), f"idx/peers {s}"), 5)
+        except Failed as e:
+            left = f"devnet-price-{n + 1} still points at AWS: set its CNAME to the Mac's tunnel by hand (line above), then `step.py back` again\n{e}"
     return left
 
 
