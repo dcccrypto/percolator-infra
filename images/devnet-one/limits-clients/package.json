@@ -1,0 +1,11 @@
+{
+  "name": "limits-clients",
+  "private": true,
+  "description": "The app's own Upstash clients, at its pinned versions, against ../limits.mjs. Test only: nothing here goes into the image.",
+  "scripts": { "test": "node --test" },
+  "dependencies": {
+    "@upstash/ratelimit": "2.0.8",
+    "@upstash/redis": "1.36.4",
+    "fengari": "0.1.4"
+  }
+}

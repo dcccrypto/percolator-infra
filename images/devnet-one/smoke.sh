@@ -30,10 +30,11 @@ const least = {
 const more = {
   PYTH_PUSHER: "on", PUSHER_KEYPAIR: pusher.text, PUSHER_PUBKEY: pusher.pub, HERMES_KEY: "smoke-hermes-key-0123456789",
   TUNNEL_TOKEN: "smoke-tunnel-token-0123456789", INDEXER_WS_URL: "ws://127.0.0.1:18899/smoke-indexer-ws-key-0123456789",
+  LIMITS_TOKEN: "smoke-limits-token-0123456789abcdef0123456789",
 };
 const file = (name, env) => writeFileSync(`${dir}/${name}`, Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
 file("least", least); file("all", { ...least, ...more });
-writeFileSync(`${dir}/hunt`, [keeper.text, pusher.text, more.HERMES_KEY, more.TUNNEL_TOKEN, "smoke-rpc-key-0123456789", "smoke-indexer-ws-key-0123456789"].join("\n") + "\n");
+writeFileSync(`${dir}/hunt`, [keeper.text, pusher.text, more.HERMES_KEY, more.TUNNEL_TOKEN, more.LIMITS_TOKEN, "smoke-rpc-key-0123456789", "smoke-indexer-ws-key-0123456789"].join("\n") + "\n");
 JS
 
 # the same list as linuxParameters.capabilities.drop in aws/devnet/main.tf
@@ -59,7 +60,7 @@ sleep 20
 echo "status: $(status)"
 [ "$(field restore state)" = "done" ] || fail "the restore did not finish"
 for p in gateway keeper indexer litestream; do [ "$(field "$p" restarts1h)" = 0 ] || fail "$p restarted"; done
-for p in pusher pushfeed tunnel; do [ -z "$(field "$p" state)" ] || fail "$p runs although it is off"; done
+for p in pusher pushfeed tunnel limits; do [ -z "$(field "$p" state)" ] || fail "$p runs although it is off"; done
 docker logs "$NAME" > "$T/logs" 2>&1
 grep -qF 'sup: tunnel off (no TUNNEL_TOKEN)' "$T/logs" || fail "it does not say that there is no tunnel"
 grep -qF 'ALERT devnet-one' "$T/logs" && fail "an alert on a first start"
@@ -107,7 +108,18 @@ start=$(date +%s); docker stop -t 110 "$NAME" > /dev/null; took=$(( $(date +%s) 
 docker rm "$NAME" > /dev/null
 
 # a NEW task (empty /data), now with the switches on: the database comes back from the copy, and only then do the indexer and the copy start
-run all; up gateway keeper pusher indexer litestream
+run all; up gateway keeper pusher indexer litestream limits
+# the site's limit store: it takes the app's command with the token, refuses without it, keeps what it was told over a restart of its own
+L=smoke-limits-token-0123456789abcdef0123456789
+once() { curl -s -m 5 -H "authorization: Bearer $1" -d '[["set","smoke:once",1,"nx","ex",300]]' http://127.0.0.1:24880/pipeline; }
+[ "$(once "$L")" = '[{"result":"OK"}]' ] || fail "the limit store did not take a command: $(once "$L")"
+[ "$(once "${L}x")" = '{"error":"ERR unauthorised"}' ] || fail "the limit store answered a wrong token"
+sleep 2; old=$(field limits pid); docker exec "$NAME" sh -c "kill -9 $old"
+for _ in $(seq 1 30); do sleep 1; [ "$(field limits state)" = running ] && [ "$(field limits pid)" != "$old" ] && break; done
+for _ in $(seq 1 10); do [ -n "$(once "$L")" ] && break; sleep 1; done
+[ "$(once "$L")" = '[{"result":null}]' ] || fail "the limit store forgot over a restart: $(once "$L")"
+pid=$(field limits pid); [ "$(docker exec "$NAME" sh -c "grep '^Uid:' /proc/$pid/status | awk '{print \$2}'")" = 10010 ] || fail "the limit store does not run as its own user"
+docker exec -u 10005:10005 "$NAME" cat /run/sup/secrets/limits/token > /dev/null 2>&1 && fail "the tunnel's user can read the limit store's token"
 again=$(health | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).backfilled))')
 [ "$again" = "$first" ] || fail "the database was not restored: backfilled $first before, $again after"
 for _ in $(seq 1 60); do [ "$(field tunnel restarts1h)" -ge 2 ] 2>/dev/null && break; sleep 1; done
@@ -123,7 +135,7 @@ grep -qF 'upgrade /smoke-indexer-ws-key-0123456789' "$T/rpc.log" || fail "the in
 docker logs "$NAME" > "$T/logs2" 2>&1 # a file: grep -q on a pipe would end the writer and fail the pipeline
 grep -qF 'sup: restore done' "$T/logs2" || fail "no restore"
 : > "$T/penv"
-for p in gateway:10001 keeper:10002 pusher:10003 indexer:10004 tunnel:10005; do
+for p in gateway:10001 keeper:10002 pusher:10003 indexer:10004 tunnel:10005 limits:10010; do
   pid=$(field "${p%:*}" pid); [ -n "$pid" ] || continue # the tunnel may be between two tries
   docker exec -u "${p#*:}:${p#*:}" "$NAME" sh -c "tr '\\0' '\\n' < /proc/$pid/environ" >> "$T/penv" || [ "${p%:*}" = tunnel ] || fail "cannot read the environment of ${p%:*}"
 done

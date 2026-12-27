@@ -48,7 +48,12 @@ MUTANTS = [
     ("delete markers pile up", S, "expired_object_delete_marker = true", "expired_object_delete_marker = false"),
     ("the task may delete old versions", S, '"s3:DeleteObject"]', '"s3:DeleteObject", "s3:DeleteObjectVersion"]'),
     ("logs kept 30 days", V, "[1, 3, 5, 7, 14]", "[1, 3, 5, 7, 14, 30]"),
+    ("the limit store on by default", V, 'variable "limits_store" {\n  type        = bool\n  default     = false', 'variable "limits_store" {\n  type        = bool\n  default     = true'),
+    ("the limit store without the tunnel", S, "!var.limits_store || var.tunnel", "var.tunnel == var.tunnel"),
+    ("the limit store's token is not asked for", S, 'var.limits_store ? { LIMITS_TOKEN = "limits-token" } : {},', ''),
     # --- inside the container
+    ("a short token opens the limit store", T, 'refused: limitsToken.length < 32 ? "the limits store\'s token is shorter than 32 characters" : null,', 'refused: null,'),
+    ("the limit store's token stays in the environment", T, '"OUTSIDER_RPC_URL", "LIMITS_TOKEN"];', '"OUTSIDER_RPC_URL"];'),
     ("a process that ends is not restarted", P, 'p.state === "backoff" && now >= p.nextAt', "false"),
     ("one failure stops everything", P, "    p.child = null; p.lastExit = why; p.since = now;", "    p.child = null; p.lastExit = why; p.since = now;\n    if (!this.stopping && code !== 0) void this.stop();"),
     ("a new copy does not wait for the old one", P, "          if (p.failures >= spec.failures) { this.log(", "          if (p.failures >= spec.failures) { p.state = \"backoff\"; p.nextAt = 0; this.log("),

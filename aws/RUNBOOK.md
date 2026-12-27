@@ -37,6 +37,25 @@ aws/scripts/put-secrets.sh "$D" && rm -rf "$D"
 
 **5. Sign (later, after the keeper's review).** `live = true`, apply. Look up the keeper address on chain. Stop (`live = false`, apply) if it loses far more than expected or an ALERT stays.
 
+## The site's limit store (in place of Upstash)
+The site (many instances) keeps its limits in one store: faucet, quotes, calls by address. It runs in the main task (`images/devnet-one/limits.mjs`),
+on 127.0.0.1:24880, reached through tunnel `devnet-aws` as `devnet-limits.percolator.trade`. It takes the app's two commands with a long token, nothing else.
+The counts are a file on the task's disk: a restart of the process keeps them, a new task (any apply) starts from zero.
+While it is away the faucet is closed and pages keep reading (percolator-launch, `lib/limit-store.ts`).
+
+| # | Do | See | Minutes |
+|---|---|---|---|
+| 1 | Cloudflare: tunnel `devnet-aws`, add public hostname `devnet-limits.percolator.trade` -> `http://127.0.0.1:24880` (the DNS name comes with it) | 502 until step 4 | 2 |
+| 2 | `umask 077; D=$(mktemp -d); openssl rand -hex 32 > "$D/limits-token"; aws/scripts/put-secrets.sh "$D"` (keep `$D` for step 6) | `stored: /percolator-devnet/limits-token` | 1 |
+| 3 | Merge the PR; take the digest from the `images` run on main | the run is green | 12 |
+| 4 | `devnet.tfvars`: `image` = the new digest, `limits_store = true`; plan, apply | task replaced, the exec role gains one parameter, nothing destroyed. The indexer is away for some minutes | 6 |
+| 5 | `curl -s https://devnet-limits.percolator.trade/health` | `{"ok":true}`; log: `[limits] limits: listening` | 1 |
+| 6 | The two settings in Vercel, then redeploy: `UPSTASH_REDIS_REST_URL=https://devnet-limits.percolator.trade`, `UPSTASH_REDIS_REST_TOKEN` = the line in `$D/limits-token`; then `rm -rf "$D"` | no `[RateLimit] ERROR` and no `DEGRADED` in the site's log; after a few page loads the log line `limits: keys=` is above 0 (every 5 min) | 5 |
+| 7 | Add `"limits": "https://devnet-limits.percolator.trade/health",` to `aws/watch/outside-watch.json` (PR) | the next watch run says `all well` | 5 |
+
+Every page call asks the store once, so set the Vercel functions' region to London (`lhr1`) if it is not there.
+**Way back (5 min):** take the two settings out of Vercel and redeploy (each instance counts for itself, as without Upstash).
+
 ## Way back
 | What | Steps | Time |
 |---|---|---|

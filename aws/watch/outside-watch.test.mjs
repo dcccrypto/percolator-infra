@@ -38,3 +38,8 @@ test("the indexer and the wallets are watched", () => {
   assert.match(out, /AWS keeper: 2\.000 SOL, under 3/);
   assert.match(out, /price key 1: its balance could not be read/);
 });
+
+test("the limit store is asked when it is named, and its silence is said", () => {
+  assert.deepEqual(judge(seen(undefined, { limits: { body: { ok: true } } })), []);
+  for (const limits of [{ error: "status 502" }, { body: {} }]) assert.match(judge(seen(undefined, { limits })).join(), /limit store: no answer .*faucet is closed/);
+});
