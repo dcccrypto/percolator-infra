@@ -11,3 +11,4 @@ pyth_pusher      = false
 alert_email      = "alerts@example.invalid"
 keeper           = "launch"
 longtail_pushers = false
+limits_store     = false
