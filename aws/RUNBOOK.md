@@ -56,6 +56,23 @@ While it is away the faucet is closed and pages keep reading (percolator-launch,
 Every page call asks the store once, so set the Vercel functions' region to London (`lhr1`) if it is not there.
 **Way back (5 min):** take the two settings out of Vercel and redeploy (each instance counts for itself, as without Upstash).
 
+## One command per step (aws/scripts/step.py)
+From the checkout that applies (`local.auto.tfvars` and the tofu backend there), with AWS credentials in the environment. The script brings the code to
+`origin/main`, keeps what was applied, edits `devnet.tfvars`, and applies only a plan that changes what the step changes. Then it reads the logs.
+Exit 0 done, 2 refused (nothing applied), 3 a check failed. **Way back of the last step: `aws/scripts/step.py back`.** Commit `devnet.tfvars` after a step, as before.
+
+| Command | What | It checks | Takes |
+|---|---|---|---|
+| `aws/scripts/step.py plan` | nothing: what an apply would change (expected: nothing) | | 2 min |
+| `... seats-image sha256:<d>` | both seats on a new image; the main task is not touched | each robot starts, each price server answers, no ALERT | 10 to 15 min |
+| `... keeper-image sha256:<d>` | the main task on a new image (indexer and limit store away about 5 min) | saver and outsider report | 10 to 15 min |
+| `... keeper-live` | the saver signs | `"mode":"live"` | 10 min |
+| `... manifest` | the stack manifest of the switch, to the main task and both seats (all replaced) | robots and saver report | 15 min |
+| `... price-live a` (then `b`) | the seat's robot posts. The Mac's robot keeps running: the program takes either | a post lands | 10 min |
+| `... orders-live a` (then `b`) | the seat's price server takes over the Mac's: stops the Mac's server, applies, moves the DNS name | `peers=2`, then the public name answers; **then place one test order** | 15 to 20 min |
+
+`orders-live` changes the Mac (peers of server 1 by public names; that seat's server and the local servers watch disabled) and the DNS record, and `back` puts all of it back.
+
 ## Way back
 | What | Steps | Time |
 |---|---|---|

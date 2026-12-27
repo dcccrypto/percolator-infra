@@ -57,7 +57,7 @@ locals {
     essential              = true
     user                   = "0"
     readonlyRootFilesystem = true
-    linuxParameters        = { capabilities = { drop = local.dropped_capabilities } }
+    linuxParameters        = { capabilities = { add = [], drop = local.dropped_capabilities } } # add: as in main.tf
     stopTimeout            = 60
     environment            = [for n in sort(keys(local.seat_environment[k])) : { name = n, value = local.seat_environment[k][n] }]
     secrets                = [for n in sort(keys(local.seat_secret_arns[k])) : { name = n, valueFrom = local.seat_secret_arns[k][n] }]
@@ -158,7 +158,10 @@ resource "aws_ecs_task_definition" "seat" {
       efs_volume_configuration {
         file_system_id     = aws_efs_file_system.seat["${each.key}-${volume.value}"].id
         transit_encryption = "ENABLED"
-        authorization_config { access_point_id = aws_efs_access_point.seat["${each.key}-${volume.value}"].id }
+        authorization_config {
+          access_point_id = aws_efs_access_point.seat["${each.key}-${volume.value}"].id
+          iam             = "DISABLED" # written out, as AWS may return it: a difference here replaces the task
+        }
       }
     }
   }
