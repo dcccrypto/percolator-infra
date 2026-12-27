@@ -289,11 +289,12 @@ resource "aws_cloudwatch_metric_alarm" "seat_down" {
   alarm_actions       = [aws_sns_topic.alerts.arn]
   ok_actions          = [aws_sns_topic.alerts.arn]
 }
+# price=none: a market whose pools are dead and whose price has stopped; after some minutes anybody can end it at the old mark (keeper#621, #622)
 resource "aws_cloudwatch_log_metric_filter" "seat" {
   for_each       = local.seats
   name           = "${local.prefix}-seat-${each.key}-alert"
   log_group_name = aws_cloudwatch_log_group.seat[each.key].name
-  pattern        = "\"ALERT devnet-one\""
+  pattern        = "?\"ALERT devnet-one\" ?\"price=none\""
   metric_transformation {
     name      = "seat_${each.key}_alerts"
     namespace = local.prefix
