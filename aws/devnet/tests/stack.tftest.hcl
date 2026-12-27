@@ -354,6 +354,12 @@ run "two_seats" {
     condition     = toset(keys(aws_efs_file_system.seat)) == toset(["a-copy", "a-keep", "b-copy", "b-keep"]) && alltrue([for f in aws_efs_file_system.seat : f.encrypted])
     error_message = "two encrypted disks a seat"
   }
+  # EC2 takes only these characters in a security group's description (no apostrophe); the mocks do not check it, the apply fails
+  assert {
+    condition = alltrue([for g in concat([aws_security_group.task], values(aws_security_group.seat_nfs), values(aws_security_group.seat_disk)) :
+    can(regex("^[a-zA-Z0-9 ._:/()#,@\\[\\]+=&;{}!$*-]{1,255}$", g.description))])
+    error_message = "a security group description has a character EC2 refuses"
+  }
   assert {
     condition     = alltrue([for p in aws_efs_access_point.seat : length(p.posix_user) == 0 && p.root_directory[0].creation_info[0].owner_uid == 10006 && p.root_directory[0].creation_info[0].permissions == "0700"])
     error_message = "one folder for the user of the robot and the server, closed to the others"
