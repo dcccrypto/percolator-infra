@@ -16,11 +16,11 @@ env:
   # indexer: percolator-indexer#597 head (on #596)
   INDEXER_SHA: 66326597aef0787c183696d3f831ae90c71e8abc
   # saver and outsider (KEEPER=saver): percolator-oracle-keeper#612
-  SAVER_SHA: b09468ac15488484c403bdde7a8823cead3728b4
+  SAVER_SHA: e94f2f591a2aad0ac19e3a64f145736a178e6b7d
   # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#610
   PRICE_SHA: 179b1dbd5f267a166ddfa8af3128351dcf933db5
   # price server of the price seats: percolator-lean#103
-  ORDERS_SHA: d51b4fca437f34adeec02c75e7ecd5a91228a324
+  ORDERS_SHA: e46489451e79e084349e7e9e1a8b78c6f2819b71
 jobs:
   check:
     runs-on: ubuntu-24.04
