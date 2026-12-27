@@ -137,6 +137,23 @@ test("secrets: one 0400 file for the one process that needs it, never in an envi
   assert.ok(s.secrets.includes("abcdefghijklmnopqrstuvwxyz"), "the key inside an RPC url is redacted too");
 });
 
+test("the limit store runs only with its token: its own user and file, on 127.0.0.1, and a short token is refused", (t) => {
+  assert.equal(build(t, least()).spec("limits")?.name, undefined);
+  assert.equal(build(t, least({ LIMITS_TOKEN: " \n" })).spec("limits")?.name, undefined, "a blank token is no token");
+  const token = "0123456789abcdef".repeat(4), s = build(t, least({ LIMITS_TOKEN: `${token}\n` })), l = s.spec("limits");
+  assert.equal(l.uid, UID.limits);
+  assert.equal(new Set(Object.values(UID)).size, Object.keys(UID).length, "no two processes share a user");
+  assert.equal(l.refused, null);
+  assert.deepEqual(l.cmd.slice(1), ["/app/sup/limits.mjs"]);
+  assert.equal(readFileSync(l.env.LIMITS_TOKEN_FILE, "utf8"), token);
+  assert.equal(statSync(l.env.LIMITS_TOKEN_FILE).mode & 0o777, 0o400);
+  assert.equal(l.env.LIMITS_FILE, join(s.root, "data/limits/store.json"));
+  assert.equal(statSync(join(s.root, "data/limits")).mode & 0o777, 0o700);
+  assert.ok(!JSON.stringify(s.specs.map((x) => [x.cmd, x.env])).includes(token));
+  assert.ok(SECRET_ENV.includes("LIMITS_TOKEN") && s.secrets.includes(token));
+  assert.match(build(t, least({ LIMITS_TOKEN: "x".repeat(31) })).spec("limits").refused, /shorter than 32/);
+});
+
 test("only the database copy gets the task role's credentials", (t) => {
   const s = build(t);
   for (const x of s.specs) assert.equal("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI" in x.env, x.name === "restore" || x.name === "litestream", x.name);

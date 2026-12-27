@@ -48,6 +48,12 @@ variable "tunnel" {
   default  = false
   nullable = false # true: the parameter tunnel-token exists
 }
+variable "limits_store" {
+  type        = bool
+  default     = false
+  nullable    = false
+  description = "the site's store for its limits, in place of Upstash (images/devnet-one/limits.mjs); true: the parameter limits-token exists"
+}
 variable "indexer_own_key" {
   type     = bool
   default  = false

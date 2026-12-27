@@ -8,6 +8,7 @@
 #   seat-a-keypair seat-a-rpc-urls seat-a-ws-key seat-a-pool-key-1 seat-a-pool-key-3 (seats.a)  seat-a-tunnel-token (its tunnel); the same for b
 #   (rpc-urls: a keyed devnet url; ws-key: a Helius key alone, one line, for the price server's websocket; pool-key-<n>: a Helius key alone, for
 #   the pool reads that the provider settings name "POOL_KEY_<n>")
+#   limits-token (limits_store: 64 characters from `openssl rand -hex 32`, one line; the site gets the same value)
 # Only the files that are present are stored. A task does not start while a parameter of a switch that is on is missing.
 # Upgrade, guardian and admin keys NEVER go here (the container refuses them too).
 set -euo pipefail
@@ -17,7 +18,8 @@ D=$(cd "$D" && pwd)
 node "$(dirname "$0")/check-keys.mjs" "$D" # a Mac or admin key is stopped here, before it leaves the machine
 found=0
 for n in keeper-keypair rpc-urls tunnel-token indexer-ws-url pusher-keypair hermes-key sentry-dsn pushfeed-keypair \
-  saver-rpc-url seat-a-keypair seat-a-rpc-urls seat-a-ws-key seat-a-pool-key-1 seat-a-pool-key-3 seat-a-tunnel-token \
+  saver-rpc-url limits-token \
+  seat-a-keypair seat-a-rpc-urls seat-a-ws-key seat-a-pool-key-1 seat-a-pool-key-3 seat-a-tunnel-token \
   seat-b-keypair seat-b-rpc-urls seat-b-ws-key seat-b-pool-key-1 seat-b-pool-key-3 seat-b-tunnel-token; do
   [ -e "$D/$n" ] || continue
   [ -s "$D/$n" ] || { echo "empty file: $D/$n" >&2; exit 2; }
