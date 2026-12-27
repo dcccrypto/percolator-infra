@@ -106,14 +106,15 @@ def top_set(text, name, literal):
 def first_feeds(text):
     """The launch markets of the Mac's robots, served first on every home (public feed addresses). Kept if something else set pushfeed_env."""
     f = HOME / "leanmig/lanes/pushers-1225/switch/launch-feeds.txt"
-    if not f.exists() or (re.search(r"(?m)^pushfeed_env\b", text) and not re.search(r"(?m)^pushfeed_env = \{ PFP_FIRST_FEEDS = ", text)):
+    ours = r"(?m)^pushfeed_env[ \t]*=[ \t]*\{[ \t]*PFP_FIRST_FEEDS[ \t]*="  # tofu fmt aligns the signs
+    if not f.exists() or (re.search(r"(?m)^pushfeed_env\b", text) and not re.search(ours, text)):
         return text
     feeds = [x.strip() for x in f.read_text().splitlines() if x.strip()]
     if not feeds or not all(re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", x) for x in feeds):
         raise Refused(f"{f}: not a list of feed addresses")
     line = f'pushfeed_env = {{ PFP_FIRST_FEEDS = "{",".join(feeds)}" }}'
     if re.search(r"(?m)^pushfeed_env\b", text):
-        return re.sub(r"(?m)^pushfeed_env = .*$", lambda _: line, text)
+        return re.sub(r"(?m)^pushfeed_env[ \t]*=.*$", lambda _: line, text)
     return text.rstrip("\n") + "\n" + line + "\n"
 
 
@@ -300,6 +301,7 @@ def plan_apply(root, rules, label):
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "step.plan")
         try:
+            run(TOFU + d + ["fmt", "devnet.tfvars"])  # what a step writes is recorded in the repo, and CI wants it formatted
             run(TOFU + d + ["plan", "-input=false", "-no-color", "-var-file=devnet.tfvars", f"-out={out}"])
             changed, problems = guard(json.loads(run(TOFU + d + ["show", "-json", out])), rules)
         except Failed as e:
