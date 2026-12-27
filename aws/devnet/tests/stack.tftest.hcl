@@ -289,10 +289,10 @@ run "two_seats" {
     condition     = alltrue([for s in [aws_ecs_service.seat_a[0], aws_ecs_service.seat_b[0]] : s.desired_count == 1 && s.deployment_maximum_percent == 100 && s.deployment_minimum_healthy_percent == 0 && s.availability_zone_rebalancing == "DISABLED" && s.wait_for_steady_state])
     error_message = "one task per seat, never two with one key, and a settled one before the apply goes on"
   }
-  # AWS may return iam = "DISABLED" for a volume that names none, and the field replaces the task when it differs
+  # ECS reads these disks back with no iam at all (seen on the deployed tasks): naming one replaces both seat tasks in every plan
   assert {
-    condition     = alltrue([for d in aws_ecs_task_definition.seat : alltrue([for v in d.volume : try(v.efs_volume_configuration[0].authorization_config[0].iam, "?") == "DISABLED" if length(v.efs_volume_configuration) > 0]) && length([for v in d.volume : v if length(v.efs_volume_configuration) > 0]) == 2])
-    error_message = "each seat disk says iam = DISABLED"
+    condition     = alltrue([for d in aws_ecs_task_definition.seat : alltrue([for v in d.volume : try(v.efs_volume_configuration[0].authorization_config[0].iam, null) == null if length(v.efs_volume_configuration) > 0]) && length([for v in d.volume : v if length(v.efs_volume_configuration) > 0]) == 2])
+    error_message = "a seat disk names no iam"
   }
   assert {
     condition     = alltrue([for d in aws_ecs_task_definition.seat : d.cpu == "256" && d.memory == "2048" && one(d.runtime_platform).cpu_architecture == "ARM64" && d.task_role_arn == null])
