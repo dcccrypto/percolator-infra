@@ -44,6 +44,9 @@ run() {
 }
 status() { docker exec "$NAME" cat /run/sup/status.json 2>/dev/null || echo '{}'; }
 field() { status | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const p=JSON.parse(s)[process.argv[1]]??{};console.log(p[process.argv[2]]??"")})' "$1" "$2"; }
+# wait until process $1 runs again under another pid than $2, and set pid to it. The status file is written every 5 s, so one read of the pid
+# decides (a child that is up has one): two reads may see two files
+back() { for _ in $(seq 1 30); do sleep 1; pid=$(field "$1" pid); [ -n "$pid" ] && [ "$pid" != "$2" ] && return 0; done; fail "$1 did not come back"; }
 health() { curl -s -m 5 http://127.0.0.1:8791/health || true; }
 up() { # the named processes up, the indexer finished a pass
   for _ in $(seq 1 120); do
@@ -96,8 +99,7 @@ done < "$T/hunt"
 # kill the keeper: it alone comes back
 before="$(field gateway pid) $(field indexer pid)"; old=$(field keeper pid)
 docker exec "$NAME" sh -c "kill -9 $old"
-for _ in $(seq 1 30); do sleep 1; [ "$(field keeper state)" = running ] && [ "$(field keeper pid)" != "$old" ] && break; done
-[ "$(field keeper state)" = running ] && [ "$(field keeper pid)" != "$old" ] || fail "the keeper did not come back"
+back keeper "$old"
 [ "$(field gateway pid) $(field indexer pid)" = "$before" ] || fail "another process was restarted with the keeper"
 
 first=$(health | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).backfilled))')
@@ -115,10 +117,10 @@ once() { curl -s -m 5 -H "authorization: Bearer $1" -d '[["set","smoke:once",1,"
 [ "$(once "$L")" = '[{"result":"OK"}]' ] || fail "the limit store did not take a command: $(once "$L")"
 [ "$(once "${L}x")" = '{"error":"ERR unauthorised"}' ] || fail "the limit store answered a wrong token"
 sleep 2; old=$(field limits pid); docker exec "$NAME" sh -c "kill -9 $old"
-for _ in $(seq 1 30); do sleep 1; [ "$(field limits state)" = running ] && [ "$(field limits pid)" != "$old" ] && break; done
+back limits "$old"
 for _ in $(seq 1 10); do [ -n "$(once "$L")" ] && break; sleep 1; done
 [ "$(once "$L")" = '[{"result":null}]' ] || fail "the limit store forgot over a restart: $(once "$L")"
-pid=$(field limits pid); [ "$(docker exec "$NAME" sh -c "grep '^Uid:' /proc/$pid/status | awk '{print \$2}'")" = 10010 ] || fail "the limit store does not run as its own user"
+[ "$(docker exec "$NAME" sh -c "grep '^Uid:' /proc/$pid/status | awk '{print \$2}'")" = 10010 ] || fail "the limit store does not run as its own user"
 docker exec -u 10005:10005 "$NAME" cat /run/sup/secrets/limits/token > /dev/null 2>&1 && fail "the tunnel's user can read the limit store's token"
 again=$(health | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.parse(s).backfilled))')
 [ "$again" = "$first" ] || fail "the database was not restored: backfilled $first before, $again after"
