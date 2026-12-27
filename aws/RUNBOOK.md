@@ -35,15 +35,21 @@ aws/scripts/put-secrets.sh "$D" && rm -rf "$D"
 
 **4. Site.** To read AWS's indexer, set the app's indexer URL to `https://devnet-indexer-aws.percolator.trade` and redeploy it.
 
-**5. Sign (later, after the keeper's review).** `live = true`, apply. Look up the keeper address on chain. Stop (`live = false`, apply) if it loses far more than expected or an ALERT stays.
+**5. Sign (later, after the keeper's review).** `live = true`, apply. Look up the keeper address on chain. If it loses far more than expected or an ALERT stays: **Stop signing**, below.
 
 ## Way back
 | What | Steps | Time |
 |---|---|---|
-| Stop signing | `live = false`, apply | 2 min |
+| Stop signing | `run = false` first, then the three steps below | 2 min |
 | Site | app's indexer URL back to the Mac's, redeploy | 5 min |
 | Stop the cost | `run = false`, apply | 2 min |
 | Remove all | `run = false`; S3 console, **Empty** `percolator-devnet-indexer-<id>` (all versions); `tofu -chdir=aws/devnet destroy -var-file=devnet.tfvars`; delete the `/percolator-devnet/*` parameters | 15 min |
+
+**Stop signing, in this order.** A failed deployment rolls back to the last good one, which may be the one that signs, so `live = false` alone is not enough.
+1. `run = false` (the main task), or `run = false` on the seat; apply. Nothing signs now.
+2. `live = false` (a seat: `live` / `orders_live = false`), still with `run = false`; apply.
+3. `run = true`; apply. See `"mode":"dry"` (saver), `keeper mode: DRY` (launch keeper), `mode=dryrun` (seat robot), `peers=0` (seat price server). Any live line: `run = false` again.
+For the main task step 1 stops the indexer too, for some minutes.
 
 ## Operations
 - **Any change replaces the task** (old stops first): a few minutes without that task.
@@ -59,11 +65,11 @@ All of it runs from the one image. Everything starts DRY and goes live by one se
 
 | Setting (`devnet.tfvars`) | What it does | Back |
 |---|---|---|
-| `keeper = "saver"` | the main task runs the saver and the outsider of keeper#612 instead of the launch keeper (parameter `saver-rpc-url`) | `"launch"`, apply |
-| `live = true` | the main task's keeper signs | `false`, apply |
+| `keeper = "saver"` | the main task runs the saver and the outsider of keeper#612 instead of the launch keeper (parameter `saver-rpc-url`) | `"launch"`, apply; if it signs: **Stop signing** first |
+| `live = true` | the main task's keeper signs | `run = false` first: **Stop signing** |
 | `seats = { a = {...}, b = {...} }` | a price seat each: robot, orders feed, price server, tunnel (task, zone, key, parameters, alarms of its own) | `run = false` |
-| seat `live = true` | that seat's robot posts prices | `false` |
-| seat `orders_live = true` | that seat's price server joins the other two and signs fills | `false` |
+| seat `live = true` | that seat's robot posts prices | `run = false` first: **Stop signing** |
+| seat `orders_live = true` | that seat's price server joins the other two and signs fills | `run = false` first: **Stop signing** |
 | seat `tunnel = true` | its cloudflared runs (parameter `seat-<k>-tunnel-token`); the public name is pointed at it in Cloudflare | point the name back |
 
 A price and an order fill both need **2 of the 3 keys** of the price set. Seat a holds the set's key 1, seat b key 2, the Mac keeps key 0, so any two of the three homes are enough.
