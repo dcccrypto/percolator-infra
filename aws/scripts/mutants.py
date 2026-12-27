@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Do the tests notice when a safety property is removed? Each mutant changes one place in a temp copy and must make the tests fail:
-`tofu test` for a change in the plan, `node --test` for a change in the container's supervisor. Four run at a time; `mutants.py 2/4` runs the
-second quarter. Exit 1 when a mutant survives, its site is missing, or an unchanged copy does not pass."""
-import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile
+`tofu test` for a change in the plan, `node --test` for a change in the container's supervisor. Four run at a time, `tofu test` one at a time;
+`mutants.py 2/8` runs the second eighth. Exit 1 when a mutant survives, its site is missing, or an unchanged copy does not pass."""
+import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile, threading
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 S, V = "aws/devnet/main.tf", "aws/devnet/variables.tf"
@@ -152,6 +152,9 @@ ENV = {**os.environ, "TF_PLUGIN_CACHE_DIR": os.environ.get("TF_PLUGIN_CACHE_DIR"
 TOFU = ["tofu", "test", "-no-color", "-var-file=devnet.tfvars", "-var-file=tests/running.tfvars", "-var", "account_id=000000000000"]
 
 
+ONE_TOFU = threading.Lock()
+
+
 def one(m):
     name, file, old, new = m
     with tempfile.TemporaryDirectory() as t:
@@ -172,10 +175,11 @@ def one(m):
             asserted = "AssertionError" in r.stdout or "ERR_ASSERTION" in r.stdout
             return name, "passes" if r.returncode == 0 else "killed" if asserted else "BROKEN (no assertion failed) " + r.stdout[-600:]
         cwd = t / "aws/devnet"
-        i = subprocess.run(["tofu", "init", "-backend=false", "-input=false"], cwd=cwd, env=ENV, capture_output=True, text=True)
-        if i.returncode:
-            return name, "INIT-FAILED " + i.stderr[-300:]
-        r = subprocess.run(TOFU, cwd=cwd, env=ENV, capture_output=True, text=True)
+        with ONE_TOFU:  # one `tofu test` of this module takes about 10 GB (a provider process for each run); two at once stop the runner
+            i = subprocess.run(["tofu", "init", "-backend=false", "-input=false"], cwd=cwd, env=ENV, capture_output=True, text=True)
+            if i.returncode:
+                return name, "INIT-FAILED " + i.stderr[-300:]
+            r = subprocess.run(TOFU, cwd=cwd, env=ENV, capture_output=True, text=True)
         # a guard of the plan firing in a run that must pass counts too; a syntax or provider error does not
         asserted = any(x in r.stdout + r.stderr for x in ("Test assertion failed", "Missing expected failure", "Resource precondition failed"))
         return name, "passes" if r.returncode == 0 else "killed" if asserted else "BROKEN (no assertion failed) " + (r.stdout + r.stderr)[-300:]
