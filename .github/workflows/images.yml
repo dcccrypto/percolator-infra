@@ -10,11 +10,13 @@ on:
 permissions: { contents: read }
 env:
   LEAN_SHA: 2b0cf40cc16faf1382d5b158c14f11d4a229c5e5   # percolator-lean int/lean-1217 with #50 (paused markets) and #53 (heartbeat only after a full pass)
-  # the one-container image (images/devnet-one): the code of the test site on 25 Dec
-  # keeper: percolator-oracle-keeper#599 head (the launch keeper of #595 is in it); the Mac's frozen copy is this commit byte for byte
-  # indexer: percolator-indexer#595 head (07653c2 + RiskController op 14 fills, "fast orders")
+  # the one-container image (images/devnet-one)
+  # launch keeper: percolator-oracle-keeper#599 head (the launch keeper of #595 is in it); the Mac's frozen copy is this commit byte for byte
   KEEPER_SHA: a169991f0d5e069d2d08157a483d7c428b0e85c6
-  INDEXER_SHA: 790af1aa664485e0563e55314d9d4c0b7c830427
+  # indexer: percolator-indexer#597 head (on #596)
+  INDEXER_SHA: 66326597aef0787c183696d3f831ae90c71e8abc
+  # saver and outsider (KEEPER=saver): percolator-oracle-keeper#612
+  SAVER_SHA: e84724617de2ad2e85595fac2f6597a784215e76
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -96,18 +98,25 @@ jobs:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with: { repository: dcccrypto/percolator-oracle-keeper, ref: "${{ env.KEEPER_SHA }}", path: src-keeper, persist-credentials: false }
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-oracle-keeper, ref: "${{ env.SAVER_SHA }}", path: src-saver, persist-credentials: false }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with: { repository: dcccrypto/percolator-indexer, ref: "${{ env.INDEXER_SHA }}", path: src-indexer, persist-credentials: false }
-      - name: "build context = the two repos + gateway + supervisor"
+      - name: "build context = the repos + gateway + supervisor"
         run: |
-          mkdir -p ctx/gateway ctx/sup && mv src-keeper ctx/keeper && mv src-indexer ctx/indexer
+          # the saver runs on the launch keeper's installed packages
+          cmp src-keeper/pnpm-lock.yaml src-saver/pnpm-lock.yaml; diff -r src-keeper/vendor src-saver/vendor
+          mkdir -p ctx/gateway ctx/sup && mv src-keeper ctx/keeper && mv src-saver ctx/saver && mv src-indexer ctx/indexer
           cp images/rpc-gateway/gateway.mjs images/rpc-gateway/gpa-complete.mjs images/rpc-gateway/features.json ctx/gateway/
           cp images/devnet-one/main.mjs images/devnet-one/stack.mjs images/devnet-one/supervisor.mjs images/devnet-one/env-from-file.mjs ctx/sup/
           cp images/obs/obs.mjs ctx/
-          docker build -f images/devnet-one/Dockerfile --build-arg "GIT_SHA=${{ github.sha }}" --build-arg "KEEPER_SHA=$KEEPER_SHA" --build-arg "INDEXER_SHA=$INDEXER_SHA" -t one:ci ctx
+          args=(); for v in KEEPER_SHA INDEXER_SHA SAVER_SHA; do args+=(--build-arg "$v=${!v}"); done
+          docker build -f images/devnet-one/Dockerfile --build-arg "GIT_SHA=${{ github.sha }}" "${args[@]}" -t one:ci ctx
       - name: the image is really arm64
         run: a=$(docker image inspect one:ci -f '{{.Architecture}}'); echo "image architecture $a, host $(uname -m)"; [ "$a" = arm64 ]
       - name: "smoke: as the Fargate task runs it (own users and secrets, restart alone, stop, database restore), fake RPC, nothing signs"
         run: bash images/devnet-one/smoke.sh one:ci "$PWD"
+      - name: "smoke: the same image with the saver keeper, dry (fake RPC, nothing signs)"
+        run: bash images/devnet-one/smoke-saver.sh one:ci "$PWD"
       - name: keep the tested image (publishing pushes exactly this)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: docker save one:ci | gzip -1 > one-arm64.tar.gz

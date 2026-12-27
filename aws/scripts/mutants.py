@@ -83,6 +83,17 @@ MUTANTS = [
     ("two processes share a key", T, "if (others.includes(pub)) return", "if (false) return"),
     ("every process gets the role's credentials", T, 'const base = { PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",', 'const base = { AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ?? "", PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",'),
     ("signs although off", T, 'const live = flag("LIVE") ? ["--live"] : [];', 'const live = ["--live"];'),
+    # --- the saver
+    ("a dry outsider verdict holds the process alarm", T, "outsiderHealth ? (live.length ? outsiderHealth : undefined)", "outsiderHealth ? outsiderHealth"),
+    ("the gateway's options go to the saver's node", T, 'env[name]?.trim().split(";")[0]', "env[name]?.trim()"),
+    ("the outsider signs", T, '...(kind === "saver" ? live : [])', "...live"),
+    ("a saver with one node", T, 'if (free.length + (keyedUrl ? 1 : 0) < (kind === "saver" ? 3 : 2))', "if (false)"),
+    ("the saver's keyed url as a plain setting", T, "...(keyedUrl ? { LEAN_RPC_URL_SECRET_FILE: keyedUrl } : { LEAN_RPC_URL: first })", '...(keyedUrl ? { LEAN_RPC_URL: env[`${proc.toUpperCase()}_RPC_URL`] } : { LEAN_RPC_URL: first })'),
+    ("a saver that does not look is never restarted", T, "h.health?.sinceLookMs >= 60_000", "false"),
+    ("the saver runs although not asked for", T, 'const keeperKind = env.KEEPER?.trim() || "launch";', 'const keeperKind = env.KEEPER?.trim() || "saver";'),
+    ("the saver by default in the plan", V, 'default  = "launch"', 'default  = "saver"'),
+    ("a saver with two nodes in the plan", S, 'var.keeper != "saver" || length(var.saver_nodes) + (var.saver_keyed_node ? 1 : 0) >= 3', 'var.keeper != "saver" || var.keeper == "saver"'),
+    ("a keyed saver node as a plain setting", V, 'for u in var.saver_nodes : startswith(u, "https://") && !can(', 'for u in var.saver_nodes : true || !can('),
 ]
 ENV = {**os.environ, "TF_PLUGIN_CACHE_DIR": os.environ.get("TF_PLUGIN_CACHE_DIR", str(pathlib.Path.home() / ".cache/tofu-plugins"))}
 TOFU = ["tofu", "test", "-no-color", "-var-file=devnet.tfvars", "-var-file=tests/running.tfvars", "-var", "account_id=000000000000"]

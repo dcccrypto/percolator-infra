@@ -1,0 +1,15 @@
+# The test exchange seen from outside, every 10 minutes (GitHub runs scheduled workflows late at times). A failed run is mailed by GitHub to who last
+# changed the schedule. No secret, no runner of ours, public names only.
+name: outside-watch
+on:
+  schedule: [{ cron: "3/10 * * * *" }]
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  look:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { persist-credentials: false }
+      - run: node aws/watch/outside-watch.mjs
