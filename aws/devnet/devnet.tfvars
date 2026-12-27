@@ -14,5 +14,5 @@ longtail_pushers = false
 # as the Mac's gateway (25 Dec)
 gw_upstreams = "https://api.devnet.solana.com;rate=1.9"
 
-keeper = "saver" # saver and outsider, dry while live = false
-limits_store = true # the site's shared limits, in place of Upstash
+keeper       = "saver" # saver and outsider, dry while live = false
+limits_store = true    # the site's shared limits, in place of Upstash
