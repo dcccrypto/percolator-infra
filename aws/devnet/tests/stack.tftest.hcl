@@ -104,6 +104,11 @@ run "nothing_runs_and_nothing_signs_by_default" {
     pyth_pusher      = null
     tunnel           = null
     indexer_own_key  = null
+    keeper           = null
+  }
+  assert {
+    condition     = !contains([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.name], "KEEPER")
+    error_message = "the launch keeper by default"
   }
   assert {
     condition     = aws_ecs_service.stack.desired_count == 0 && length(aws_cloudwatch_metric_alarm.down) == 0
