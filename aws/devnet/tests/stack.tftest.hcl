@@ -39,7 +39,7 @@ run "running" {
   }
   assert {
     condition = alltrue([for c in jsondecode(aws_ecs_task_definition.stack.container_definitions) :
-    c.readonlyRootFilesystem && !can(c.privileged) && !can(c.linuxParameters.capabilities.add) && length(setsubtract(["AUDIT_WRITE", "FSETID", "MKNOD", "NET_BIND_SERVICE", "NET_RAW", "SETFCAP", "SETPCAP", "SYS_CHROOT"], c.linuxParameters.capabilities.drop)) == 0])
+    c.readonlyRootFilesystem && !can(c.privileged) && length(try(c.linuxParameters.capabilities.add, ["?"])) == 0 && length(setsubtract(["AUDIT_WRITE", "FSETID", "MKNOD", "NET_BIND_SERVICE", "NET_RAW", "SETFCAP", "SETPCAP", "SYS_CHROOT"], c.linuxParameters.capabilities.drop)) == 0])
     error_message = "read-only root, no extra capability"
   }
   # secrets come from exactly these parameters and nowhere else; a first start needs two
@@ -289,13 +289,18 @@ run "two_seats" {
     condition     = alltrue([for s in [aws_ecs_service.seat_a[0], aws_ecs_service.seat_b[0]] : s.desired_count == 1 && s.deployment_maximum_percent == 100 && s.deployment_minimum_healthy_percent == 0 && s.availability_zone_rebalancing == "DISABLED" && s.wait_for_steady_state])
     error_message = "one task per seat, never two with one key, and a settled one before the apply goes on"
   }
+  # AWS may return iam = "DISABLED" for a volume that names none, and the field replaces the task when it differs
+  assert {
+    condition     = alltrue([for d in aws_ecs_task_definition.seat : alltrue([for v in d.volume : try(v.efs_volume_configuration[0].authorization_config[0].iam, "?") == "DISABLED" if length(v.efs_volume_configuration) > 0]) && length([for v in d.volume : v if length(v.efs_volume_configuration) > 0]) == 2])
+    error_message = "each seat disk says iam = DISABLED"
+  }
   assert {
     condition     = alltrue([for d in aws_ecs_task_definition.seat : d.cpu == "256" && d.memory == "2048" && one(d.runtime_platform).cpu_architecture == "ARM64" && d.task_role_arn == null])
     error_message = "a small ARM task with no AWS role of its own"
   }
   assert {
     condition = alltrue([for d in aws_ecs_task_definition.seat : alltrue([for c in jsondecode(d.container_definitions) :
-    c.image == var.image && c.readonlyRootFilesystem && !can(c.linuxParameters.capabilities.add) && length(c.linuxParameters.capabilities.drop) == 8 && strcontains(c.healthCheck.command[3], "/run/sup/heartbeat")])])
+    c.image == var.image && c.readonlyRootFilesystem && length(try(c.linuxParameters.capabilities.add, ["?"])) == 0 && length(c.linuxParameters.capabilities.drop) == 8 && strcontains(c.healthCheck.command[3], "/run/sup/heartbeat")])])
     error_message = "the one image, hardened like the main task"
   }
   assert {
