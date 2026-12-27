@@ -85,6 +85,19 @@ seats = {
 Parameters of a seat: `seat-<k>-keypair`, `-rpc-urls`, `-ws-key`, `-pool-key-1`, `-pool-key-3`, `-tunnel-token` (see `scripts/put-secrets.sh`). For a moved key:
 `SEAT_TAKES_OVER="<the two addresses>" aws/scripts/put-secrets.sh DIR`.
 
+## What a seat keeps (two small disks of its own)
+A new task starts with an empty disk, so each seat has two EFS file systems, `keep` and `copy`, that only its own task reaches. On them: the robot's list of who has a
+place (and its copies), and what the price server has already answered. No key. **Never take a seat out of `seats` to stop it** (that removes its disks): `run = false`.
+
+**The list.** A robot that has no list and finds half the places or more taken does not start: exit 3, `PFP ALERT kind=no_list`, and the seat's ALERT e-mail
+("it has no list of who has a place"). The other two homes go on. To give it one, in this order until one works:
+1. `seats.a.list_from = "/keep/user-feeds.json.copy"`, apply: the log says `PFP LIST from=... places=... leftWithout=...`. It takes the file, sends nothing, stops.
+2. The same with `list_from = "/copy/user-feeds.json"` (the second disk, up to an hour older).
+3. Take `list_from` out and apply: the robot runs. About 5 minutes each step.
+
+**Moving a key from the Mac** (first start of a seat): the disks are empty. With fewer than half of the places taken the robot gives all of them places by itself,
+as today. From half on it would not start: then its list has to be put on the disk first; ask before moving a seat in that state.
+
 **Watched from outside.** `.github/workflows/outside-watch.yml` asks the three price servers, the AWS indexer and the wallets every 10 minutes (no secret).
 GitHub mails a failed run to who last changed its schedule. It speaks when the Mac and AWS are both silent.
 
@@ -94,6 +107,7 @@ GitHub mails a failed run to who last changed its schedule. It speaks when the M
 | Main task: Fargate ARM 0.5 vCPU, 2 GB, 1 public IPv4 | 23.22 |
 | One seat: 0.25 vCPU, 2 GB, 1 public IPv4 | 16.42 |
 | Two seats | 32.84 |
+| Seats' disks (four, a few KB each) | under 0.10 |
 | Logs, S3, parameters, alarms (about) | 2 |
 | **All** | **about 58** |
 
