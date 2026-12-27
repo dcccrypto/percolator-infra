@@ -18,6 +18,9 @@ One Fargate task (ARM, 0.5 vCPU, 2 GB) with **one container**, `images/devnet-on
 - The ECS health check reads the supervisor's heartbeat only, so one crashing process never replaces the task. The supervisor logs `ALERT devnet-one ...` and a CloudWatch alarm e-mails it. Other alarms: no task for 5 minutes, memory above 85%.
 - A replaced task starts with an empty disk: the database comes back from S3.
 
+## Price seats (`seats.tf`, off until `seats` is set)
+Two more small tasks of the same image (`ROLE=seat`: gateway and pusher only), each in its own zone with its own key, parameters, log and two alarms, for two of the three long-tail price seats. Own image pin, one seat changed after the other. `RUNBOOK.md`, "Price seats": the set change, the way back, what a user keeps without the Mac, cost.
+
 ## Two keepers (the Mac's and this one)
 Both use their own key, share no state, and send only permissionless instructions that the program refuses or ignores the second time.
 - The Mac's is told of price changes by websocket and moves the mark at once, then closes in its rounds (1 to 5 s).

@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Do the tests notice when a safety property is removed? Each mutant changes one place in a temp copy and must make the tests fail:
-`tofu test` for a change in the plan, `node --test` for a change in the container's supervisor. Four run at a time; `mutants.py 2/4` runs the
-second quarter. Exit 1 when a mutant survives, its site is missing, or an unchanged copy does not pass."""
-import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile
+`tofu test` for a change in the plan, `node --test` for a change in the container's supervisor. Four run at a time, `tofu test` one at a time;
+`mutants.py 2/8` runs the second eighth. Exit 1 when a mutant survives, its site is missing, or an unchanged copy does not pass."""
+import concurrent.futures, os, pathlib, shutil, subprocess, sys, tempfile, threading
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 S, V = "aws/devnet/main.tf", "aws/devnet/variables.tf"
 P, T = "images/devnet-one/supervisor.mjs", "images/devnet-one/stack.mjs"
+Q = "aws/devnet/seats.tf"
 MUTANTS = [
     ("control: tofu (unchanged)", S, "", ""),
     ("control: node (unchanged)", P, "", ""),
@@ -53,7 +54,7 @@ MUTANTS = [
     ("the limit store's token is not asked for", S, 'var.limits_store ? { LIMITS_TOKEN = "limits-token" } : {},', ''),
     # --- inside the container
     ("a short token opens the limit store", T, 'refused: limitsToken.length < 32 ? "the limits store\'s token is shorter than 32 characters" : null,', 'refused: null,'),
-    ("the limit store's token stays in the environment", T, '"OUTSIDER_RPC_URL", "LIMITS_TOKEN"];', '"OUTSIDER_RPC_URL"];'),
+    ("the limit store's token stays in the environment", T, ', "LIMITS_TOKEN"];', '];'),
     ("a process that ends is not restarted", P, 'p.state === "backoff" && now >= p.nextAt', "false"),
     ("one failure stops everything", P, "    p.child = null; p.lastExit = why; p.since = now;", "    p.child = null; p.lastExit = why; p.since = now;\n    if (!this.stopping && code !== 0) void this.stop();"),
     ("a new copy does not wait for the old one", P, "          if (p.failures >= spec.failures) { this.log(", "          if (p.failures >= spec.failures) { p.state = \"backoff\"; p.nextAt = 0; this.log("),
@@ -88,6 +89,53 @@ MUTANTS = [
     ("two processes share a key", T, "if (others.includes(pub)) return", "if (false) return"),
     ("every process gets the role's credentials", T, 'const base = { PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",', 'const base = { AWS_CONTAINER_CREDENTIALS_RELATIVE_URI: env.AWS_CONTAINER_CREDENTIALS_RELATIVE_URI ?? "", PATH: env.PATH ?? "/usr/local/bin:/usr/bin:/bin",'),
     ("signs although off", T, 'const live = flag("LIVE") ? ["--live"] : [];', 'const live = ["--live"];'),
+    # --- the price seats
+    ("both seats in one zone", Q, 'b = { subnet = "b"', 'b = { subnet = "a"'),
+    ("two tasks of one seat during a deploy", Q, "deployment_maximum_percent         = 100", "deployment_maximum_percent         = 200"),
+    ("a seat signs by default", V, "live        = optional(bool, false)", "live        = optional(bool, true)"),
+    ("a price server joins the others by default", V, "orders_live = optional(bool, false)", "orders_live = optional(bool, true)"),
+    ("a seat runs by default", V, "run         = optional(bool, false)", "run         = optional(bool, true)"),
+    ("the robot's setting opens the price server", Q, 'ORDERS            = s.orders_live ? "live" : "dry"', 'ORDERS            = s.live ? "live" : "dry"'),
+    ("a seat may take a Mac, admin, keeper or other seat's key", Q, "!contains(local.seat_deny[each.key], each.value.pubkey)", "true"),
+    ("a key that is not at the seat's place", Q, "each.value.pubkey == var.set_pubkeys[each.value.idx]", "each.value.pubkey != null"),
+    ("a moved key need not be a price key", Q, "!each.value.moved_key || contains(var.movable_pubkeys, each.value.pubkey)", "!each.value.moved_key || each.value.pubkey != null"),
+    ("a seat takes over a Mac key without saying so", Q, "s.moved_key && m == s.pubkey", "m == s.pubkey"),
+    ("a seat may take an upgrade key", Q, "!contains(local.admin_keys, each.value.pubkey)", "true"),
+    ("the price set's admin is not denied", Q, "var.push_admin_pubkeys, [var.keeper_pubkey]", "[var.keeper_pubkey]"),
+    ("the other seat's key is not denied", Q, "[for o, x in local.seats : x.pubkey if o != k]", "[]"),
+    ("an unpinned seat image", Q, "@sha256:[0-9a-f]{64}$", "."),
+    ("a seat reads every parameter", Q, "Resource = sort(values(local.seat_secret_arns[each.key]))", 'Resource = ["arn:aws:ssm:eu-west-2:000000000000:parameter/*"]'),
+    ("a dead seat raises no alarm", Q, 'treat_missing_data  = "breaching"', 'treat_missing_data  = "notBreaching"'),
+    ("a blind seat raises no alarm", Q, 'pattern        = "\\"ALERT devnet-one\\""', 'pattern        = "\\"NOTHING\\""'),
+    ("seats beside the old switch", Q, "!var.longtail_pushers", "var.longtail_pushers || true"),
+    ("a third seat", V, 'contains(["a", "b"], k)', 'k != ""'),
+    ("a key in the providers setting", V, 'can(jsondecode(var.robot_providers)) && !can(regex("[?@]|api-key=|keyFile", var.robot_providers))', "can(jsondecode(var.robot_providers))"),
+    ("no limit on tokens", Q, 'merge({ PFP_MAX_TOKENS = "100" }, var.pushfeed_env, {', 'merge(var.pushfeed_env, {'),
+    ("mainnet-beta asked too fast", V, '"callsPerSecond":0.3}', '"callsPerSecond":3}'),
+    ("a dry price server takes the set's keys for servers", T, 'orders === "live" ? keys : keys.map', "true ? keys : keys.map"),
+    ("a dry price server has the others", T, 'orders === "live" ? need("ORDERS_PEERS")', 'env.ORDERS_PEERS ? need("ORDERS_PEERS")'),
+    ("a seat with another key than the set's", T, "keys[idx] !== mine ?", "false ?"),
+    ("the price server open to the network", T, 'host: "127.0.0.1", port, peers', 'host: "0.0.0.0", port, peers'),
+    ("callers not told apart", T, 'via: "cf-connecting-ip", ', ""),
+    ("a key file named in the providers", T, "if (p.keyFile !== undefined) throw", "if (false) throw"),
+    ("a robot that lands nothing is silent", T, "if (now - landed >= 600_000)", "if (false)"),
+    ("a robot that serves no market is silent", T, "if (now - serving >= 1_800_000)", "if (false)"),
+    ("a robot that reads nothing is silent", T, "if (now - priced >= 600_000)", "if (false)"),
+    ("a robot that lost its key is silent", T, "else if (seated) out.push", "else if (false) out.push"),
+    ("a robot low on SOL is silent", T, "if (h.payerLow) out.push", "if (false) out.push"),
+    ("a robot with no health file is silent", T, 'return now - born >= 600_000 ? ["process=pushfeed has written no health for 10 min"] : [];', "return [];"),
+    ("an old price for orders is silent", T, "if (now - fresh >= 300_000)", "if (false)"),
+    ("a price server alone is silent", T, "if (now - met >= 300_000)", "if (false)"),
+    ("a hung robot is never restarted", T, ": { alive: fileFresh(health, 180_000), graceMs: 300_000,", ": { graceMs: 300_000,"),
+    ("a seat's list on the task's own disk", T, "const keep = env.SEAT_KEEP_DIR?.trim() || robotDir,", "const keep = robotDir,"),
+    ("no second copy of the list", T, '...(copy ? { PFP_USER_FEEDS_COPY: join(copy, "user-feeds.json") } : {}),', ""),
+    ("the price server is not told where to remember", T, ', memory: join(keep, "orders.slot") }), 0o444);', ' }), 0o444);'),
+    ("taking a list signs", T, '...(listFrom ? ["--list", listFrom] : live)', '...(listFrom ? ["--list", listFrom, ...live] : live)'),
+    ("a robot without its list is silent", T, 'if (h.stopped === "no_list")', "if (false)"),
+    ("every user of the task gets the disk", Q, "  root_directory {\n    path = \"/seat\"", "  posix_user {\n    uid = 10006\n    gid = 10006\n  }\n  root_directory {\n    path = \"/seat\""),
+    ("a seat disk open to any address", Q, "referenced_security_group_id = aws_security_group.seat_nfs[each.key].id", 'cidr_ipv4                    = "0.0.0.0/0"'),
+    ("a seat disk not encrypted", Q, "encrypted = true", "encrypted = false"),
+    ("a list from anywhere", V, 'can(regex("^/(keep|copy)/[A-Za-z0-9._-]+$", s.list_from))', 's.list_from != ""'),
     # --- the saver
     ("a dry outsider verdict holds the process alarm", T, "outsiderHealth ? (live.length ? outsiderHealth : undefined)", "outsiderHealth ? outsiderHealth"),
     ("the gateway's options go to the saver's node", T, 'env[name]?.trim().split(";")[0]', "env[name]?.trim()"),
@@ -102,6 +150,9 @@ MUTANTS = [
 ]
 ENV = {**os.environ, "TF_PLUGIN_CACHE_DIR": os.environ.get("TF_PLUGIN_CACHE_DIR", str(pathlib.Path.home() / ".cache/tofu-plugins"))}
 TOFU = ["tofu", "test", "-no-color", "-var-file=devnet.tfvars", "-var-file=tests/running.tfvars", "-var", "account_id=000000000000"]
+
+
+ONE_TOFU = threading.Lock()
 
 
 def one(m):
@@ -124,10 +175,11 @@ def one(m):
             asserted = "AssertionError" in r.stdout or "ERR_ASSERTION" in r.stdout
             return name, "passes" if r.returncode == 0 else "killed" if asserted else "BROKEN (no assertion failed) " + r.stdout[-600:]
         cwd = t / "aws/devnet"
-        i = subprocess.run(["tofu", "init", "-backend=false", "-input=false"], cwd=cwd, env=ENV, capture_output=True, text=True)
-        if i.returncode:
-            return name, "INIT-FAILED " + i.stderr[-300:]
-        r = subprocess.run(TOFU, cwd=cwd, env=ENV, capture_output=True, text=True)
+        with ONE_TOFU:  # one `tofu test` of this module takes about 10 GB (a provider process for each run); two at once stop the runner
+            i = subprocess.run(["tofu", "init", "-backend=false", "-input=false"], cwd=cwd, env=ENV, capture_output=True, text=True)
+            if i.returncode:
+                return name, "INIT-FAILED " + i.stderr[-300:]
+            r = subprocess.run(TOFU, cwd=cwd, env=ENV, capture_output=True, text=True)
         # a guard of the plan firing in a run that must pass counts too; a syntax or provider error does not
         asserted = any(x in r.stdout + r.stderr for x in ("Test assertion failed", "Missing expected failure", "Resource precondition failed"))
         return name, "passes" if r.returncode == 0 else "killed" if asserted else "BROKEN (no assertion failed) " + (r.stdout + r.stderr)[-300:]

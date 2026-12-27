@@ -1,7 +1,7 @@
 # Devnet on AWS London, one image: switch on and way back
 
 For the operator, on the Mac mini, from the repo root. AWS steps need AWS CLI v2 and OpenTofu signed in as an account admin; region eu-west-2. CI does none of this.
-Nothing on the Mac is stopped or changed: the Mac's keeper keeps running beside the AWS one (own keys).
+Nothing on the Mac is stopped or changed by the main task: the Mac's keeper keeps running beside the AWS one (own keys).
 
 ## Before (once)
 - Merge to `main`: CI publishes `ghcr.io/dcccrypto/percolator-devnet-one` and prints the digest in the run summary. `docker logout ghcr.io; docker manifest inspect <image>@<digest>` (or an anonymous pull) must work; if not, make the package public.
@@ -35,7 +35,7 @@ aws/scripts/put-secrets.sh "$D" && rm -rf "$D"
 
 **4. Site.** To read AWS's indexer, set the app's indexer URL to `https://devnet-indexer-aws.percolator.trade` and redeploy it.
 
-**5. Sign (later, after the keeper's review).** `live = true`, apply. Look up the keeper address on chain. Stop (`live = false`, apply) if it loses far more than expected or an ALERT stays.
+**5. Sign (later, after the keeper's review).** `live = true`, apply. Look up the keeper address on chain. If it loses far more than expected or an ALERT stays: **Stop signing**, below.
 
 ## The site's limit store (in place of Upstash)
 The site (many instances) keeps its limits in one store: faucet, quotes, calls by address. It runs in the main task (`images/devnet-one/limits.mjs`),
@@ -59,23 +59,75 @@ Every page call asks the store once, so set the Vercel functions' region to Lond
 ## Way back
 | What | Steps | Time |
 |---|---|---|
-| Stop signing | `live = false`, apply | 2 min |
+| Stop signing | `run = false` first, then the three steps below | 2 min |
 | Site | app's indexer URL back to the Mac's, redeploy | 5 min |
 | Stop the cost | `run = false`, apply | 2 min |
 | Remove all | `run = false`; S3 console, **Empty** `percolator-devnet-indexer-<id>` (all versions); `tofu -chdir=aws/devnet destroy -var-file=devnet.tfvars`; delete the `/percolator-devnet/*` parameters | 15 min |
 
+**Stop signing, in this order.** A failed deployment rolls back to the last good one, which may be the one that signs, so `live = false` alone is not enough.
+1. `run = false` (the main task), or `run = false` on the seat; apply. Nothing signs now.
+2. `live = false` (a seat: `live` / `orders_live = false`), still with `run = false`; apply.
+3. `run = true`; apply. See `"mode":"dry"` (saver), `keeper mode: DRY` (launch keeper), `mode=dryrun` (seat robot), `peers=0` (seat price server). Any live line: `run = false` again.
+For the main task step 1 stops the indexer too, for some minutes.
+
 ## Operations
 - **Any change replaces the task** (old stops first): a few minutes without that task.
-- **ALERT e-mail:** `aws logs tail /percolator-devnet/one --since 30m --region eu-west-2 | grep ALERT` names the process.
+- **ALERT e-mail:** `aws logs tail /percolator-devnet/one --since 30m --region eu-west-2 | grep ALERT` names the process (seats: `/percolator-devnet/seat-a`, `seat-b`).
 - **Rotate a secret:** only the changed file in a new `$D`, `put-secrets.sh "$D"`, `rm -rf "$D"`, then `aws ecs update-service --region eu-west-2 --cluster percolator-devnet --service percolator-devnet-one --force-new-deployment`.
 - **New code:** the `*_SHA` in `.github/workflows/images.yml`, merge, new digest in `image`, apply.
 - **Own indexer key:** file `indexer-ws-url` (the full `wss://` url), `indexer_own_key = true`.
 - **Pyth pusher** (only if Pyth stops sponsoring its devnet feeds): `new-keys.mjs "$D" pusher-keypair`, file `hermes-key`, `pyth_pusher = true`, `pusher_pubkey`, fund it.
 
-# The saver and the outsider (`keeper = "saver"`)
-The main task runs keeper#612 instead of the launch keeper. Parameter `saver-rpc-url`: one keyed devnet url, the saver's first node.
-Dry (`live = false`): `[saver]` lines say `"mode":"dry"` and `looks` rises. A dry saver counts and logs `SENT ... | DRY` when a market has work: nothing leaves it.
-`[outsider]` lines carry a `code`; before the first market has a seat, code 2 is right. Dry, it raises no ALERT; live, a lasting code 2 does.
+# Price seats and the saver: the test exchange goes on with the Mac off
+
+All of it runs from the one image. Everything starts DRY and goes live by one setting each.
+
+| Setting (`devnet.tfvars`) | What it does | Back |
+|---|---|---|
+| `keeper = "saver"` | the main task runs the saver and the outsider of keeper#612 instead of the launch keeper (parameter `saver-rpc-url`) | `"launch"`, apply; if it signs: **Stop signing** first |
+| `live = true` | the main task's keeper signs | `run = false` first: **Stop signing** |
+| `seats = { a = {...}, b = {...} }` | a price seat each: robot, orders feed, price server, tunnel (task, zone, key, parameters, alarms of its own) | `run = false` |
+| seat `live = true` | that seat's robot posts prices | `run = false` first: **Stop signing** |
+| seat `orders_live = true` | that seat's price server joins the other two and signs fills | `run = false` first: **Stop signing** |
+| seat `tunnel = true` | its cloudflared runs (parameter `seat-<k>-tunnel-token`); the public name is pointed at it in Cloudflare | point the name back |
+
+A price and an order fill both need **2 of the 3 keys** of the price set. Seat a holds the set's key 1, seat b key 2, the Mac keeps key 0, so any two of the three homes are enough.
+With `moved_key = true` a seat takes over the Mac's key (no change on chain); that key is then in two places.
+
+```
+image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:<digest>"
+seats = {
+  a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, tunnel = true, run = true },
+  b = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true, tunnel = true, run = true },
+}
+```
+Parameters of a seat: `seat-<k>-keypair`, `-rpc-urls`, `-ws-key`, `-pool-key-1`, `-pool-key-3`, `-tunnel-token` (see `scripts/put-secrets.sh`). For a moved key:
+`SEAT_TAKES_OVER="<the two addresses>" aws/scripts/put-secrets.sh DIR`.
+
+## What a seat keeps (two small disks of its own)
+A new task starts with an empty disk, so each seat has two EFS file systems, `keep` and `copy`, that only its own task reaches. On them: the robot's list of who has a
+place (and its copies), and what the price server has already answered. No key. **Never take a seat out of `seats` to stop it** (that removes its disks): `run = false`.
+
+**The list.** A robot that has no list and finds half the places or more taken does not start: exit 3, `PFP ALERT kind=no_list`, and the seat's ALERT e-mail
+("it has no list of who has a place"). The other two homes go on. To give it one, in this order until one works:
+1. `seats.a.list_from = "/keep/user-feeds.json.copy"`, apply: the log says `PFP LIST from=... places=... leftWithout=...`. It takes the file, sends nothing, stops.
+2. The same with `list_from = "/copy/user-feeds.json"` (the second disk, up to an hour older).
+3. Take `list_from` out and apply: the robot runs. About 5 minutes each step.
+
+**Moving a key from the Mac** (first start of a seat): the disks are empty. With fewer than half of the places taken the robot gives all of them places by itself,
+as today. From half on it would not start: then its list has to be put on the disk first; ask before moving a seat in that state.
 
 **Watched from outside.** `.github/workflows/outside-watch.yml` asks the three price servers, the AWS indexer and the wallets every 10 minutes (no secret).
-GitHub mails a failed run to who last changed its schedule. Fund the AWS keeper (3 SOL or more) before the merge, or it fails from the first run.
+GitHub mails a failed run to who last changed its schedule. It speaks when the Mac and AWS are both silent.
+
+## Cost a month, USD, without VAT (730 h; London list prices of 10 Dec)
+| Item | USD |
+|---|---:|
+| Main task: Fargate ARM 0.5 vCPU, 2 GB, 1 public IPv4 | 23.22 |
+| One seat: 0.25 vCPU, 2 GB, 1 public IPv4 | 16.42 |
+| Two seats | 32.84 |
+| Seats' disks (four, a few KB each) | under 0.10 |
+| Logs, S3, parameters, alarms (about) | 2 |
+| **All** | **about 58** |
+
+The budget alert is at 75 (`budget_usd`).
