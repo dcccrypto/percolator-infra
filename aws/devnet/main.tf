@@ -1,5 +1,6 @@
 # Devnet on AWS London: ONE image (images/devnet-one). The main task runs a keeper (the launch keeper, or the saver and outsider), the rpc-gateway,
-# the indexer, its database copy to S3 and a Cloudflare tunnel. No inbound rule, no NAT gateway, no load balancer.
+# the indexer, its database copy to S3 and a Cloudflare tunnel; each price seat (seats.tf) is a task of its own. No inbound rule, no NAT gateway, no
+# load balancer.
 locals {
   prefix   = "percolator-devnet"
   region   = "eu-west-2"

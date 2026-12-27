@@ -219,6 +219,247 @@ run "refuses_long_log_retention" {
   expect_failures = [var.log_days]
 }
 
+# ---- the long-tail price seats (seats.tf) --------------------------------------------------------------------------------------------------
+run "no_seat_by_default" {
+  command = plan
+  assert {
+    condition     = length(aws_ecs_task_definition.seat) == 0 && length(aws_ecs_service.seat_a) == 0 && length(aws_ecs_service.seat_b) == 0 && length(aws_cloudwatch_log_group.seat) == 0
+    error_message = "nothing of a seat without the setting"
+  }
+}
+
+run "two_seats" {
+  command = apply
+  variables {
+    image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    seats = {
+      a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, run = true, live = true, tunnel = true }
+      b = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true, run = true, orders_live = true }
+    }
+  }
+  assert {
+    condition     = local.seats["a"].subnet == "a" && local.seats["b"].subnet == "b" && aws_subnet.public["a"].availability_zone != aws_subnet.public["b"].availability_zone && length(one(aws_ecs_service.seat_a[0].network_configuration).subnets) == 1 && length(one(aws_ecs_service.seat_b[0].network_configuration).subnets) == 1
+    error_message = "each seat in its own zone"
+  }
+  assert {
+    condition     = alltrue([for s in [aws_ecs_service.seat_a[0], aws_ecs_service.seat_b[0]] : s.desired_count == 1 && s.deployment_maximum_percent == 100 && s.deployment_minimum_healthy_percent == 0 && s.availability_zone_rebalancing == "DISABLED" && s.wait_for_steady_state])
+    error_message = "one task per seat, never two with one key, and a settled one before the apply goes on"
+  }
+  assert {
+    condition     = alltrue([for d in aws_ecs_task_definition.seat : d.cpu == "256" && d.memory == "2048" && one(d.runtime_platform).cpu_architecture == "ARM64" && d.task_role_arn == null])
+    error_message = "a small ARM task with no AWS role of its own"
+  }
+  assert {
+    condition = alltrue([for d in aws_ecs_task_definition.seat : alltrue([for c in jsondecode(d.container_definitions) :
+    c.image == var.image && c.readonlyRootFilesystem && !can(c.linuxParameters.capabilities.add) && length(c.linuxParameters.capabilities.drop) == 8 && strcontains(c.healthCheck.command[3], "/run/sup/heartbeat")])])
+    error_message = "the one image, hardened like the main task"
+  }
+  assert {
+    condition = toset([for s in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].secrets : "${s.name}=${s.valueFrom}"]) == toset([
+      for n, p in { PUSHFEED_KEYPAIR = "keypair", RPC_URLS = "rpc-urls", ORDERS_WS_KEY = "ws-key", POOL_KEY_1 = "pool-key-1", POOL_KEY_3 = "pool-key-3", TUNNEL_TOKEN = "tunnel-token" } :
+      "${n}=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/seat-a-${p}"
+    ]) && toset([for s in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].secrets : s.name]) == toset(["PUSHFEED_KEYPAIR", "RPC_URLS", "ORDERS_WS_KEY", "POOL_KEY_1", "POOL_KEY_3"])
+    error_message = "each seat has its own parameters: the providers name the pool keys, the tunnel is a switch"
+  }
+  assert {
+    condition = alltrue([for k, p in aws_iam_role_policy.seat_exec : alltrue([for s in jsondecode(p.policy).Statement :
+    !contains(s.Action, "ssm:GetParameters") || alltrue([for r in s.Resource : startswith(r, "arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/seat-${k}-")])])])
+    error_message = "a seat's role reads its own parameters only"
+  }
+  assert {
+    condition = alltrue([for k, d in aws_ecs_task_definition.seat : alltrue([
+      one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "ROLE"]) == "seat",
+      strcontains(one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "DENY_PUBKEYS"]), "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt"),
+      strcontains(one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "DENY_PUBKEYS"]), "CybhmHCCfYaevK86jkNZx7mYaZLWAdZ67VRxSoo2U5E5"),
+      strcontains(one([for e in jsondecode(d.container_definitions)[0].environment : e.value if e.name == "DENY_PUBKEYS"]), "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd"),
+      length([for e in jsondecode(d.container_definitions)[0].environment : e if contains(["PUSHFEED_KEYPAIR", "RPC_URLS", "ORDERS_WS_KEY", "POOL_KEY_1", "POOL_KEY_3", "TUNNEL_TOKEN"], e.name)]) == 0,
+    ])])
+    error_message = "a seat runs as a seat, denies the Mac's, admin and keeper keys, and has no secret as a plain value"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "SEAT_IDX"]) == "1" && one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "SEAT_IDX"]) == "2" && one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "SET_KEYS"]) == join(",", var.set_pubkeys)
+    error_message = "a holds the set's key 1, b its key 2"
+  }
+  # one setting each: the robot's and the price server's
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "on" && one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "ORDERS"]) == "dry" && one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "off" && one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "ORDERS"]) == "live"
+    error_message = "each seat's robot and price server go live only when told to, each by its own setting"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "PFP_TICK_PHASE_MS"]) == "3333" && one([for e in jsondecode(aws_ecs_task_definition.seat["b"].container_definitions)[0].environment : e.value if e.name == "PFP_TICK_PHASE_MS"]) == "6666"
+    error_message = "the three seats post a third of a round apart"
+  }
+  assert {
+    condition     = [for p in jsondecode(one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "ROBOT_PROVIDERS"])) : try(p.key, "")] == ["POOL_KEY_1", "", "POOL_KEY_3"] && jsondecode(one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "ROBOT_PROVIDERS"]))[1].callsPerSecond == 0.3 && jsondecode(one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "FEED_PROVIDERS"]))[1].callsPerSecond == 0.6
+    error_message = "Helius in places 1 and 3, mainnet-beta in place 2 inside its limit per address (0.3 robot + 0.6 feed)"
+  }
+  assert {
+    condition     = [for p in jsondecode(one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "ROBOT_PROVIDERS"])) : try(p.sameOperator, false)] == [false, false, true] && one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "PFP_MAX_TOKENS"]) == "100"
+    error_message = "the second Helius entry says that it is Helius again, and the tokens are held to what the plan carries"
+  }
+  assert {
+    condition     = toset(keys(aws_cloudwatch_metric_alarm.seat_down)) == toset(["a", "b"]) && alltrue([for a in aws_cloudwatch_metric_alarm.seat_down : a.treat_missing_data == "breaching" && length(a.alarm_actions) == 1])
+    error_message = "a missing seat raises an alarm"
+  }
+  assert {
+    condition     = toset(keys(aws_cloudwatch_metric_alarm.seat_process)) == toset(["a", "b"]) && alltrue([for k, f in aws_cloudwatch_log_metric_filter.seat : strcontains(f.pattern, "ALERT devnet-one") && aws_cloudwatch_metric_alarm.seat_process[k].metric_name == f.metric_transformation[0].name])
+    error_message = "a seat that reads or lands nothing raises its own alarm"
+  }
+  # the running task is not touched: a seat never restarts the keeper and the indexer
+  assert {
+    condition     = length([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e if e.name == "ROLE" || e.name == "KEEPER" || startswith(e.name, "PFP_")]) == 0 && one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "PUSHFEED"]) == "off"
+    error_message = "seats change nothing of the main task"
+  }
+}
+
+run "a_seat_is_made_stopped_and_dry" {
+  command = apply
+  variables {
+    seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true } }
+  }
+  assert {
+    condition     = aws_ecs_service.seat_a[0].desired_count == 0 && length(aws_cloudwatch_metric_alarm.seat_down) == 0 && length(aws_ecs_service.seat_b) == 0
+    error_message = "parameters first, then the task"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "LIVE"]) == "off" && one([for e in jsondecode(aws_ecs_task_definition.seat["a"].container_definitions)[0].environment : e.value if e.name == "ORDERS"]) == "dry"
+    error_message = "dry by default"
+  }
+}
+
+run "a_moved_seat_is_let_off_its_own_key_and_nothing_else" {
+  command = plan
+  variables {
+    seats = {
+      a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true }
+      b = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true }
+    }
+  }
+  assert {
+    condition = alltrue([for k, own in { a = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", b = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC" } :
+      !contains(split(",", local.seat_environment[k].DENY_PUBKEYS), own)
+      && contains(split(",", local.seat_environment[k].DENY_PUBKEYS), "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt")
+    && length(split(",", local.seat_environment[k].DENY_PUBKEYS)) == length(var.mac_pubkeys) + length(var.push_admin_pubkeys) + 1])
+    error_message = "a moved seat is let off its own key and nothing else"
+  }
+}
+
+# a new key that the set names (put in on chain first): no moved_key
+run "a_seat_with_a_new_key_of_the_set" {
+  command = plan
+  variables {
+    set_pubkeys = ["ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E", "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC"]
+    seats       = { a = { pubkey = "3yFwqXBfZY4jBVUafQ1YEXw189y2dN3V5KQq9uzBDy1E" } }
+  }
+  assert {
+    condition     = contains(split(",", local.seat_environment["a"].DENY_PUBKEYS), "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2")
+    error_message = "without moved_key every Mac key stays refused"
+  }
+}
+
+run "refuses_a_mac_key_for_a_seat" {
+  command = plan
+  variables {
+    seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2" } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_a_key_that_is_not_at_the_seats_place" {
+  command = plan
+  variables {
+    seats = { a = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_a_moved_key_that_is_not_a_movable_price_key" {
+  command = plan
+  variables {
+    set_pubkeys = ["5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC"]
+    seats       = { a = { pubkey = "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", moved_key = true } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_the_price_set_admin_on_a_seat" {
+  command = plan
+  variables {
+    set_pubkeys = ["ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", "CybhmHCCfYaevK86jkNZx7mYaZLWAdZ67VRxSoo2U5E5", "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC"]
+    seats       = { a = { pubkey = "CybhmHCCfYaevK86jkNZx7mYaZLWAdZ67VRxSoo2U5E5" } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_the_keeper_key_on_a_seat" {
+  command = plan
+  variables {
+    set_pubkeys = ["ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd", "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC"]
+    seats       = { a = { pubkey = "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd" } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_an_upgrade_key_on_a_seat" {
+  command = plan
+  variables {
+    set_pubkeys = ["ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm", "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC"]
+    seats       = { a = { pubkey = "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm" } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_one_key_for_both_seats" {
+  command = plan
+  variables {
+    seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true }, b = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_to_run_an_unpinned_seat" {
+  command = plan
+  variables {
+    run   = false
+    image = "ghcr.io/dcccrypto/percolator-devnet-one:latest"
+    seats = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, run = true } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_a_running_seat_without_an_alert_address" {
+  command = plan
+  variables {
+    alert_email = null
+    run         = false
+    image       = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+    seats       = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, run = true } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_seats_beside_the_old_switch" {
+  command = plan
+  variables {
+    longtail_pushers = true
+    pushfeed_pubkey  = "DdPgeMUwWteU7rQF7XqehhrSmoWs2vE7hV8JkBUuhKDy"
+    seats            = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true } }
+  }
+  expect_failures = [terraform_data.seats_ready]
+}
+run "refuses_a_third_seat" {
+  command = plan
+  variables {
+    seats = { c = { pubkey = "7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2" } }
+  }
+  expect_failures = [var.seats]
+}
+run "refuses_a_key_in_the_providers" {
+  command = plan
+  variables {
+    robot_providers = "[{\"url\":\"https://rpc.example/?api-key=not-a-real-key\"}]"
+  }
+  expect_failures = [var.robot_providers]
+}
+run "refuses_a_key_in_the_feed_providers" {
+  command = plan
+  variables {
+    feed_providers = "[{\"url\":\"https://rpc.example/?api-key=not-a-real-key\"}]"
+  }
+  expect_failures = [var.feed_providers]
+}
+
 # ---- the saver (keeper = "saver") -------------------------------------------------------------------------------------------------------------
 run "the_saver_and_the_outsider" {
   command = apply
@@ -263,4 +504,11 @@ run "refuses_an_unknown_keeper" {
     keeper = "both"
   }
   expect_failures = [var.keeper]
+}
+run "refuses_a_named_server_with_a_key" {
+  command = plan
+  variables {
+    orders_peers = ["wss://a.example/?k=1", "wss://b.example", "wss://c.example"]
+  }
+  expect_failures = [var.orders_peers]
 }

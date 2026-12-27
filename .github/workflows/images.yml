@@ -17,6 +17,10 @@ env:
   INDEXER_SHA: 66326597aef0787c183696d3f831ae90c71e8abc
   # saver and outsider (KEEPER=saver): percolator-oracle-keeper#612
   SAVER_SHA: e84724617de2ad2e85595fac2f6597a784215e76
+  # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#610
+  PRICE_SHA: dc9f680e21739a990b3ef86fbe322cd510dfb7cf
+  # price server of the price seats: percolator-lean#103
+  ORDERS_SHA: 7e0b17f1c5eaa4d0912c334e94e415eb51c0adf7
 jobs:
   check:
     runs-on: ubuntu-24.04
@@ -100,16 +104,21 @@ jobs:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with: { repository: dcccrypto/percolator-oracle-keeper, ref: "${{ env.SAVER_SHA }}", path: src-saver, persist-credentials: false }
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-oracle-keeper, ref: "${{ env.PRICE_SHA }}", path: src-price, persist-credentials: false }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
         with: { repository: dcccrypto/percolator-indexer, ref: "${{ env.INDEXER_SHA }}", path: src-indexer, persist-credentials: false }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-lean, ref: "${{ env.ORDERS_SHA }}", path: src-lean, sparse-checkout: companions, persist-credentials: false }
       - name: "build context = the repos + gateway + supervisor"
         run: |
-          # the saver runs on the launch keeper's installed packages
-          cmp src-keeper/pnpm-lock.yaml src-saver/pnpm-lock.yaml; diff -r src-keeper/vendor src-saver/vendor
-          mkdir -p ctx/gateway ctx/sup && mv src-keeper ctx/keeper && mv src-saver ctx/saver && mv src-indexer ctx/indexer
+          # the saver and the price robot run on the launch keeper's installed packages
+          for d in src-saver src-price; do cmp src-keeper/pnpm-lock.yaml "$d/pnpm-lock.yaml"; diff -r src-keeper/vendor "$d/vendor"; done
+          mkdir -p ctx/gateway ctx/sup && mv src-keeper ctx/keeper && mv src-saver ctx/saver && mv src-price ctx/price && mv src-indexer ctx/indexer && mv src-lean/companions ctx/lean
+          cp images/devnet-one/shim.mjs ctx/lean/orders-server/shim.mjs
           cp images/rpc-gateway/gateway.mjs images/rpc-gateway/gpa-complete.mjs images/rpc-gateway/features.json ctx/gateway/
           cp images/devnet-one/main.mjs images/devnet-one/stack.mjs images/devnet-one/supervisor.mjs images/devnet-one/env-from-file.mjs ctx/sup/
           cp images/obs/obs.mjs ctx/
-          args=(); for v in KEEPER_SHA INDEXER_SHA SAVER_SHA; do args+=(--build-arg "$v=${!v}"); done
+          args=(); for v in KEEPER_SHA INDEXER_SHA SAVER_SHA PRICE_SHA ORDERS_SHA; do args+=(--build-arg "$v=${!v}"); done
           docker build -f images/devnet-one/Dockerfile --build-arg "GIT_SHA=${{ github.sha }}" "${args[@]}" -t one:ci ctx
       - name: the image is really arm64
         run: a=$(docker image inspect one:ci -f '{{.Architecture}}'); echo "image architecture $a, host $(uname -m)"; [ "$a" = arm64 ]
@@ -117,6 +126,8 @@ jobs:
         run: bash images/devnet-one/smoke.sh one:ci "$PWD"
       - name: "smoke: the same image with the saver keeper, dry (fake RPC, nothing signs)"
         run: bash images/devnet-one/smoke-saver.sh one:ci "$PWD"
+      - name: "smoke: the same image as a price seat, dry (fake RPC, nothing signs)"
+        run: bash images/devnet-one/smoke-seat.sh one:ci "$PWD"
       - name: keep the tested image (publishing pushes exactly this)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: docker save one:ci | gzip -1 > one-arm64.tar.gz
