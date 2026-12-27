@@ -71,10 +71,10 @@ locals {
     user                   = "0"
     readonlyRootFilesystem = true
     # add = [] is written out: AWS returns it, and the provider does not take an absent one for equal (every plan would replace the task)
-    linuxParameters        = { capabilities = { add = [], drop = local.dropped_capabilities } }
-    stopTimeout            = 110 # keeper 25 s (saver 10), indexer 15 s, database copy 30 s, gateway 20 s
-    environment            = [for k in sort(keys(local.environment)) : { name = k, value = local.environment[k] }]
-    secrets                = [for k in sort(keys(local.secret_arns)) : { name = k, valueFrom = local.secret_arns[k] }]
+    linuxParameters = { capabilities = { add = [], drop = local.dropped_capabilities } }
+    stopTimeout     = 110 # keeper 25 s (saver 10), indexer 15 s, database copy 30 s, gateway 20 s
+    environment     = [for k in sort(keys(local.environment)) : { name = k, value = local.environment[k] }]
+    secrets         = [for k in sort(keys(local.secret_arns)) : { name = k, valueFrom = local.secret_arns[k] }]
     mountPoints = [
       { sourceVolume = "data", containerPath = "/data", readOnly = false },
       { sourceVolume = "sup", containerPath = "/run/sup", readOnly = false },
