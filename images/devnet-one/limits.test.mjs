@@ -105,7 +105,9 @@ test("over HTTP: the token, the two paths, the sizes and the rate", async (t) =>
   assert.deepEqual(await post(url, "/", set("b")), { status: 200, body: { result: "OK" } });
   assert.equal((await post(url, "/", ["flushall"])).status, 400);
   for (const auth of ["", "Bearer ", `Bearer ${TOKEN}x`, `Bearer ${TOKEN.slice(1)}`, `bearer ${TOKEN}`, TOKEN]) assert.equal((await post(url, "/pipeline", [set("x")], auth)).status, 401, auth);
-  assert.equal((await fetch(`${url}/health`)).status, 200);
+  const health = await fetch(`${url}/health`);
+  assert.equal(health.status, 200);
+  assert.equal(health.headers.get("connection"), "close", "an asker without the token keeps no connection");
   for (const [method, path] of [["GET", "/"], ["GET", "/pipeline"], ["POST", "/health"], ["POST", "/multi-exec"], ["PUT", "/"], ["POST", "/pipeline?x=1"]]) assert.equal((await fetch(`${url}${path}`, { method })).status, 404, `${method} ${path}`);
   assert.equal((await post(url, "/pipeline", "{")).status, 400);
   assert.equal((await post(url, "/pipeline", "5")).status, 400);

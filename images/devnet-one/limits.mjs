@@ -10,7 +10,8 @@ import http from "node:http";
 import { pathToFileURL } from "node:url";
 
 export const SCRIPT = "977fb636fb5ceb7e98a96d1b3a1272ba018efdae"; // slidingWindow.limit, one region
-const MAX_KEYS = 200_000, MAX_KEY = 512, MAX_BODY = 64 * 1024, MAX_COMMANDS = 100, WEEK = 7 * 86_400_000; // the app's longest window is a day
+const MAX_KEYS = 100_000, // written in one go: more would hold up the calls for too long
+   MAX_KEY = 512, MAX_BODY = 64 * 1024, MAX_COMMANDS = 100, WEEK = 7 * 86_400_000; // the app's longest window is a day
 
 const bad = (why) => { throw new Error(`ERR ${why}`); };
 const int = (v, min, max) => (Number.isSafeInteger(v) && v >= min && v <= max ? v : bad("a number is out of range"));
@@ -80,7 +81,8 @@ export function server(store, token, { rate = 500, clock = Date.now } = {}) {
   const srv = http.createServer({ maxHeaderSize: 8 * 1024 }, (req, res) => {
     const send = (status, body) => { const text = JSON.stringify(body); res.writeHead(status, { "content-type": "application/json", "content-length": Buffer.byteLength(text), "cache-control": "no-store" }); res.end(text); };
     const stop = (status, error) => { req.resume(); res.shouldKeepAlive = false; send(status, { error }); };
-    if (req.method === "GET" && req.url === "/health") return send(200, { ok: true });
+    // no token: the connection is closed with the answer, so that idle ones from anybody cannot fill the places
+    if (req.method === "GET" && req.url === "/health") { res.shouldKeepAlive = false; return send(200, { ok: true }); }
     if (req.method !== "POST" || (req.url !== "/" && req.url !== "/pipeline")) return stop(404, "ERR nothing here");
     if (!timingSafeEqual(digest(String(req.headers.authorization ?? "")), want)) { stats.unauthorised++; return stop(401, "ERR unauthorised"); }
     const parts = [];
