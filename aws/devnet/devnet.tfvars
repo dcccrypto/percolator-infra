@@ -3,7 +3,7 @@ run  = true
 live = false # DRY until the orchestrator says otherwise: the keeper watches and signs nothing
 
 # REPLACE (runbook): the digest of the published image and the NEW public key of the AWS keeper
-image         = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:c1a45e334ff1523661f094ca219ed1d9716975f64a81d643ae91ad4cf1bc1fe2"
+image         = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:1141f25db4b91a9e34f41de3f695eb96e846cc5a65bdf6d8338664d3db1ae8b2"
 keeper_pubkey = "BcHFvpdhvtvnnXhfaEJzbpoDeVfkqX3kighUbXk5uHaA"
 
 tunnel           = true  # parameter tunnel-token (tunnel devnet-aws -> 127.0.0.1:8791)
