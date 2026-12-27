@@ -7,10 +7,10 @@ OLD = "sha256:" + "1" * 64
 NEW = "sha256:" + "2" * 64
 IMG = "ghcr.io/dcccrypto/percolator-devnet-one@"
 FEED = "7" * 44
-TFVARS = f'''run  = true
-live = false # DRY
-image         = "{IMG}{OLD}"
-tunnel           = true
+TFVARS = f'''run    = true
+live   = false # DRY
+image  = "{IMG}{OLD}"
+tunnel = true
 
 seats = {{
   a = {{ pubkey = "5zKb", moved_key = true, tunnel = true, run = true, image = "{IMG}{OLD}" }}
@@ -40,6 +40,16 @@ def td(s): return {"family": "f", "cpu": "256", "volume": [{"name": "data", "efs
     "container_definitions": json.dumps([{"name": "c", "image": s["image"], "environment": [{"name": k, "value": v} for k, v in s["env"].items()], "secrets": [], "portMappings": []}])}
 if cmd == "apply" and os.environ.get("FAKE_APPLY_FAIL"):
     sys.exit("Error: the apply fails")
+if cmd == "fmt":  # as tofu fmt: the signs of neighbouring one-line settings are aligned
+    f = root / args[2]; out, block = [], []
+    def flush():
+        w = max((len(n) for n, _ in block), default=0); out.extend(f"{n.ljust(w)} = {v}" for n, v in block); block.clear()
+    for line in f.read_text().splitlines():
+        m = re.match(r"^([a-z_]+)[ \t]*=[ \t]*(.*)$", line)
+        if m and not m.group(2).endswith("{"): block.append((m.group(1), m.group(2)))
+        else: flush(); out.append(line)
+    flush(); f.write_text("\n".join(out) + "\n")
+    sys.exit(0)
 if cmd == "plan":
     out = [a for a in args if a.startswith("-out=")][0][5:]; pathlib.Path(out).write_text(json.dumps(want()))
 elif cmd == "show":
@@ -422,6 +432,15 @@ class Steps(unittest.TestCase):
         code, out = self.step("plan")
         self.assertEqual((code, self.tf()), (0, applied), out)
 
+    def test_what_a_step_writes_is_formatted_and_the_next_step_still_edits_it(self):
+        self.assertEqual(self.step("seats-image", NEW)[0], 0)
+        self.assertIn("pushfeed_env = {", self.tf())
+        self.assertRegex(self.tf(), r"(?m)^snap_url     = ")  # aligned with pushfeed_env under it
+        feeds = self.tmp / "home/leanmig/lanes/pushers-1225/switch/launch-feeds.txt"
+        feeds.write_text("8" * 44 + "\n")
+        code, out = self.step("seats-image", OLD)
+        self.assertEqual((code, self.state()["a"]["env"]["PFP_FIRST_FEEDS"]), (0, "8" * 44), out)
+
     def test_manifest_replaces_all_three(self):
         new = self.tmp / "manifest.json"
         new.write_text('{"programs":{},"launcherCfg":"x"}')
@@ -436,7 +455,7 @@ class Steps(unittest.TestCase):
         self.git(self.origin, "commit", "-qam", "record")
         code, out = self.step("price-live", "a")
         self.assertEqual(code, 0, out)
-        self.assertIn("sentry = false", self.tf())
+        self.assertRegex(self.tf(), r"(?m)^sentry += false$")
         self.assertIn(NEW, self.tf())
         self.assertIn("live = true", self.tf())
 
