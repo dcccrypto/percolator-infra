@@ -32,7 +32,7 @@ locals {
     snapshot = { interval = "24h", retention = "168h" }
     dbs = [{
       path    = "/data/indexer/lean.sqlite"
-      replica = { type = "s3", bucket = local.bucket, path = "lean-rewrite.sqlite", region = local.region, "sync-interval" = "10s" }
+      replica = { type = "s3", bucket = local.bucket, path = var.indexer_copy, region = local.region, "sync-interval" = "10s" }
     }]
   })
 
