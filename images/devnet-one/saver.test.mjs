@@ -92,3 +92,13 @@ test("a saver that only writes its file is started again; the outsider's verdict
   dry.notes(now);
   assert.deepEqual(dry.notes(now + 121_000), []);
 });
+
+test("the outsider also reads through this task's gateway, behind its free nodes; the saver does not", (t) => {
+  const s = build(t, main({ GW_PORT: "8899" })), saver = s.spec("saver"), outsider = s.spec("outsider"), gw = "http://127.0.0.1:8899/outsider";
+  assert.deepEqual([outsider.env.LEAN_RPC_URL, ...outsider.env.LEAN_RPC_FALLBACKS.split(",")], ["https://one.example", "https://two.example", gw]);
+  assert.deepEqual(outsider.after, ["gateway"]);
+  assert.ok(!saver.env.LEAN_RPC_FALLBACKS.includes("127.0.0.1"), "the two share no line of this task");
+  assert.match(s.spec("gateway").env.GW_LABEL_RATES, /(^|,)outsider=8(,|$)/, "it takes no more than its share of the budget");
+  // its free nodes are still asked for two: the gateway line does not stand in for one
+  assert.throws(() => build(t, main({ OUTSIDER_NODES: "https://one.example" })), /outsider needs at least two nodes/);
+});

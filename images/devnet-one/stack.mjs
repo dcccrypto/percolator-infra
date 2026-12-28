@@ -236,7 +236,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     name: "gateway", uid: UID.gateway, cmd: [node, join(app, "gateway/gateway.mjs")], cwd: app, stopPhase: 3,
     env: sentry("gateway", "gateway\\.mjs$", {
       ...base, GW_PORT: gwPort, GW_UPSTREAMS: need("GW_UPSTREAMS"), GW_RATE: env.GW_RATE ?? "1.9", GW_METHOD_RATE: env.GW_METHOD_RATE ?? "40", GW_BURST_CAP: "20", GW_GPA_RATE: "0.4",
-      GW_INFLIGHT: "24", GW_SOCKETS: "16", GW_DEADLINE_MS: "30000", GW_ACCT_MAX: "600", GW_SEND_FAILOVER: "1", GW_LABEL_RATES: seat ? "orders=30,pushfeed=6" : "keeper=20,indexer=8,pusher=8,pushfeed=6", ...keyed,
+      GW_INFLIGHT: "24", GW_SOCKETS: "16", GW_DEADLINE_MS: "30000", GW_ACCT_MAX: "600", GW_SEND_FAILOVER: "1", GW_LABEL_RATES: seat ? "orders=30,pushfeed=6" : "keeper=20,indexer=8,pusher=8,pushfeed=6,outsider=8", ...keyed,
     }),
     ready: httpOk(`http://127.0.0.1:${gwPort}/health`, (_b, s) => s === 200), alive: httpOk(`http://127.0.0.1:${gwPort}/health`, (_b, s) => s === 200),
     graceMs: 30_000, everyMs: 15_000, failures: 4,
@@ -272,11 +272,11 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     const nodes = (n) => (env[n] ?? "").split(",").map((u) => u.trim()).filter(Boolean);
     // without the options that the gateway takes after a url (";rate=50"): the saver asks the node itself
     const keyedFirst = (proc, name) => { const u = env[name]?.trim().split(";")[0]; if (!u) return undefined; redacted(u); return secret(proc, "rpc.url", u); };
-    const part = (proc, kind, keyedUrl, free, extra) => {
+    const part = (proc, kind, keyedUrl, free, extra, more = []) => {
       if (free.length + (keyedUrl ? 1 : 0) < (kind === "saver" ? 3 : 2)) throw new Error(`the ${kind} needs at least ${kind === "saver" ? "three" : "two"} nodes`);
-      const health = join(state(proc), "health.json"), [first, ...rest] = keyedUrl ? [undefined, ...free] : free;
+      const health = join(state(proc), "health.json"), [first, ...rest] = keyedUrl ? [undefined, ...free, ...more] : [...free, ...more];
       specs.push({
-        name: proc, uid: UID[proc], cwd: join(app, "saver"), after: [], stopPhase: 0, stopMs: 10_000,
+        name: proc, uid: UID[proc], cwd: join(app, "saver"), after: more.length ? ["gateway"] : [], stopPhase: 0, stopMs: 10_000,
         cmd: [node, "--import", `file://${join(app, "sup/env-from-file.mjs")}`, "--import", "tsx/esm", "src/lean-keeper.ts", ...(kind === "saver" ? live : [])],
         env: sentry(proc, "lean-keeper\\.ts$", {
           ...base, LEAN_KEEPER: kind, LEAN_CLUSTER: "devnet", LEAN_STACK_MANIFEST: manifestFile,
@@ -287,7 +287,9 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
       return health;
     };
     part("saver", "saver", keyedFirst("saver", "SAVER_RPC_URL"), nodes("SAVER_NODES"), { LEAN_KEYPAIR: k.keyFile, LEAN_RPC_PER_MIN: env.LEAN_RPC_PER_MIN ?? "240", LEAN_FEE_MAX: env.LEAN_FEE_MAX ?? "100000", LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" });
-    outsiderHealth = part("outsider", "outsider", keyedFirst("outsider", "OUTSIDER_RPC_URL"), nodes("OUTSIDER_NODES"), { LEAN_WATCH_KEYS: need("KEEPER_KEYS"), LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" });
+    // Besides its free nodes the outsider reads through this task's gateway, which has the keyed node and completes its lists (as on the Mac): on
+    // 28 Dec the free ones answered no list and it saw nothing for 8 hours. The saver does not: the two share as little as they can (keeper#612).
+    outsiderHealth = part("outsider", "outsider", keyedFirst("outsider", "OUTSIDER_RPC_URL"), nodes("OUTSIDER_NODES"), { LEAN_WATCH_KEYS: need("KEEPER_KEYS"), LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" }, [gw("outsider")]);
   } else {
     const k = signer("keeper", "KEEPER_KEYPAIR", "KEEPER_PUBKEY");
     specs.push({
