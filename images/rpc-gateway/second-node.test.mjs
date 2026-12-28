@@ -84,3 +84,36 @@ test("14 a node that never answers: after the first calls it is tried by one cal
   assert.ok(of("one").length <= 4 + 4, `asked ${of("one").length} times`); assert.ok(slow <= 12 + 4, `${slow} of ${asked} waited`);
   bad = false; clock += 61_000; await read(g); assert.equal((await read(g)).result, "one"); await Promise.all(Array.from({ length: 10 }, () => read(g))); assert.ok(of("one").length >= 12);
 });
+// ---- what an independent attack found (28 Dec 2026, 1A 1B 2 3B 5A), each red on the first version of this repair ----
+const soon = async (p, ms = 3000) => { const t = Date.now(), r = await p; assert.ok(Date.now() - t < ms, `took ${Date.now() - t} ms`); return r; };
+test("15 the first node is away for the method, or down, and the second has one hiccup: asked again in a moment, not held to the deadline", async () => {
+  let two = 0, hick = null; const { g } = mk((n, b) => (n === "one" ? (b.method === "getBalance" ? IMAX : { status: 429, text: "max usage reached" }) : ++two && hick ? ((x) => ((hick = null), x))(hick) : ok("two")), { nodes: [K1, K2] });
+  for (let i = 0; i < 4; i++) assert.equal((await read(g)).result, "two"); for (const h of [IMAX, { status: 503, text: "" }, { status: 200, text: "<html>" }]) { hick = h; assert.equal((await soon(read(g))).result, "two"); }
+  assert.equal((await read(g, "getTokenAccountBalance")).result, "two"); for (const h of [IMAX, { status: 503, text: "" }]) { hick = h; assert.equal((await soon(read(g, "getMultipleAccounts"))).result, "two"); }
+});
+test("16 a key that is refused or used up, a proxy's own page, a method that is not there: the next node answers, and the bad one is asked rarely", async () => {
+  for (const x of [{ status: 401, text: JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32401, message: "invalid api key" } }) }, { status: 403, text: JSON.stringify({ error: { code: 403, message: "quota" } }) }, { status: 402, text: "" }, no(-32429, "slow down"), no(429, "slow down"), no(-32601, "no such method"), { status: 200, text: `<html>${"x".repeat(5000)}</html>` }, { status: 403, text: "<html>" }]) {
+    const { g, of } = mk((n) => (n === "one" ? x : ok("two"))); for (let i = 0; i < 12; i++) assert.equal((await soon(read(g))).result, "two", JSON.stringify(x).slice(0, 60)); assert.ok(of("one").length <= 4, `${JSON.stringify(x).slice(0, 60)}: ${of("one").length} times`);
+    const alone = mk(() => x, { nodes: [K1] }); assert.ok((await soon(read(alone.g))).error);
+  }
+});
+test("17 cheap questions of a stranger take nothing from the others: an old block, a heavy question that hangs, one that breaks every node", async () => {
+  const a = mk((n) => (n === "one" ? no(-32004, "Block not available") : ok("two"))); for (let i = 0; i < 8; i++) assert.equal((await read(a.g, "getBlock")).result, "two"); assert.equal(a.of("one").length, 8, "not blamed");
+  const b = mk((n, x) => { if (n === "one" && x.method === LIST) throw new Error("timeout"); return ok(n); }); for (let i = 0; i < 4; i++) assert.equal((await read(b.g, LIST)).result, "two"); assert.equal((await read(b.g)).result, "one"); assert.equal((await b.g.submit("keeper", "sendTransaction", ["tx"])).result, "one"); assert.ok(b.of("one", LIST).length <= 2);
+  const c = mk((n, x) => (x.params[0] === "bad" ? { status: 500, text: "" } : ok(n)), { deadlineMs: 6000 }), bad = Array.from({ length: 6 }, () => c.g.submit("bot", "getBalance", ["bad"])); for (let i = 0; i < 10; i++) { assert.equal((await soon(read(c.g), 1000)).result, "one"); await sleep(50); } assert.ok((await Promise.all(bad)).every((r) => r.error));
+});
+test("18 accounts of several callers are asked in one question: a wrong key of one costs the others nothing, and an answer without a list hangs nobody", async () => {
+  const on = (n, b) => (b.params[0].includes("wrong") ? no(-32602, "Invalid param: WrongSize") : ok({ context: { slot: 5 }, value: b.params[0].map((x) => ({ x })) })), { g } = mk(on);
+  const [a, w, c] = await soon(Promise.all([g.submit("keeper", "getAccountInfo", ["k1"]), g.submit("bot", "getAccountInfo", ["wrong"]), g.submit("orders", "getAccountInfo", ["k2"])])); assert.deepEqual([a.result.value.x, w.error.code, c.result.value.x], ["k1", -32602, "k2"]);
+  const h = mk(() => ok(5)); assert.ok((await soon(h.g.submit("keeper", "getAccountInfo", ["k1"]))).error);
+});
+/** says a slot every 50 ms: `at(address)` = which one now, undefined = nothing */
+class Ticks { static at = () => undefined; static made = []; constructor(u) { this.u = u; const C = this.constructor; C.made.push(this); if (!u.includes("closed")) setTimeout(() => { this.t = setInterval(() => { const slot = C.at(u); if (slot !== undefined) this.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", method: "slotsUpdatesNotification", params: { subscription: 1, result: { type: "optimisticConfirmation", slot, timestamp: 1 } } }) }); }, 50); this.onopen?.(); }, 5); } send() {} close() { clearInterval(this.t); } }
+test("19 the websocket: one that never opens is left; a good one that is some slots behind the one before is kept until it has caught up, a slot that never was does not stand for ever", async () => {
+  const t0 = Date.now(), tip = () => 1000 + Math.floor((Date.now() - t0) / 100);
+  const go = async (urls, at, ms) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-")), f = path.join(dir, "ws"), up = path.join(dir, "up"), ft = path.join(dir, "features.json"); fs.writeFileSync(up, `${K1};rate=5`); fs.writeFileSync(ft, "{}"); fs.writeFileSync(f, urls.join("\n")); class T extends Ticks { static at = at; static made = []; } const { g } = mk(() => ok(1), { nodes: [F], upstreamFile: up, keyedFirst: true, wsUrlFile: f, WebSocketImpl: T, featuresFile: ft, port: 0 }); try { await g.listen(); await sleep(ms); return { made: T.made.map((x) => x.u.slice(6, 9)).join(), ws: g.stats().ws }; } finally { g.close(); } };
+  let dead = false; setTimeout(() => (dead = true), 2000);
+  const [a, b, c] = await Promise.all([go(["wss://one.example", "wss://two.example"], (u) => (u.includes("one") ? (dead ? undefined : tip()) : tip() - 70), 20_000), go(["wss://closed.example", "wss://two.example"], () => tip(), 9000),
+    go(["wss://one.example", "wss://two.example"], (u) => (u.includes("one") ? (dead ? undefined : 9_000_000) : tip()), 34_000)]); assert.equal(a.made, "one,two"); assert.ok(a.ws.healthy, "caught up");
+  assert.ok(c.ws.healthy && c.ws.confirmedSlot < 9_000_000, "a slot that never was is forgotten again"); assert.equal(b.made, "clo,two"); assert.ok(b.ws.healthy);
+});
