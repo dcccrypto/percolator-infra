@@ -57,7 +57,8 @@ Every page call asks the store once, so set the Vercel functions' region to Lond
 **Way back (5 min):** take the two settings out of Vercel and redeploy (each instance counts for itself, as without Upstash).
 
 ## One command per step (aws/scripts/step.py)
-From the checkout that applies (`local.auto.tfvars` and the tofu backend there), with AWS credentials in the environment. The script brings the code to
+From the checkout that applies (`local.auto.tfvars` and the tofu backend there). The script fetches its own short login from the
+profile `percolator` (`STEP_PROFILE`; empty: use the environment as it is) and again when little is left; if it says to sign in again, do that. The script brings the code to
 `origin/main`, keeps what was applied, edits `devnet.tfvars`, and applies only a plan that changes what the step changes. Then it reads the logs.
 Exit 0 done, 2 refused (nothing applied), 3 a check failed. **Way back of the last step: `aws/scripts/step.py back`.** Commit `devnet.tfvars` after a step, as before.
 
@@ -70,6 +71,9 @@ Exit 0 done, 2 refused (nothing applied), 3 a check failed. **Way back of the la
 | `... manifest` | the stack manifest of the switch, to the main task and both seats (all replaced) | robots and saver report | 15 min |
 | `... price-live a` (then `b`) | the seat's robot posts. The Mac's robot keeps running: the program takes either | a post lands | 10 min |
 | `... orders-live a` (then `b`) | the seat's price server takes over the Mac's: stops the Mac's server, applies, moves the DNS name | `peers=2`, then the public name answers; **then place one test order** | 15 to 20 min |
+
+A merged change of the seats' alarm words or of `watch_pubkeys` (the keys the outsider watches) has no step of its own: the next step applies it with
+its own change (the main task may be replaced once). `plan` alone only refuses and names it.
 
 `orders-live` changes the Mac (peers of server 1 by public names; that seat's server and the local servers watch disabled) and the DNS record, and `back` puts all of it back.
 

@@ -14,7 +14,7 @@ A step brings the checkout's code to origin/main (keeping what was applied), edi
 changes what that step changes and nothing else. Then it reads the logs until it sees what it must see.
 Exit: 0 done. 2 refused, nothing applied. 3 applied (or partly), a check failed: run `step.py back`, or send the output.
 """
-import base64, fcntl, gzip, json, os, pathlib, re, shlex, subprocess, sys, tempfile, time, urllib.request
+import base64, datetime, fcntl, gzip, json, os, pathlib, re, shlex, subprocess, sys, tempfile, time, urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 TF, MANIFEST = "aws/devnet/devnet.tfvars", "hosts/manifest/devnet2/stack-manifest.public.json"
@@ -45,10 +45,38 @@ def say(text):
     print(time.strftime("%H:%M:%SZ ", time.gmtime()) + text, flush=True)
 
 
+# ---- the login -----------------------------------------------------------------------------------------------------------------------------
+# A key handed over in the environment lives for minutes; a chain of steps, or one slow plan, outlives it (28 Dec: manifest stopped in the middle
+# of its plan and left the state locked). So the step asks the profile itself, and again when little is left. STEP_PROFILE="" = leave it alone.
+PROFILE = os.environ.get("STEP_PROFILE", "percolator")
+KEYS = ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
+until = 0.0  # when the keys fetched last run out
+
+
+def login(margin=600):
+    global until
+    if not PROFILE or until - time.time() > margin:
+        return
+    env = {k: v for k, v in os.environ.items() if k not in KEYS}
+    r = subprocess.run(AWSCLI + ["configure", "export-credentials", "--profile", PROFILE, "--format", "process"], capture_output=True, text=True, env=env)
+    if r.returncode:  # stdout is never shown: it is where the keys are
+        raise Failed(f"cannot get a fresh login for profile {PROFILE}: sign in again (login --profile {PROFILE}), then run the step again\n{r.stderr[-500:]}")
+    got = json.loads(r.stdout)
+    os.environ.update({k: got[f] for k, f in zip(KEYS, ("AccessKeyId", "SecretAccessKey", "SessionToken")) if got.get(f)})
+    os.environ.pop("AWS_PROFILE", None)
+    end = got.get("Expiration")
+    until = datetime.datetime.fromisoformat(end.replace("Z", "+00:00")).timestamp() if end else float("inf")
+
+
 def run(cmd, **kw):
+    if cmd[:1] in (TOFU[:1], AWSCLI[:1]):
+        login()
     r = subprocess.run(cmd, capture_output=True, text=True, **kw)
     if r.returncode:
-        raise Failed(f"{' '.join(cmd[:4])} ...: exit {r.returncode}\n{(r.stdout + r.stderr)[-3000:]}")
+        said = (r.stdout + r.stderr)[-3000:]
+        if "ExpiredToken" in said:
+            said += "\nthe login ran out: run the step again. If tofu then says the state is locked, nobody else is applying and the lock is yours: force-unlock it"
+        raise Failed(f"{' '.join(cmd[:4])} ...: exit {r.returncode}\n{said}")
     return r.stdout
 
 
@@ -125,6 +153,15 @@ def norm(v):
         return {k: x for k, x in ((k, norm(x)) for k, x in v.items()) if x not in (None, [], {})}
     if isinstance(v, list):
         return [norm(x) for x in v]
+    return v
+
+
+def filled(v):
+    """norm, and "" as absent too: the provider writes null in one place and "" in the other"""
+    if isinstance(v, dict):
+        return {k: x for k, x in ((k, filled(x)) for k, x in v.items()) if x not in (None, "", [], {})}
+    if isinstance(v, list):
+        return [filled(x) for x in v]
     return v
 
 
@@ -213,9 +250,26 @@ def guard(plan, rules):
                     problems.append(f"{address}: {key} changes")
         elif rule["kind"] == "alarm" and actions not in (["create"], ["delete"]):
             problems.append(f"{address}: {'/'.join(actions)}")
+        elif rule["kind"] == "filter":
+            before, after = change.get("before") or {}, change.get("after") or {}
+            other = sorted(k for k in set(before) | set(after) if k not in ("pattern", "id") and filled(before.get(k)) != filled(after.get(k)))
+            if actions != ["update"] or other:
+                problems.append(f"{address}: {'/'.join(actions)} {' '.join(other)} (only its words change in a step)")
         elif rule["kind"] == "data" and actions != ["update"]:
             problems.append(f"{address}: {'/'.join(actions)}")
     return changed, problems
+
+
+# Merged, waiting for an apply, and no step of its own: the words the seats' alarm filter looks for, and the keys the outsider watches. step.py
+# plans the whole module, so either would stop every step and the way back. Every step carries them; `plan` alone applies nothing.
+def with_waiting(rules):
+    out = dict(rules)
+    for k in SEAT_IDX:
+        out.setdefault(f'aws_cloudwatch_log_metric_filter.seat["{k}"]', {"kind": "filter"})
+    task = out.get("aws_ecs_task_definition.stack") or {"kind": "task"}
+    out["aws_ecs_task_definition.stack"] = {**task, "env": {**task.get("env", {}), "KEEPER_KEYS": None}}
+    out.setdefault("aws_ecs_service.stack", {"kind": "service"})
+    return out
 
 
 def main_rules(**task):
@@ -298,6 +352,7 @@ def build(name, args, tf):
 def plan_apply(root, rules, label):
     """plan, look at what it would change, apply that very plan. -> True if something was applied"""
     d = [f"-chdir={root / 'aws/devnet'}"]
+    rules = with_waiting(rules) if rules else rules
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "step.plan")
         try:
@@ -312,6 +367,10 @@ def plan_apply(root, rules, label):
             say(f"{label}: nothing to change (already applied)")
             return False
         say(f"{label}: applying {', '.join(changed)}")
+        try:
+            login()  # a slow plan can use up most of it
+        except Failed as e:
+            raise Refused(str(e))
         try:
             run_to_the_end(TOFU + d + ["apply", "-input=false", "-no-color", out])
         except Failed as e:
@@ -753,6 +812,10 @@ def main(argv, root=ROOT):
         except OSError:
             raise Refused("another step is running from this checkout")
         mine = (root / "aws/scripts/step.py").read_bytes()
+        try:
+            login()
+        except Failed as e:
+            raise Refused(str(e))
         sync(root)
         if (root / "aws/scripts/step.py").read_bytes() != mine and os.environ.get("STEP_SYNCED") != "1":
             os.environ["STEP_SYNCED"] = "1"  # main brought a newer step.py: that one runs (the lock goes with this process image)
