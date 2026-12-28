@@ -63,8 +63,9 @@ export function refusal(keyText, { expected, deny, admin, others = [] }) {
 // ---- the keyed RPC --------------------------------------------------------------------------------------------------------------------------
 const entries = (urls) => urls.split(/[\s,]+/).filter(Boolean);
 export const withOptions = (urls) => entries(urls).map((e) => Object.entries(KEYED).reduce((out, [k, v]) => (out.includes(`;${k}=`) ? out : `${out};${k}=${v}`), e)).join(",");
-/** the websocket of the first keyed endpoint: the same url with ws(s) for http(s), as Helius serves it */
-export const wsOf = (urls) => entries(urls)[0].split(";")[0].replace(/^http/, "ws");
+/** the websocket of each keyed endpoint, in the order given: the same url with ws(s) for http(s), as Helius and Alchemy serve it */
+export const wsAll = (urls) => entries(urls).map((e) => e.split(";")[0].replace(/^http/, "ws"));
+export const wsOf = (urls) => wsAll(urls)[0];
 
 // ---- health probes --------------------------------------------------------------------------------------------------------------------------
 export const httpOk = (url, ok = () => true) => async () => {
@@ -226,9 +227,9 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   const redacted = (url) => secrets.push(url, ...url.split(/[/?&=]/).filter((x) => x.length >= 16));
   let keyed = {};
   if (rpcUrls) {
-    keyed = { GW_UPSTREAM_FILE: secret("gateway", "rpc.urls", withOptions(rpcUrls)), GW_WS_URL_FILE: secret("gateway", "rpc.ws", wsOf(rpcUrls)), GW_KEYED_FIRST: "1" };
+    keyed = { GW_UPSTREAM_FILE: secret("gateway", "rpc.urls", withOptions(rpcUrls)), GW_WS_URL_FILE: secret("gateway", "rpc.ws", wsAll(rpcUrls).join("\n")), GW_KEYED_FIRST: "1" };
     for (const e of entries(rpcUrls)) redacted(e.split(";")[0]);
-    redacted(wsOf(rpcUrls));
+    for (const u of wsAll(rpcUrls)) redacted(u);
   }
   const gwPort = env.GW_PORT ?? "8821";
   const specs = [{
@@ -434,7 +435,10 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     const stranger = () => base58(generateKeyPairSync("ed25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32));
     const serverKeys = orders === "live" ? keys : keys.map((k, i) => (i === idx ? k : stranger()));
     const wsFree = env.ORDERS_WSS ?? "wss://api.devnet.solana.com";
-    const cfg = file(join(cfgDir, "orders.json"), JSON.stringify({ idx, host: "127.0.0.1", port, peers, rpc: `http://127.0.0.1:${shimPort}`, wss: wsFree, wssKeyFile: wsKey, wssPaid: env.ORDERS_WSS_PAID,
+    // further keyed entries of RPC_URLS are further lines for the price server too (between ORDERS_WS_KEY's and the free one). Each address holds its
+    // key, so it is a file of its own that the server reads, never a word of the settings. A server without `wssMore` ignores it.
+    const wssMore = (env.RPC_URLS?.trim() ? wsAll(env.RPC_URLS).slice(1) : []).map((u, i) => ({ url: "", keyFile: secret("pushfeed", `ws-more-${i + 1}.url`, u) }));
+    const cfg = file(join(cfgDir, "orders.json"), JSON.stringify({ idx, host: "127.0.0.1", port, peers, rpc: `http://127.0.0.1:${shimPort}`, wss: wsFree, ...(wssMore.length && { wssMore }), wssKeyFile: wsKey, wssPaid: env.ORDERS_WSS_PAID,
       feed: `http://127.0.0.1:${feedPort}`, markets, keys: serverKeys, keyFile: f.keyFile, via: "cf-connecting-ip", memory: join(keep, "orders.slot") }), 0o444);
     specs.push({
       name: "orders", uid: UID.pushfeed, cmd: [node, join(app, "orders/orders-server.mjs")], cwd: join(app, "orders"), after: ["shim", "feed"], stopPhase: 0,

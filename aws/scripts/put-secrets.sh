@@ -6,7 +6,7 @@
 #   Only with the switch on in devnet.tfvars: tunnel-token (tunnel)  indexer-ws-url (indexer_own_key)  pusher-keypair + hermes-key (pyth_pusher)
 #   sentry-dsn (sentry)  pushfeed-keypair (longtail_pushers)  saver-rpc-url (keeper = "saver" with saver_keyed_node: a keyed devnet url, one line)
 #   seat-a-keypair seat-a-rpc-urls seat-a-ws-key seat-a-pool-key-1 seat-a-pool-key-3 (seats.a)  seat-a-tunnel-token (its tunnel); the same for b
-#   (rpc-urls: a keyed devnet url; ws-key: a Helius key alone, one line, for the price server's websocket; pool-key-<n>: a Helius key alone, for
+#   (rpc-urls: a keyed devnet url; a second provider's url may follow on the same line as ",url;rate=12"; ws-key: a Helius key alone, one line, for the price server's websocket; pool-key-<n>: a Helius key alone, for
 #   the pool reads that the provider settings name "POOL_KEY_<n>")
 #   limits-token (limits_store: 64 characters from `openssl rand -hex 32`, one line; the site gets the same value)
 # Only the files that are present are stored. A task does not start while a parameter of a switch that is on is missing.
