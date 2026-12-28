@@ -176,7 +176,7 @@ export function makeGateway(opts = {}) {
       st.upstreamCalls++; u.calls++; win(q.label, q.method, "up"); ((st.upByLabel[q.label] ??= {})[q.method] = ((st.upByLabel[q.label] ??= {})[q.method] ?? 0) + 1);
       let res;
       try { res = await request(u.url, JSON.stringify({ jsonrpc: "2.0", id: 1, method: q.method, params: q.params })); } catch (e) {
-        st.upstreamErr++; u.why = String(e.message).slice(0, 80); (q.failed ??= new Set()).add(u); if (HEAVY.has(q.method)) { blameAlone(u, mk, first); if (q.paidList) q.done(NO_LIST); else requeue(q, u); return; } if (q.paidList) { if (u.quiet) u.downUntil = cfg.now() + 5000; q.done(NO_LIST); return; }
+        st.upstreamErr++; u.why = String(e.message).slice(0, 80); (q.failed ??= new Set()).add(u); if (HEAVY.has(q.method)) { if (q.paidList) { blame(u, mk); if (first) u.downUntil = cfg.now() + 5000; q.done(NO_LIST); } else { blameAlone(u, mk, first); requeue(q, u); } return; }
         // the calls that were under way together count as one; it doubles only while another node can answer
         if (cfg.now() >= u.downUntil || (u.quiet && first)) { u.quiet = ups.some((x) => x !== u && could(x, q) && cfg.now() >= x.downUntil) ? u.quiet + 1 : 1; const ms = Math.min(60_000, 5000 * 2 ** (u.quiet - 1)); u.downUntil = cfg.now() + ms; cfg.log(`upstream error ${hostOf(u.url)}: ${u.why}; down ${ms / 1000} s`); }
         requeue(q, u); return;
