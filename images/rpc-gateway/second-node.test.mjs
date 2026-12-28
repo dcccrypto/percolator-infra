@@ -1,0 +1,85 @@
+// A node that fails on one method (Helius' devnet, 28 Dec 2026 from 10:07Z). Every row was red on the gateway of that morning (GW_FILE=<that file> node --test second-node.test.mjs).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs"; import os from "node:os"; import path from "node:path";
+const { makeGateway } = await import(process.env.GW_FILE ?? "./gateway.mjs");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const ok = (result) => ({ status: 200, text: JSON.stringify({ jsonrpc: "2.0", id: 1, result }) }), no = (code, message) => ({ status: 200, text: JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code, message } }) }), IMAX = no(-32005, "IMAX backend unavailable");
+const K1 = "https://one.example/?api-key=SECRET-ONE", K2 = "https://two.example/v2/SECRET-TWO", F = "https://free.example";
+const who = (u) => (u.includes("one.") ? "one" : u.includes("two.") ? "two" : "free");
+const ACCOUNTS = new Set(["getAccountInfo", "getMultipleAccounts", "getBalance", "getTokenAccountBalance"]), LIST = "getProgramAccounts";
+/** `on(node, body, n)` = what this node says; nodes: which there are */
+const mk = (on, o = {}) => { const calls = [], logs = []; const { nodes = [K1, K2, F], ...rest } = o;
+  const g = makeGateway({ rate: 500, burst: 500, burstCap: 500, methodRate: 500, gpaRate: 500, ttl: { getBalance: 0, getMultipleAccounts: 0, getAccountInfo: 0, getProgramAccounts: 0, getLatestBlockhash: 0 }, upstreams: nodes.map((x) => `${x};rate=500`), upstreamFile: undefined, sendFailover: true, WebSocketImpl: null, log: (l) => logs.push(l),
+    request: async (url, body) => { const b = JSON.parse(body), c = { n: who(url), m: b.method, at: Date.now(), p: b.params }; calls.push(c); return on(c.n, b, calls.length); }, ...rest });
+  return { g, calls, logs, of: (n, m) => calls.filter((c) => c.n === n && (!m || c.m === m)) }; };
+const today = (n, b) => (n === "one" && (ACCOUNTS.has(b.method) || b.method === "simulateTransaction") ? IMAX : n === "one" && b.method === LIST ? { status: 500, text: "Internal server error" } : ok(`${n}:${b.method}`));
+let k = 0; const read = (g, m = "getBalance") => g.submit("keeper", m, [`key${k++}`]);
+
+test("1 the outage of 28 Dec: accounts -32005 inside HTTP 200, lists HTTP 500: no client sees an error, the second node answers", async () => {
+  const { g, of } = mk(today);
+  for (let i = 0; i < 30; i++) for (const m of ["getBalance", "getMultipleAccounts", LIST]) { const r = await read(g, m); assert.equal(r.error, undefined, `${m} ${i}: ${r.error?.message}`); assert.equal(r.result, `two:${m}`); }
+  assert.equal(of("free").length, 0, "the free node was not needed"); assert.ok(of("one", "getBalance").length <= 4, `the first node was asked ${of("one", "getBalance").length} times for what it can not do`);
+});
+test("2 both keyed nodes so: the free one answers", async () => {
+  const { g } = mk((n, b) => (n === "two" ? today("one", b) : today(n, b)));
+  for (let i = 0; i < 10; i++) for (const m of ["getBalance", LIST]) { const r = await read(g, m); assert.equal(r.result, `free:${m}`); }
+});
+test("3 the first node keeps what it can do: signatures and blockhashes stay there, also between failing lists", async () => {
+  const { g, of } = mk(today);
+  await Promise.all(Array.from({ length: 40 }, (_, i) => read(g, i % 2 ? LIST : "getSignaturesForAddress")));
+  for (let i = 0; i < 10; i++) { await read(g, LIST); await read(g, "getSignaturesForAddress"); await read(g, "getLatestBlockhash"); }
+  assert.equal(of("two", "getSignaturesForAddress").length, 0); assert.equal(of("one", "getSignaturesForAddress").length, 30); assert.equal(of("two", "getLatestBlockhash").length, 0);
+});
+test("4 a real refusal is an answer: it reaches the caller unchanged, one call, no second node", async () => {
+  const { g, calls } = mk((n, b) => no(b.method === "sendTransaction" ? -32002 : -32602, `${n} says no`));
+  const a = await g.submit("keeper", "sendTransaction", ["tx"]), b = await read(g); assert.deepEqual([a.error, b.error], [{ code: -32002, message: "one says no" }, { code: -32602, message: "one says no" }]); assert.equal(calls.length, 2);
+});
+test("5 a question that NO node can answer: the caller gets the node's words soon, and no node loses the method for it", async () => {
+  const { g, of } = mk((n, b) => (String(b.params[0]).startsWith("poison") ? no(-32603, `${n}: internal`) : ok(n)));
+  const t = Date.now(); for (let i = 0; i < 20; i++) { const r = await g.submit("bot", "getBalance", [`poison${i}`]); assert.equal(r.error.code, -32603); } assert.ok(Date.now() - t < 5000, `took ${Date.now() - t} ms`);
+  assert.equal((await read(g)).result, "one", "the first node still answers the others"); assert.equal(of("two").length, 20);
+});
+test("6 back again: one trial call at a time after the rest, then all calls; the rest doubles while it goes on", async () => {
+  let bad = true; const { g, of } = mk((n, b) => (bad ? today(n, b) : ok(`${n}:${b.method}`)), { awayMs: 300 });
+  for (let i = 0; i < 5; i++) await read(g); const n0 = of("one").length; assert.equal(n0, 3);
+  await sleep(330); await Promise.all(Array.from({ length: 20 }, () => read(g))); const n1 = of("one").length - n0; assert.ok(n1 >= 1 && n1 <= 2, `${n1} trial calls`);
+  await sleep(330); await read(g); assert.equal(of("one").length - n0, n1, "it rests longer now"); bad = false; await sleep(330); await read(g);
+  for (let i = 0; i < 5; i++) assert.equal((await read(g)).result, "one:getBalance");
+});
+test("7 a send that the first node refuses with -32005 goes to the second with the same bytes", async () => {
+  const { g, calls } = mk((n, b) => (n === "one" && b.method === "sendTransaction" ? IMAX : ok("sig"))); const r = await g.submit("orders", "sendTransaction", ["BYTES", { skipPreflight: true }]);
+  assert.equal(r.result, "sig"); const s = calls.filter((c) => c.m === "sendTransaction"); assert.deepEqual(s.map((c) => c.n), ["one", "two"]); assert.deepEqual(s[0].p, s[1].p);
+});
+test("8 only one node, one hiccup (no JSON, no answer, 5xx): asked again soon, not after the deadline", async () => {
+  for (const hiccup of [() => ({ status: 200, text: JSON.stringify("Backend error, StatusCode: 429, retried 0") }), () => { throw new Error("socket hang up"); }, () => ({ status: 503, text: "" })]) {
+    let n = 0; const { g } = mk(() => (++n === 1 ? hiccup() : ok("fine")), { nodes: [F], deadlineMs: 20_000 }); const t = Date.now(), r = await read(g); assert.equal(r.result, "fine"); assert.ok(Date.now() - t < 7000, `took ${Date.now() - t} ms`);
+  }
+});
+test("9 everything away, then back: the callers get errors, nothing hangs past its deadline, and it goes on by itself", async () => {
+  let bad = true; const { g } = mk(() => { if (bad) throw new Error("away"); return ok("fine"); }, { deadlineMs: 1500 });
+  const t = Date.now(), rs = await Promise.all(Array.from({ length: 10 }, () => read(g))); assert.ok(rs.every((r) => r.error)); assert.ok(Date.now() - t < 3000); bad = false; await sleep(5100); assert.equal((await read(g)).result, "fine");
+});
+test("10 the keys are in no log line, no answer and not in /stats", async () => {
+  const { g, logs } = mk(today); for (let i = 0; i < 6; i++) { await read(g); await read(g, LIST); } const all = logs.join("\n") + JSON.stringify(g.stats()); assert.ok(!/SECRET/.test(all), all.match(/.{40}SECRET.{10}/)?.[0]); assert.ok(logs.some((l) => /one\.example fails on getBalance/.test(l)), "and it is said"); assert.ok(g.stats().upstreams[0].away.some((a) => a.method === "getBalance"));
+});
+test("11 two keyed lines in the file come before the free node, in their order", async () => {
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gw-")), "up"); fs.writeFileSync(f, `${K1};rate=500\n${K2};rate=500\n`); const seen = []; const bad = new Set();
+  const { g } = mk((n) => { seen.push(n); return bad.has(n) ? IMAX : ok(n); }, { nodes: [F], upstreamFile: f, keyedFirst: true });
+  assert.equal((await read(g)).result, "one"); bad.add("one"); assert.equal((await read(g)).result, "two"); bad.add("two"); assert.equal((await read(g)).result, "free");
+});
+test("12 gpaComplete: a paid node whose lists fail is left alone for a while; the free node answers at once", async () => {
+  const { g, of } = mk((n, b) => (b.method === LIST ? (n === "one" ? IMAX : ok({ context: { slot: 5 }, value: [] })) : ok(n)), { nodes: [`${K1};notmethods=getProgramAccounts`, F] }); g.feat.gpaComplete = true; for (let i = 0; i < 12; i++) { const r = await g.submit("keeper", LIST, ["P", { encoding: "base64", commitment: "confirmed", withContext: true, filters: [{ dataSize: 100 + i }] }]); assert.ok(r.result, r.error?.message); } assert.ok(of("one", LIST).length <= 4, `${of("one", LIST).length} lists asked of the node that has none`);
+});
+class Sock { static made = []; constructor(u) { this.u = u; Sock.made.push(this); setTimeout(() => this.onopen?.(), 5); } send(s) { const j = JSON.parse(s); if (Sock.bad.test(this.u)) this.onmessage?.({ data: JSON.stringify({ jsonrpc: "2.0", id: j.id, error: { code: -32603, message: "Internal error" } }) }); } close() {} }
+test("13 the websocket: an address that opens and brings no slot is followed by the next in the file", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-")), f = path.join(dir, "ws"), up = path.join(dir, "up"), ft = path.join(dir, "features.json"); fs.writeFileSync(f, "wss://one.example/?api-key=SECRET-ONE\nwss://two.example/SECRET-TWO\n"); fs.writeFileSync(up, `${K1};rate=5`); fs.writeFileSync(ft, "{}"); Sock.made = []; Sock.bad = /one/; let shift = 0;
+  const { g, logs } = mk(() => ok(1), { nodes: [F], upstreamFile: up, keyedFirst: true, wsUrlFile: f, WebSocketImpl: Sock, featuresFile: ft, port: 0, now: () => Date.now() + shift });
+  try { await g.listen(); await sleep(50); assert.match(Sock.made[0].u, /one/); shift = 6000; await sleep(4500); assert.match(Sock.made.at(-1).u, /two/); assert.ok(!/SECRET/.test(logs.join())); } finally { g.close(); }
+});
+test("14 a node that never answers: after the first calls it is tried by one call at a time, rarer and rarer; the others do not wait; back again it is used at once", async () => {
+  let bad = true, clock = 0; const now = () => Date.now() + clock; const { g, of } = mk((n) => (n === "one" && bad ? sleep(300).then(() => { throw new Error("timeout"); }) : ok(n)), { now, maxInflight: 4, upstreamTimeoutMs: 300, deadlineMs: 20_000 });
+  let slow = 0, asked = 0; for (let round = 0; round < 8; round++) { const t = Date.now(), rs = await Promise.all(Array.from({ length: 12 }, async () => { const r = await read(g); if (Date.now() - t > 250) slow++; return r; })); assert.ok(rs.every((r) => r.result === "two")); clock += 5100; asked += 12; }
+  assert.ok(of("one").length <= 4 + 4, `asked ${of("one").length} times`); assert.ok(slow <= 12 + 4, `${slow} of ${asked} waited`);
+  bad = false; clock += 61_000; await read(g); assert.equal((await read(g)).result, "one"); await Promise.all(Array.from({ length: 10 }, () => read(g))); assert.ok(of("one").length >= 12);
+});

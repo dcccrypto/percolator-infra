@@ -25,8 +25,8 @@ jobs:
       - run: shellcheck -S warning aws/scripts/*.sh images/devnet-one/smoke.sh images/devnet-one/smoke-saver.sh images/devnet-one/smoke-seat.sh
       - name: the one-command steps (the plan guard, and whole runs against stand-ins)
         run: python3 -m unittest discover -s aws/scripts -p '*_test.py'
-      - name: supervisor and process table of the one-container image
-        run: node --test images/devnet-one/*.test.mjs aws/watch/*.test.mjs
+      - name: supervisor and process table of the one-container image, the watch, the rpc gateway
+        run: node --test images/devnet-one/*.test.mjs aws/watch/*.test.mjs images/rpc-gateway/*.test.mjs
       - name: the app's own store clients against the limit store
         working-directory: images/devnet-one/limits-clients
         run: npm ci --ignore-scripts --no-audit --no-fund && node --test
