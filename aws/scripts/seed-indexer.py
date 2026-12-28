@@ -8,7 +8,7 @@ The current copy is only read too. Prices are not on the chain, so the price his
 Refused: a name that already holds a copy, a filled file that lacks a trade of the current copy, another stack.
 Needs litestream 0.5.21 (SEED_LITESTREAM=path). Run it from the checkout that applies, just before the step.
 """
-import json, os, pathlib, re, shlex, sqlite3, subprocess, sys, tempfile
+import os, pathlib, re, shlex, sqlite3, subprocess, sys, tempfile
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -54,17 +54,14 @@ def tables(db):
 
 
 def carry(new, old):
-    """into `new` (with `old` attached): what only the current copy has seen. What the new file has itself stays."""
+    """into `new` (with `old` attached): the minutes of prices before the new file's own first one, market by market.
+    market_state is left alone: its firstMs says since when THIS file has watched, and funding over 8 h must stay unknown until it has (#597)."""
     cols = ", ".join(r[1] for r in new.execute("PRAGMA old.table_info(candles_1m)"))
     before = new.execute("SELECT count(*) FROM candles_1m").fetchone()[0]
-    new.execute(f"INSERT OR IGNORE INTO candles_1m ({cols}) SELECT {cols} FROM old.candles_1m")
-    new.execute("INSERT OR IGNORE INTO market_state (market, state) SELECT market, state FROM old.market_state")
-    # since when a market is watched: funding over 8 h is "unknown" for a market first seen just now
-    for market, was, now in new.execute("SELECT o.market, o.state, n.state FROM old.market_state o JOIN main.market_state n ON n.market = o.market").fetchall():
-        was, now = json.loads(was), json.loads(now)
-        if was.get("firstMs") and was["firstMs"] < now.get("firstMs", float("inf")):
-            now["firstMs"] = was["firstMs"]
-            new.execute("UPDATE market_state SET state = ? WHERE market = ?", (json.dumps(now), market))
+    first = new.execute("SELECT market, min(t) FROM main.candles_1m GROUP BY market").fetchall()
+    new.execute("CREATE TEMP TABLE own (market TEXT PRIMARY KEY, t INTEGER)")  # as it was before the first row is put in
+    new.executemany("INSERT INTO own VALUES (?, ?)", first)
+    new.execute(f"INSERT INTO candles_1m ({cols}) SELECT {cols} FROM old.candles_1m o WHERE o.t < coalesce((SELECT t FROM own WHERE own.market = o.market), 9e18)")
     return new.execute("SELECT count(*) FROM candles_1m").fetchone()[0] - before
 
 

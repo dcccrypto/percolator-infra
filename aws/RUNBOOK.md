@@ -94,7 +94,7 @@ The name is `lean-<first 8 of the indexer head>.sqlite`. Never write to, or dele
    and keep it running until step 3 (a stopped one lacks the newest trades and is refused).
 2. Litestream 0.5.21 (the image's) once: download from its release, check against `checksums.txt`, `export SEED_LITESTREAM=/path/litestream`.
 3. From the checkout that applies, just before the step: `aws/scripts/seed-indexer.py lean-<8 hex>.sqlite /path/filled.sqlite` (the file may be in use).
-   It takes the price history from the current copy, refuses a file that lacks one of its trades, uploads, and reads the upload back. It must say `SEEDED`.
+   It takes the prices from before the file's own first minute out of the current copy, refuses a file that lacks one of its trades, uploads, and reads the upload back. It must say `SEEDED`.
 4. At once: `aws/scripts/step.py indexer-new sha256:<d> lean-<8 hex>.sqlite`. The indexer is away some minutes, then reads what happened since step 3.
    Prices of the minutes between step 3 and the restart are not in the new copy.
 5. Look: `/ready`, and as many trades as before or more.

@@ -48,7 +48,7 @@ class Seed(unittest.TestCase):
         env = mock.patch.dict(os.environ, {"SEED_LITESTREAM": f"{sys.executable} {self.tmp}/ls.py", "SEED_REPLICA": str(self.bucket)})
         env.start()
         self.addCleanup(env.stop)
-        database(self.bucket / "lean-rewrite.sqlite/db", [("a", "w"), ("b", "seat")], [(1, 10), (2, 20), (5, 50)], 100)
+        database(self.bucket / "lean-rewrite.sqlite/db", [("a", "w"), ("b", "seat")], [(1, 10), (2, 20), (5, 50), (7, 70)], 100)
         self.filled = self.tmp / "filled.sqlite"
 
     def run_seed(self, name=NEW):
@@ -70,7 +70,7 @@ class Seed(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.rows("SELECT tx_signature, trader FROM trades ORDER BY 1"), [("a", "w"), ("b", "w2"), ("c", "w")])
         self.assertEqual(self.rows("SELECT t, c FROM candles_1m ORDER BY t"), [(1, 10), (2, 20), (5, 55), (6, 60)])
-        self.assertEqual(json.loads(self.rows("SELECT state FROM market_state")[0][0]), {"firstMs": 100, "mark": "new"})
+        self.assertEqual(json.loads(self.rows("SELECT state FROM market_state")[0][0]), {"firstMs": 200, "mark": "new"}, "since when this file has watched")
         self.assertEqual(before, ((self.bucket / "lean-rewrite.sqlite/db").read_bytes(), self.filled.read_bytes()), "something that is only read changed")
         self.assertIn("1 read differently", out)
 
