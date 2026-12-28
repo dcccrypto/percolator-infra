@@ -75,9 +75,11 @@ Exit 0 done, 2 refused (nothing applied), 3 a check failed. **Way back of the la
 **When both seats sign orders (`orders_live`), a change of the price server's version is not one command.** `seats-image` never restarts both seats at
 once: seat a is replaced, ECS settles, then seat b. Servers of different versions may sign nothing together while every page stays green (percolator-lean#104
 from ad7f195e does not sign with the ones before). So: first the Mac's server on the new version (the two old seats still fill), then `seats-image`.
-While seat a restarts, **no order opens or closes through the servers** (a few minutes, not measured; a close on the chain works all the time); while b
-restarts, the Mac and a fill. If seat a does not come up, ECS retries and then puts its old image back by itself: do not wait, put the Mac's server back
-on the old version (it and seat b fill again in under a minute). Way back after a good change: the Mac's server first, then `step.py back`.
+While seat a restarts, **no order opens or closes through the servers** (about 1 to 1.5 minutes: ECS on 28 Dec started a new task 31 to 33 s after the
+old one stopped, then the server reads its markets; a close on the chain works all the time); while b restarts, the Mac and a fill. The apply stops b
+about 45 s before ECS calls a steady, so it does not wait for a server that answers. If a seat does not come up, keep one rule: **the Mac's server runs
+the version of the AWS seat that is up and answering** (a not up: the Mac back to the old version at once; if the apply then brings b up on the new
+one: the Mac to the new one again). Way back after a good change: the Mac's server first, then `step.py back`.
 
 A merged change of the seats' alarm words or of `watch_pubkeys` (the keys the outsider watches) has no step of its own: the next step applies it with
 its own change (the main task may be replaced once). `plan` alone only refuses and names it.
