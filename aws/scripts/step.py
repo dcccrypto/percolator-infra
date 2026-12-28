@@ -770,7 +770,8 @@ def step(root, name, args):
     if name == "manifest":
         checks = [(k, need, {"manifest": text}) for k, need, _ in checks]
     entries = journal(root)
-    retry = bool(entries) and (entries[-1]["step"], entries[-1]["args"]) == (name, args)  # run again: the way back stays that of the first try
+    # run again: the way back stays that of the first try. A manifest is named by no argument, so another file is another step with its own way back
+    retry = bool(entries) and (entries[-1]["step"], entries[-1]["args"]) == (name, args) and (name != "manifest" or text == files[MANIFEST])
     if not retry:
         write_journal(root, entries + [{"step": name, "args": args, "before": files}])  # before anything changes
 

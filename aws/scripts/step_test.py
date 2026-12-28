@@ -534,6 +534,18 @@ class Steps(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual({k: v["env"]["MANIFEST_GZ_B64"] for k, v in self.state().items()}, {k: new.read_text() for k in ("stack", "a", "b")})
 
+    def test_the_way_back_of_a_second_manifest_is_the_first_one(self):
+        # one place, new content each time, as the switch's file is taken (no argument)
+        new = self.tmp / "manifest.json"
+        first, second = '{"programs":{},"launcherCfg":"first"}', '{"programs":{},"launcherCfg":"second"}'
+        for text in (first, second, second):  # the third run has nothing new: the way back stays
+            new.write_text(text)
+            code, out = self.step("manifest", str(new))
+            self.assertEqual(code, 0, out)
+        code, out = self.step("back")
+        self.assertEqual(code, 0, out)
+        self.assertEqual({k: v["env"]["MANIFEST_GZ_B64"] for k, v in self.state().items()}, {k: first for k in ("stack", "a", "b")}, out)
+
     def test_the_checkout_follows_main_and_keeps_what_was_applied(self):
         self.assertEqual(self.step("seats-image", NEW)[0], 0)
         # main records the same, and adds a line of its own
