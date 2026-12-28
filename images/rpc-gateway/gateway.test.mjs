@@ -1,4 +1,5 @@
-import { test } from "node:test";
+import { after, test } from "node:test";
+const alive = setInterval(() => {}, 1000); after(() => clearInterval(alive)); // the gateway's own timers do not keep a process alive (seen with the CI's node)
 import assert from "node:assert/strict";
 const { makeGateway } = await import(process.env.GW_FILE ?? "./gateway.mjs"); // GW_FILE = another gateway, to see which rows fail on it
 

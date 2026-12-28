@@ -1,5 +1,6 @@
 // A node that fails on one method (Helius' devnet, 28 Dec 2026 from 10:07Z). Every row was red on the gateway of that morning (GW_FILE=<that file> node --test second-node.test.mjs).
-import { test } from "node:test";
+import { after, test } from "node:test";
+const alive = setInterval(() => {}, 1000); after(() => clearInterval(alive)); // the gateway's own timers do not keep a process alive (seen with the CI's node)
 import assert from "node:assert/strict";
 import fs from "node:fs"; import os from "node:os"; import path from "node:path";
 const { makeGateway } = await import(process.env.GW_FILE ?? "./gateway.mjs");
