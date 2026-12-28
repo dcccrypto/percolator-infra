@@ -5,6 +5,7 @@ live = false # DRY until the orchestrator says otherwise: the keeper watches and
 # REPLACE (runbook): the digest of the published image and the NEW public key of the AWS keeper
 image         = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:1141f25db4b91a9e34f41de3f695eb96e846cc5a65bdf6d8338664d3db1ae8b2"
 keeper_pubkey = "BcHFvpdhvtvnnXhfaEJzbpoDeVfkqX3kighUbXk5uHaA"
+watch_pubkeys = ["HzXi7byo6QtTGPcf4bHCb6qaP5GiVfm5sanKxCcRf912", "4ztqXPi1cURA2EoK7LJpjE88m236kxynLDvkRxRXGjcU"] # the Mac's saver and helper (closed dex)
 
 tunnel           = true  # parameter tunnel-token (tunnel devnet-aws -> 127.0.0.1:8791)
 indexer_own_key  = false # true with parameter indexer-ws-url

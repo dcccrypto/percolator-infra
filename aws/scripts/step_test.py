@@ -24,11 +24,18 @@ FAKE_TOFU = r'''
 import json, os, re, sys, pathlib
 args = [a for a in sys.argv[1:]]
 root = pathlib.Path(args[0].split("=", 1)[1]); cmd = args[1]; world = pathlib.Path(os.environ["FAKE_WORLD"])
+if cmd in ("plan", "apply"):
+    token = os.environ.get("AWS_SESSION_TOKEN", "")
+    open(str(world) + ".tokens", "a").write(cmd + " " + token + "\n")
+    if os.environ.get("FAKE_NEEDS_LOGIN") and not token.startswith("fetched-"):
+        sys.exit("Error: ExpiredToken: the security token included in the request is expired")
 def want():
     t = (root / "devnet.tfvars").read_text(); m = (root / "../../hosts/manifest/devnet2/stack-manifest.public.json").resolve().read_text()
     top = lambda n: re.search(rf'(?m)^{n}[ \t]*=[ \t]*"?([^"\s#]*)', t).group(1)
     out = {"stack": {"image": top("image"), "env": {"LIVE": "on" if top("live") == "true" else "off", "MANIFEST_GZ_B64": m}, "run": top("run") == "true"}}
     feeds = re.search(r'PFP_FIRST_FEEDS = "([^"]*)"', t)
+    watch = re.search(r"(?m)^watch_pubkeys[ \t]*=[ \t]*\[([^\]]*)\]", t)
+    if watch: out["stack"]["env"]["KEEPER_KEYS"] = ",".join(["own", *re.findall(r'"([^"]+)"', watch.group(1))])
     for k in ("a", "b"):
         line = re.search(rf"(?m)^[ \t]*{k} = \{{.*$", t).group(0)
         get = lambda n, d: (re.search(rf'\b{n} = "?([^",}}]*)"?', line) or [None, d])[1].strip()
@@ -71,12 +78,20 @@ elif cmd == "show":
                 add(f"aws_cloudwatch_metric_alarm.{name}[0]" if main else f'aws_cloudwatch_metric_alarm.{name}["{k}"]', act)
     extra = os.environ.get("FAKE_EXTRA")
     if extra: add(extra, ["delete"], {}, None)
+    words = os.environ.get("FAKE_FILTER")
+    if words and not pathlib.Path(str(world) + ".filtered").exists():
+        for k in ("a", "b"):
+            # the empty fields as the real provider shows them: null before, "" and {} after
+            counts = lambda value, none, map_: [{"name": "m", "value": value, "default_value": none, "dimensions": map_}]
+            add(f'aws_cloudwatch_log_metric_filter.seat["{k}"]', ["update"], {"name": "n", "pattern": "old", "metric_transformation": counts("1", None, None)},
+                {"name": "other" if words == "name" else "n", "pattern": "new", "metric_transformation": counts("2" if words == "value" else "1", "", {})})
     print(json.dumps({"resource_changes": rc}))
 elif cmd == "apply":
     if os.environ.get("FAKE_APPLY_SLOW"):
         import time
         pathlib.Path(str(world) + ".applying").write_text("1"); time.sleep(2)
     new = json.loads(pathlib.Path(args[-1]).read_text()); world.write_text(json.dumps(new))
+    if os.environ.get("FAKE_FILTER"): pathlib.Path(str(world) + ".filtered").write_text("1")
     with open(str(world) + ".applies", "a") as f: f.write(json.dumps({k: [v["env"]["LIVE"], v["env"].get("ORDERS"), v["run"]] for k, v in new.items()}) + "\n")
 '''
 
@@ -84,6 +99,16 @@ elif cmd == "apply":
 FAKE_AWS = r'''
 import base64, gzip, hashlib, json, os, sys, pathlib
 world = os.environ["FAKE_WORLD"]; w = json.loads(pathlib.Path(world).read_text()); a = sys.argv[1:]
+if a[:2] == ["configure", "export-credentials"]:
+    import time
+    if os.environ.get("FAKE_LOGIN_GONE"): sys.exit("Error: your session has expired")
+    if os.environ.get("AWS_ACCESS_KEY_ID") or os.environ.get("AWS_SESSION_TOKEN"): sys.exit("stand-in: read the profile, not the keys in the environment")
+    count = pathlib.Path(world + ".logins"); n = int(count.read_text()) + 1 if count.exists() else 1; count.write_text(str(n))
+    until = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + int(os.environ.get("FAKE_LOGIN_SECONDS", "3600"))))
+    print(json.dumps({"Version": 1, "AccessKeyId": "id", "SecretAccessKey": "s3cr3t-never-shown", "SessionToken": f"fetched-{n}", "Expiration": until}))
+    sys.exit(0)
+if os.environ.get("FAKE_NEEDS_LOGIN") and not os.environ.get("AWS_SESSION_TOKEN", "").startswith("fetched-"):
+    sys.exit("An error occurred (ExpiredTokenException)")
 opt = lambda n: a[a.index(n) + 1]
 def unit(family): return "stack" if family.endswith("-one") else family[-1]
 def old():  # FAKE_ROLLBACK: ECS went back to the task before (the first state)
@@ -253,6 +278,32 @@ class Steps(unittest.TestCase):
         f = pathlib.Path(str(self.world) + ".applies")
         return [json.loads(x) for x in f.read_text().splitlines()] if f.exists() else []
 
+    def tokens(self):
+        return [x.split(" ", 1) for x in pathlib.Path(str(self.world) + ".tokens").read_text().splitlines()]
+
+    def test_an_old_login_in_the_environment_is_replaced(self):
+        code, out = self.step("seats-image", NEW, FAKE_NEEDS_LOGIN="1", AWS_ACCESS_KEY_ID="old", AWS_SESSION_TOKEN="old")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.state()["a"]["image"], IMG + NEW)
+        self.assertNotIn("s3cr3t", out)
+
+    def test_a_login_that_is_gone_is_said_and_nothing_changes(self):
+        code, out = self.step("seats-image", NEW, FAKE_LOGIN_GONE="1")
+        self.assertEqual((code, self.applies(), self.tf()), (2, [], TFVARS), out)
+        self.assertIn("sign in again", out)
+
+    def test_a_login_about_to_run_out_is_renewed_before_the_apply(self):
+        code, out = self.step("seats-image", NEW, FAKE_LOGIN_SECONDS="60")
+        self.assertEqual(code, 0, out)
+        used = {cmd: int(token.split("-")[1] or 0) for cmd, token in self.tokens() if "-" in token}
+        self.assertIn("apply", used, out)
+        self.assertGreater(used["apply"], used["plan"])
+
+    def test_a_login_with_time_left_is_fetched_once(self):
+        code, out = self.step("seats-image", NEW)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(pathlib.Path(str(self.world) + ".logins").read_text(), "1")
+
     def mac(self):
         f = pathlib.Path(str(self.world) + ".mac")
         return [x.replace(f"gui/{os.getuid()}", "gui").split("/Library/")[0] for x in f.read_text().splitlines()] if f.exists() else []
@@ -309,6 +360,41 @@ class Steps(unittest.TestCase):
         self.assertEqual((code, self.state()["stack"]["env"]["LIVE"]), (0, "on"), out)
         code, out = self.step("back")
         self.assertEqual((code, self.state()["stack"]["env"]["LIVE"], self.state()["stack"]["run"]), (0, "off", True), out)
+
+    def main_adds(self, line):
+        f = self.origin / "aws/devnet/devnet.tfvars"
+        f.write_text(f.read_text() + line + "\n")
+        self.git(self.origin, "commit", "-qam", "a merged change that waits for an apply")
+
+    def filtered(self):
+        return pathlib.Path(str(self.world) + ".filtered").exists()
+
+    def test_what_waits_for_an_apply_rides_along_with_a_step(self):
+        new = self.tmp / "manifest.json"
+        new.write_text('{"programs":{},"launcherCfg":"x"}')
+        for args in (("keeper-live",), ("manifest", str(new)), ("seats-image", NEW), ("price-live", "a")):
+            with self.subTest(step=args[0]):
+                self.setUp()
+                self.main_adds('watch_pubkeys = ["one", "two"]')
+                code, out = self.step(*args, FAKE_FILTER="words")
+                self.assertEqual((code, self.state()["stack"]["env"].get("KEEPER_KEYS"), self.filtered()), (0, "own,one,two", True), out)
+
+    def test_the_way_back_is_open_while_something_waits(self):
+        self.assertEqual(self.step("keeper-live")[0], 0)
+        self.main_adds('watch_pubkeys = ["one"]')
+        code, out = self.step("back", FAKE_FILTER="words")
+        self.assertEqual((code, self.state()["stack"]["env"]["LIVE"], self.state()["stack"]["env"].get("KEEPER_KEYS"), self.filtered()), (0, "off", "own,one", True), out)
+
+    def test_only_the_words_of_the_alarm_filter_ride_along(self):
+        for what in ("name", "value"):
+            code, out = self.step("keeper-live", FAKE_FILTER=what)
+            self.assertEqual((code, self.applies()), (2, []), out)
+            self.assertIn("log_metric_filter", out)
+
+    def test_plan_alone_applies_nothing_that_waits(self):
+        self.main_adds('watch_pubkeys = ["one"]')
+        code, out = self.step("plan", FAKE_FILTER="words")
+        self.assertEqual((code, self.applies(), self.filtered()), (2, [], False), out)
 
     def test_orders_live_moves_mac_then_cloud_then_name_and_back(self):
         code, out = self.step("orders-live", "a")
