@@ -214,3 +214,13 @@ test("a robot without its list says so at once", (t) => {
   writeFileSync(join(dir, "health.json"), JSON.stringify({ stopped: "no_list", markets: {} }));
   assert.match(watchRobot({ healthFile: join(dir, "health.json"), live: true })(Date.now()).join(), /no list of who has a place/);
 });
+
+test("a second keyed entry of RPC_URLS gives the gateway and the price server a second line; its address is in no setting", (t) => {
+  const KEY2 = "secondsecondsecondsecond", MORE = `${RPC},https://other.example/v2/${KEY2};rate=12`;
+  const s = build(t, env({ RPC_URLS: MORE })), cfg = orders(s);
+  assert.deepEqual(readFileSync(s.spec("gateway").env.GW_WS_URL_FILE, "utf8").trim().split("\n"), [RPC.replace("https", "wss"), `wss://other.example/v2/${KEY2}`]);
+  assert.equal(cfg.wssMore.length, 1);
+  assert.equal(cfg.wssMore[0].url + readFileSync(cfg.wssMore[0].keyFile, "utf8").trim(), `wss://other.example/v2/${KEY2}`);
+  assert.ok(!readFileSync(s.spec("orders").env.CFG, "utf8").includes(KEY2));
+  assert.equal(orders(build(t)).wssMore, undefined, "one entry: the settings are as before");
+});
