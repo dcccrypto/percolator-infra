@@ -351,7 +351,7 @@ run "two_seats" {
     error_message = "a missing seat raises an alarm"
   }
   assert {
-    condition     = toset(keys(aws_cloudwatch_metric_alarm.seat_process)) == toset(["a", "b"]) && alltrue([for k, f in aws_cloudwatch_log_metric_filter.seat : f.pattern == "?\"ALERT devnet-one\" ?\"price=none\" ?\"kind=clock_apart\" ?\"kind=clock_unread\"" && aws_cloudwatch_metric_alarm.seat_process[k].metric_name == f.metric_transformation[0].name])
+    condition     = toset(keys(aws_cloudwatch_metric_alarm.seat_process)) == toset(["a", "b"]) && alltrue([for k, f in aws_cloudwatch_log_metric_filter.seat : f.pattern == "?\"ALERT devnet-one\" ?\"price=none\" ?\"kind=clock_apart\" ?\"kind=clock_unread\" ?\"kind=chain_stands\"" && aws_cloudwatch_metric_alarm.seat_process[k].metric_name == f.metric_transformation[0].name])
     error_message = "a seat that reads or lands nothing raises its own alarm"
   }
   # what outlives a task: two encrypted disks a seat, one folder each for the robot's user alone, reached by that seat's task and no other
