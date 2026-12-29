@@ -59,6 +59,15 @@ variable "indexer_own_key" {
   default  = false
   nullable = false # true: the parameter indexer-ws-url holds the indexer's own keyed websocket url; false: it uses the gateway's key
 }
+variable "indexer_copy" {
+  type     = string
+  default  = "lean-rewrite.sqlite"
+  nullable = false # where the indexer's database copy lies in the bucket. A new name leaves the old copy as it is (step.py indexer-new)
+  validation {
+    condition     = can(regex("^lean-(rewrite|[0-9a-f]{8})\\.sqlite$", var.indexer_copy))
+    error_message = "indexer_copy is lean-rewrite.sqlite or lean-<8 hex>.sqlite"
+  }
+}
 variable "pyth_pusher" {
   type     = bool
   default  = false

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -40,6 +40,27 @@ test("addresses: base58 and the key derivation", () => {
   assert.throws(() => pubkeyOf(JSON.stringify(a)), /do not match/);
   assert.throws(() => pubkeyOf("[1,2,3]"), /64 bytes/);
   assert.throws(() => pubkeyOf("secret"), /not JSON/);
+});
+
+test("an indexer that has an init command runs it after the restore and before Litestream and the indexer touch the file", (t) => {
+  const app = mkdtempSync(join(tmpdir(), "app-"));
+  t.after(() => rmSync(app, { recursive: true, force: true }));
+  const make = () => {
+    const root = mkdtempSync(join(tmpdir(), "stack-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const { specs } = buildStack(least(), { run: join(root, "run"), data: join(root, "data"), tmp: join(root, "tmp"), app });
+    return (n) => specs.find((s) => s.name === n);
+  };
+  const before = make(); // today's indexer has no such command
+  assert.equal(before("init"), undefined);
+  assert.deepEqual([before("litestream").after, before("indexer").after], [["restore"], ["restore", "gateway"]]);
+  mkdirSync(join(app, "indexer/src/lean"), { recursive: true });
+  writeFileSync(join(app, "indexer/src/lean/init.ts"), "");
+  const s = make(), init = s("init");
+  assert.deepEqual([init.after, init.oneShot, init.uid], [["restore"], true, UID.indexer]);
+  assert.deepEqual(init.cmd.slice(1), ["--import", "tsx/esm", "src/lean/init.ts", "--db", s("indexer").cmd[s("indexer").cmd.indexOf("--db") + 1]]);
+  assert.equal(init.cwd, s("indexer").cwd);
+  assert.deepEqual([s("litestream").after, s("indexer").after], [["init"], ["init", "gateway"]]);
 });
 
 test("a first start needs the keeper's key and the keyed RPC url only: no tunnel, no pusher, and it says so", (t) => {

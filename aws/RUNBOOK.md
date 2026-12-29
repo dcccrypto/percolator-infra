@@ -68,6 +68,7 @@ Exit 0 done, 2 refused (nothing applied), 3 a check failed. **Way back of the la
 | `... seats-image sha256:<d>` | both seats on a new image; the main task is not touched | each robot starts, each price server answers, no ALERT | 10 to 15 min |
 | `... keeper-image sha256:<d>` | the main task on a new image (indexer and limit store away about 5 min) | saver and outsider report | 10 to 15 min |
 | `... keeper-live` | the saver signs | `"mode":"live"` | 10 min |
+| `... indexer-new sha256:<d> lean-<8 hex>.sqlite` | an image with a new indexer, on a new copy of its database (below) | the indexer listens, saver and outsider report | 15 min |
 | `... manifest` | the stack manifest of the switch, to the main task and both seats (all replaced) | robots and saver report | 15 min |
 | `... price-live a` (then `b`) | the seat's robot posts. The Mac's robot keeps running: the program takes either | a post lands | 10 min |
 | `... orders-live a` (then `b`) | the seat's price server takes over the Mac's: stops the Mac's server, applies, moves the DNS name | `peers=2`, then the public name answers; **then place one test order** | 15 to 20 min |
@@ -85,6 +86,25 @@ A merged change of the seats' alarm words or of `watch_pubkeys` (the keys the ou
 its own change (the main task may be replaced once). `plan` alone only refuses and names it.
 
 `orders-live` changes the Mac (peers of server 1 by public names; that seat's server and the local servers watch disabled) and the DNS record, and `back` puts all of it back.
+
+## A new indexer that can not read the old database (percolator-indexer#597 from 992f0aaf)
+It opens only a file it made itself. So it gets a new copy in the bucket, full before the switch; the copy of now stays as it is.
+The image runs the indexer's `init` after the restore and before Litestream: it makes the marked file where nothing lies, leaves a restored one alone,
+and refuses anything else (then neither Litestream nor the indexer starts).
+The name is `lean-<first 8 of the indexer head>.sqlite`. Never write to, or delete, an older copy.
+1. **Long before:** the new indexer fills a new file on the Mac, beside the running one, on its own port (20 to 85 minutes; it grows). Wait for `/ready`,
+   and keep it running until step 3 (a stopped one lacks the newest trades and is refused).
+2. Litestream 0.5.21 (the image's) once: download from its release, check against `checksums.txt`, `export SEED_LITESTREAM=/path/litestream`.
+3. From the checkout that applies, just before the step: `aws/scripts/seed-indexer.py lean-<8 hex>.sqlite /path/filled.sqlite` (the file may be in use).
+   It takes the prices from before the file's own first minute out of the current copy, refuses a file that lacks one of its trades, uploads, and reads the upload back. It must say `SEEDED`.
+4. At once: `aws/scripts/step.py indexer-new sha256:<d> lean-<8 hex>.sqlite`. The indexer is away some minutes, then reads what happened since step 3.
+   Prices of the minutes between step 3 and the restart are not in the new copy.
+5. Look: `/ready`, and as many trades as before or more.
+
+**Way back: `step.py back`** (image and copy together; the old copy is as of the switch and is read on from the chain). After step 4, `keeper-image`
+is refused: an older indexer would write into the new file.
+`indexer-new` reads the image's labels and refuses one whose indexer is not the head in the name. Another image with the same indexer: `indexer-new` with the same name.
+After a `back`, the same step with the same name works again (no new seed): that copy is read on from where it stopped, without the prices in between.
 
 ## Way back
 | What | Steps | Time |

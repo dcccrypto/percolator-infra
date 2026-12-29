@@ -33,6 +33,8 @@ def want():
     t = (root / "devnet.tfvars").read_text(); m = (root / "../../hosts/manifest/devnet2/stack-manifest.public.json").resolve().read_text()
     top = lambda n: re.search(rf'(?m)^{n}[ \t]*=[ \t]*"?([^"\s#]*)', t).group(1)
     out = {"stack": {"image": top("image"), "env": {"LIVE": "on" if top("live") == "true" else "off", "MANIFEST_GZ_B64": m}, "run": top("run") == "true"}}
+    copy = re.search(r'(?m)^indexer_copy[ \t]*=[ \t]*"([^"]*)"', t)
+    out["stack"]["env"]["LITESTREAM_GZ_B64"] = copy.group(1) if copy else "lean-rewrite.sqlite"
     feeds = re.search(r'PFP_FIRST_FEEDS = "([^"]*)"', t)
     watch = re.search(r"(?m)^watch_pubkeys[ \t]*=[ \t]*\[([^\]]*)\]", t)
     if watch: out["stack"]["env"]["KEEPER_KEYS"] = ",".join(["own", *re.findall(r'"([^"]+)"', watch.group(1))])
@@ -110,6 +112,11 @@ if a[:2] == ["configure", "export-credentials"]:
 if os.environ.get("FAKE_NEEDS_LOGIN") and not os.environ.get("AWS_SESSION_TOKEN", "").startswith("fetched-"):
     sys.exit("An error occurred (ExpiredTokenException)")
 opt = lambda n: a[a.index(n) + 1]
+if a[:2] == ["sts", "get-caller-identity"]:
+    print("111122223333"); sys.exit(0)
+if a[:2] == ["s3api", "list-objects-v2"]:
+    assert opt("--bucket") == "percolator-devnet-indexer-111122223333"
+    print(json.dumps({"Contents": [{"Key": "x"}]}) if opt("--prefix") == os.environ.get("FAKE_COPY", "") + "/" else ""); sys.exit(0)
 def unit(family): return "stack" if family.endswith("-one") else family[-1]
 def old():  # FAKE_ROLLBACK: ECS went back to the task before (the first state)
     return json.loads(pathlib.Path(world + ".first").read_text())
@@ -143,6 +150,7 @@ else:
         print("[]"); sys.exit(0)
     if u == "stack":
         lines = [f'[saver] {{"keeper":"saver","mode":"{"live" if s["env"]["LIVE"] == "on" else "dry"}","looks":3}}', '[outsider] {"keeper":"outsider"}']
+        if not os.environ.get("FAKE_NO_INDEXER"): lines.append("[indexer] 2026-12-29T00:00:00Z lean *** on http://127.0.0.1:8791  coreRules rewrite-v1")  # as AWS writes it: the word is in its rpc path, so it masks it
     else:
         idx = {"a": 1, "b": 2}[u]
         lines = [f'[pushfeed] PFP START pusher=x keyIdx={idx} mode={"live" if s["env"]["LIVE"] == "on" else "dryrun"}', f'sup: price server slot=9 peers={2 if s["env"]["ORDERS"] == "live" else 0} markets=3 fresh=3']
@@ -183,6 +191,19 @@ class Web(BaseHTTPRequestHandler):
 
     def do_GET(self):
         p = self.path
+        if p.startswith("/registry/"):  # as ghcr.io: a token, the image's list of platforms, its manifest, its config with the labels
+            if p.startswith("/registry/token?"):
+                return self.send({"token": "t"})
+            if self.headers.get("authorization") != "Bearer t":
+                return self.send_error(401)
+            kind, ref = p.split("/")[-2:]
+            digit = ref[-1]
+            if kind == "manifests" and ref.startswith("sha256:"):
+                if ref.startswith("sha256:a"):
+                    return self.send({"config": {"digest": "sha256:c" + digit}})
+                return self.send({"manifests": [{"platform": {"architecture": "arm64"}, "digest": "sha256:a" + digit}]})
+            head = {"1": "66326597", "2": "0123abcd", "3": "0123abcd"}[digit]
+            return self.send({"config": {"Labels": {"perc.indexer.sha": head + "0" * 32}}})
         if p.startswith("/cf/zones?"):
             return self.send({"result": [{"id": "z1"}]})
         if p.startswith("/cf/zones/z1/dns_records?"):
@@ -237,7 +258,7 @@ class Steps(unittest.TestCase):
         for name, code in (("tofu", FAKE_TOFU), ("awscli", FAKE_AWS), ("lctl", FAKE_LAUNCHCTL)):
             (self.tmp / f"{name}.py").write_text(code)
         self.world = self.tmp / "world.json"
-        state = {"image": IMG + OLD, "env": {"LIVE": "off", "MANIFEST_GZ_B64": '{"programs":{}}'}, "run": True}
+        state = {"image": IMG + OLD, "env": {"LIVE": "off", "MANIFEST_GZ_B64": '{"programs":{}}', "LITESTREAM_GZ_B64": "lean-rewrite.sqlite"}, "run": True}
         seat = {"image": IMG + OLD, "env": {"LIVE": "off", "ORDERS": "dry", "MANIFEST_GZ_B64": '{"programs":{}}'}, "run": True}
         self.world.write_text(json.dumps({"stack": state, "a": seat, "b": seat}))
         pathlib.Path(str(self.world) + ".first").write_text(self.world.read_text())
@@ -258,7 +279,7 @@ class Steps(unittest.TestCase):
 
         self.env = {"STEP_HOME": str(home), "STEP_TOFU": f"{sys.executable} {self.tmp}/tofu.py", "STEP_AWSCLI": f"{sys.executable} {self.tmp}/awscli.py",
                     "STEP_LAUNCHCTL": f"{sys.executable} {self.tmp}/lctl.py", "STEP_CF": base + "/cf", "STEP_PUBLIC": base + "/public/{n}/", "STEP_MAC": base + "/mac/{port}",
-                    "STEP_WAIT": "0", "FAKE_WORLD": str(self.world)}
+                    "STEP_WAIT": "0", "FAKE_WORLD": str(self.world), "STEP_REGISTRY": base + "/registry"}
 
     def git(self, cwd, *args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(cwd), *args], check=True, capture_output=True)
@@ -354,6 +375,45 @@ class Steps(unittest.TestCase):
         self.assertIn("Way back", out)
         code, out = self.step("back")
         self.assertEqual((code, self.state()["b"]["env"]["LIVE"], self.tf()), (0, "off", TFVARS.replace('b = { pubkey', 'b = { live = false, pubkey')), out)
+
+    def test_indexer_new_takes_image_and_copy_together_and_back(self):
+        code, out = self.step("indexer-new", NEW, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.state()["stack"]["image"], self.state()["stack"]["env"]["LITESTREAM_GZ_B64"]), (IMG + NEW, "lean-0123abcd.sqlite"))
+        self.assertIn('indexer_copy = "lean-0123abcd.sqlite"', self.tf())
+        self.assertEqual(self.state()["a"]["image"], IMG + OLD)
+        code, out = self.step("back")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.state()["stack"]["image"], self.state()["stack"]["env"]["LITESTREAM_GZ_B64"]), (IMG + OLD, "lean-rewrite.sqlite"))
+        self.assertEqual(self.tf(), TFVARS)
+
+    def test_indexer_new_is_refused_without_a_copy_or_with_the_old_name(self):
+        for args, extra in ((("lean-0123abcd.sqlite",), {}), (("lean-rewrite.sqlite",), {"FAKE_COPY": "lean-rewrite.sqlite"}), ((), {})):
+            code, out = self.step("indexer-new", NEW, *args, **extra)
+            self.assertEqual((code, self.applies(), self.tf()), (2, [], TFVARS), out)
+
+    def test_indexer_new_is_not_done_if_the_indexer_does_not_start(self):
+        code, out = self.step("indexer-new", NEW, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite", FAKE_NO_INDEXER="1")
+        self.assertEqual(code, 3, out)
+        self.assertIn("on http", out)
+
+    def test_indexer_new_takes_only_an_image_of_the_indexer_the_copy_is_named_after(self):
+        code, out = self.step("indexer-new", OLD, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")  # the indexer of before
+        self.assertEqual((code, self.applies(), self.tf()), (2, [], TFVARS), out)
+        self.assertIn("66326597", out)
+        self.assertEqual(self.step("indexer-new", NEW, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")[0], 0)
+        tf = self.tf()
+        self.assertEqual(self.step("indexer-new", OLD, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")[0], 2)
+        self.assertEqual(self.tf(), tf)
+        code, out = self.step("indexer-new", "sha256:" + "3" * 64, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")  # another image, same indexer
+        self.assertEqual(code, 0, out)
+
+    def test_no_plain_image_step_on_a_new_copy(self):
+        self.assertEqual(self.step("indexer-new", NEW, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")[0], 0)
+        tf = self.tf()
+        code, out = self.step("keeper-image", OLD)
+        self.assertEqual((code, self.tf(), self.state()["stack"]["image"]), (2, tf, IMG + NEW), out)
+        self.assertIn("lean-0123abcd.sqlite", out)
 
     def test_keeper_live_and_back(self):
         code, out = self.step("keeper-live")

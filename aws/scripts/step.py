@@ -4,6 +4,9 @@
   step.py plan                    plan only: what an apply of today's settings would change (expected: nothing)
   step.py seats-image sha256:..   both seats to that image (W4). The main task is not touched.
   step.py keeper-image sha256:..  the main task to that image (W5). Indexer and limit store are away some minutes.
+  step.py indexer-new sha256:.. lean-<8 hex>.sqlite
+                                  the main task to an image with a new indexer, on a NEW copy of its database that seed-indexer.py put there.
+                                  The copy of before is left as it is: `back` reads it again. Indexer away some minutes.
   step.py keeper-live             the saver signs (W6)
   step.py manifest [FILE]         the public stack manifest of the switch (W6b). Main task and seats are replaced.
   step.py price-live a|b          a seat's robot posts (W7). The Mac's robot keeps running: the program takes either.
@@ -23,6 +26,7 @@ REGION, CLUSTER = "eu-west-2", "percolator-devnet"
 HOME = pathlib.Path(os.environ.get("STEP_HOME", os.path.expanduser("~")))
 TOFU, AWSCLI, LAUNCHCTL = (shlex.split(os.environ.get(k, d)) for k, d in (("STEP_TOFU", "tofu"), ("STEP_AWSCLI", "aws"), ("STEP_LAUNCHCTL", "launchctl")))
 CF = os.environ.get("STEP_CF", "https://api.cloudflare.com/client/v4")
+REGISTRY = os.environ.get("STEP_REGISTRY", "https://ghcr.io")  # public: read for the labels of an image
 PUBLIC = os.environ.get("STEP_PUBLIC", "https://devnet-price-{n}.percolator.trade/")
 MAC = os.environ.get("STEP_MAC", "http://127.0.0.1:{port}/")
 WAIT = float(os.environ.get("STEP_WAIT", "1"))  # 0 in tests
@@ -30,6 +34,7 @@ ZONE = "percolator.trade"
 SEAT_IDX = {"a": 1, "b": 2}  # place of the seat's key in the price set; the Mac keeps 0
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 IMAGE = "ghcr.io/dcccrypto/percolator-devnet-one@"
+COPY = re.compile(r"lean-[0-9a-f]{8}\.sqlite")  # a new copy of the indexer's database, named after its head
 FORBIDDEN = [r"ALERT devnet-one", r"cannot write", r"PFP ALERT kind=no_list", r"PFP ALERT kind=key_not_live"]
 
 
@@ -129,6 +134,13 @@ def top_set(text, name, literal):
     if len(pat.findall(text)) != 1:
         raise Refused(f"devnet.tfvars: expected one line `{name} = ...`")
     return pat.sub(lambda m: m.group(1) + literal, text)
+
+
+def top_put(text, name, literal):
+    """as top_set, but a setting that is not there yet is added"""
+    if re.search(rf"(?m)^{name}\b", text):
+        return top_set(text, name, literal)
+    return text.rstrip("\n") + f"\n{name} = {literal}\n"
 
 
 def first_feeds(text):
@@ -293,6 +305,7 @@ def run_rules(seat):
 # ---- the steps: (new tfvars, plan rules, checks) ------------------------------------------------------------------------------------------
 # a check: (seat or None for the main task, log lines its running task must show, what that task must be)
 SAVER = r'"keeper":"saver","mode":"(dry|live)"'
+INDEXER_UP = [SAVER, r'"keeper":"outsider"', r"lean (indexer|\*\*\*) on http"]  # it listens only once it has opened its database; it masks its own name
 
 
 def start_line(k, mode=""):
@@ -306,7 +319,7 @@ def build(name, args, tf):
         return args[0]
 
     running = lambda k: seat_get(tf, k, "run") == "true"
-    if name in ("seats-image", "keeper-image"):
+    if name in ("seats-image", "keeper-image", "indexer-new"):
         if not args or not DIGEST.fullmatch(args[0]):
             raise Refused("give the image digest: sha256:<64 hex>")
         image = IMAGE + args[0]
@@ -319,12 +332,21 @@ def build(name, args, tf):
                 checks.append((k, [start_line(k), r"sup: price server slot=\d+"], {"image": image}))
         if not rules:
             raise Refused("devnet.tfvars has no seats")
-    elif name == "keeper-image":
+    elif name in ("keeper-image", "indexer-new"):
         for k in seats_of(tf):  # a seat that follows `image` moves with it: that is seats-image's step
             if seat_get(tf, k, "image") is None:
                 raise Refused(f"seat {k} has no image of its own: it would move with the main task. Run seats-image first")
         new = top_set(tf, "image", f'"{image}"')
         rules, checks = main_rules(image=image), [(None, [SAVER, r'"keeper":"outsider"'], {"image": image})]
+        copy = re.search(r'(?m)^indexer_copy[ \t]*=[ \t]*"([^"]*)"', tf)
+        if name == "keeper-image" and copy:  # an indexer of before does not know the file's mark and would write into it
+            raise Refused(f"the task writes {copy[1]}, made by a newer indexer: give an image of that indexer with `indexer-new sha256:.. {copy[1]}`, or go `back`")
+        if name == "indexer-new":
+            if len(args) != 2 or not COPY.fullmatch(args[1]):
+                raise Refused("name the new copy too: lean-<8 hex>.sqlite (seed-indexer.py)")
+            new = top_put(new, "indexer_copy", f'"{args[1]}"')
+            rules = main_rules(image=image, env={"LITESTREAM_GZ_B64": None})
+            checks = [(None, INDEXER_UP, {"image": image})]
     elif name == "keeper-live":
         new = top_set(tf, "live", "true")
         rules, checks = main_rules(env={"LIVE": "on"}), [(None, [r'"keeper":"saver","mode":"live"'], {"env": {"LIVE": "on"}})]
@@ -740,6 +762,8 @@ def back(root):
         top = re.search(r'(?m)^image[ \t]*=[ \t]*"([^"]*)"', prev).group(1)
         if name == "keeper-image":
             rules, checks = main_rules(image=top), [(None, [SAVER], {"image": top})]
+        elif name == "indexer-new":
+            rules, checks = main_rules(image=top, env={"LITESTREAM_GZ_B64": None}), [(None, INDEXER_UP, {"image": top})]
         elif name == "seats-image":
             rules, checks = {}, []
             for k in seats_of(prev):
@@ -758,6 +782,42 @@ def back(root):
     say("back: done")
 
 
+def seeded(copy):
+    try:
+        login()
+        account = run(AWSCLI + ["sts", "get-caller-identity", "--query", "Account", "--output", "text"]).strip()
+        got = run(AWSCLI + ["s3api", "list-objects-v2", "--region", REGION, "--bucket", f"{CLUSTER}-indexer-{account}", "--prefix", f"{copy}/",
+                            "--max-items", "1", "--output", "json"])
+    except Failed as e:
+        raise Refused(f"cannot look for the new copy:\n{e}")
+    if not (json.loads(got.strip() or "null") or {}).get("Contents"):
+        raise Refused(f"there is no copy at {copy}: the indexer would start with an empty history. Run seed-indexer.py {copy} FILLED first")
+
+
+def registry(path, token=None):
+    req = urllib.request.Request(f"{REGISTRY}/{path}", headers={"user-agent": "devnet-step", "accept": "application/vnd.oci.image.index.v1+json, "
+                                 "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"})
+    if token:  # not carried along to where a blob is redirected: that host refuses it
+        req.add_unredirected_header("authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def of_that_indexer(digest, copy):
+    """the image's indexer is the one the copy is named after: an older one does not know the file's mark and would write into it"""
+    repo = IMAGE.removeprefix("ghcr.io/").removesuffix("@")
+    try:
+        token = registry(f"token?scope=repository:{repo}:pull")["token"]
+        m = registry(f"v2/{repo}/manifests/{digest}", token)
+        if "manifests" in m:
+            m = registry(f"v2/{repo}/manifests/" + next(x["digest"] for x in m["manifests"] if x["platform"]["architecture"] == "arm64"), token)
+        head = registry(f"v2/{repo}/blobs/{m['config']['digest']}", token)["config"]["Labels"]["perc.indexer.sha"]
+    except Exception as e:  # noqa: BLE001 - not known is not good enough
+        raise Refused(f"cannot read which indexer {digest[:19]} holds: {type(e).__name__}: {e}")
+    if head[:8] != copy.removeprefix("lean-")[:8]:
+        raise Refused(f"the image holds indexer {head[:8]}, the copy {copy} is of another: the digest or the name is wrong")
+
+
 def step(root, name, args):
     files = {TF: (root / TF).read_text()}
     if name == "manifest":
@@ -767,6 +827,9 @@ def step(root, name, args):
         if "programs" not in json.loads(text):
             raise Refused(f"{src} is not a stack manifest")
     new, rules, checks = build(name, args, files[TF])
+    if name == "indexer-new":
+        of_that_indexer(args[0], args[1])
+        seeded(args[1])  # before anything changes: on an empty name the indexer would start with no history
     if name == "manifest":
         checks = [(k, need, {"manifest": text}) for k, need, _ in checks]
     entries = journal(root)

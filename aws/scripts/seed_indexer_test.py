@@ -1,0 +1,109 @@
+"""seed-indexer.py against a stand-in for litestream: a "copy" is a folder that holds one database."""
+import importlib.util, json, os, pathlib, sqlite3, sys, tempfile, unittest
+from unittest import mock
+
+HERE = pathlib.Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location("seed_indexer", HERE / "seed-indexer.py")
+seed = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(seed)
+
+FAKE = r'''
+import pathlib, sqlite3, sys
+a = sys.argv[1:]
+def put(src, dst):
+    s = sqlite3.connect(src); s.execute("VACUUM INTO ?", (str(dst),)); s.close()
+if a[0] == "version":
+    print("0.5.21")
+elif a[0] == "restore":
+    there = pathlib.Path(a[-1]) / "db"
+    if there.exists(): put(there, a[a.index("-o") + 1])
+elif a[0] == "replicate":
+    pathlib.Path(a[-1]).mkdir(parents=True); put(a[-2], pathlib.Path(a[-1]) / "db")
+'''
+NEW = "lean-0123abcd.sqlite"
+
+
+def database(path, trades, candles, first, meta=None):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path)
+    db.executescript("""CREATE TABLE trades (tx_signature TEXT, leg_index INTEGER, slab_address TEXT, trader TEXT, side TEXT, size TEXT, price REAL, is_liquidation INTEGER, PRIMARY KEY (tx_signature, leg_index, slab_address));
+        CREATE TABLE candles_1m (market TEXT, t INTEGER, c INTEGER, PRIMARY KEY (market, t));
+        CREATE TABLE market_state (market TEXT PRIMARY KEY, state TEXT);
+        CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT);""")
+    db.executemany("INSERT INTO trades VALUES (?, 0, 'M', ?, 'long', '1', 1.0, 0)", trades)
+    db.executemany("INSERT INTO candles_1m VALUES ('M', ?, ?)", candles)
+    db.execute("INSERT INTO market_state VALUES ('M', ?)", (json.dumps({"firstMs": first, "mark": "new" if first > 100 else "old"}),))
+    db.executemany("INSERT INTO meta VALUES (?, ?)", {"genesis": "g", "dex": "d", "core": "rewrite", "backfilled": "x", "decoder": "1", **(meta or {})}.items())
+    db.commit()
+    db.close()
+
+
+class Seed(unittest.TestCase):
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.root, self.bucket = self.tmp / "checkout", self.tmp / "bucket"
+        (self.root / "aws/devnet").mkdir(parents=True)
+        (self.root / "aws/devnet/devnet.tfvars").write_text('run = true\n')
+        (self.tmp / "ls.py").write_text(FAKE)
+        env = mock.patch.dict(os.environ, {"SEED_LITESTREAM": f"{sys.executable} {self.tmp}/ls.py", "SEED_REPLICA": str(self.bucket)})
+        env.start()
+        self.addCleanup(env.stop)
+        database(self.bucket / "lean-rewrite.sqlite/db", [("a", "w"), ("b", "seat")], [(1, 10), (2, 20), (5, 50), (7, 70)], 100)
+        self.filled = self.tmp / "filled.sqlite"
+
+    def run_seed(self, name=NEW):
+        said = []
+        with mock.patch.object(seed.step, "say", said.append):
+            return seed.main([name, str(self.filled)], root=self.root), "\n".join(said)
+
+    def rows(self, sql):
+        db = sqlite3.connect(self.bucket / NEW / "db")
+        try:
+            return db.execute(sql).fetchall()
+        finally:
+            db.close()
+
+    def test_the_new_copy_has_its_own_trades_and_the_old_prices(self):
+        database(self.filled, [("a", "w"), ("b", "w2"), ("c", "w")], [(5, 55), (6, 60)], 200)
+        before = (self.bucket / "lean-rewrite.sqlite/db").read_bytes(), self.filled.read_bytes()
+        code, out = self.run_seed()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.rows("SELECT tx_signature, trader FROM trades ORDER BY 1"), [("a", "w"), ("b", "w2"), ("c", "w")])
+        self.assertEqual(self.rows("SELECT t, c FROM candles_1m ORDER BY t"), [(1, 10), (2, 20), (5, 55), (6, 60)])
+        self.assertEqual(json.loads(self.rows("SELECT state FROM market_state")[0][0]), {"firstMs": 200, "mark": "new"}, "since when this file has watched")
+        self.assertEqual(before, ((self.bucket / "lean-rewrite.sqlite/db").read_bytes(), self.filled.read_bytes()), "something that is only read changed")
+        self.assertIn("1 read differently", out)
+
+    def refused(self, words, name=NEW):
+        code, out = self.run_seed(name)
+        self.assertEqual(code, 2, out)
+        self.assertIn(words, out)
+
+    def test_a_lacking_trade_is_refused(self):
+        database(self.filled, [("a", "w")], [], 200)
+        self.refused("lacks 1 trade")
+        self.assertFalse((self.bucket / NEW).exists())
+
+    def test_a_file_that_is_not_read_full_is_refused(self):
+        database(self.filled, [("a", "w"), ("b", "w")], [], 200, {"backfilled": None})
+        self.refused("not read the history")
+
+    def test_a_file_of_an_older_indexer_is_refused(self):
+        database(self.filled, [("a", "w"), ("b", "w")], [], 200, {"decoder": None})
+        self.refused("no decoder mark")
+
+    def test_another_stack_is_refused(self):
+        database(self.filled, [("a", "w"), ("b", "w")], [], 200, {"dex": "other"})
+        self.refused("another stack")
+
+    def test_a_copy_is_never_written_over(self):
+        database(self.filled, [("a", "w"), ("b", "w")], [], 200)
+        self.assertEqual(self.run_seed()[0], 0)
+        self.refused("already holds a copy")
+        self.refused("never the current one", "lean-rewrite.sqlite")
+        (self.root / "aws/devnet/devnet.tfvars").write_text(f'indexer_copy = "{NEW}"\n')
+        self.refused("never the current one")
+
+
+if __name__ == "__main__":
+    unittest.main()
