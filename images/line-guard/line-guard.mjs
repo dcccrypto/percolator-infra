@@ -20,12 +20,14 @@ const /** a line that brought nothing new for so long is made anew */ DEAD_MS = 
 const accounts = new Map(), logs = new Map(), slots = new Set(), clients = new Set(); let nextId = 1;
 /** the slot told last, and the highest one told since the two lines last agreed */ let top = 0, most = 0, from = null;
 const put = (s, method, result) => { const w = s.c.w; if (w.readyState !== 1) return; if (w.bufferedAmount > 32e6) { log("a client does not read: its line is closed"); w.terminate(); return; } if (method === "logsNotification") s.c.busyAt = now(); w.send(JSON.stringify({ jsonrpc: "2.0", method, params: { result, subscription: s.id } })); };
-/** account -> what was told of it: the slot, which line said it, all states told of that slot */ const told = new Map();
-function tellAccount(l, key, r) {
+/** account -> what was told of it: the slot, which line said it, all states told of that slot, the last 16 at all (`was`); `high`: up to this slot it was told by a line that was ahead */ const told = new Map(), WAS = 16;
+function tellAccount(l, key, r, waited = false) {
   const v = accounts.get(key); if (!v) return; const t = told.get(key), slot = r.context.slot, own = l.last.get(key), x = r.value, is = `${x.lamports} ${x.owner} ${x.data[0]}`; l.last.set(key, slot);
   if (!t) { /* the server has read the account itself just after it asked for it: a line that is behind says older things */ if (slot < v.since - NEAR) return; } else { /* a line that is behind says what is known. One that goes back behind its own last word takes that back: the chain went on in another branch */ if (slot < t.slot && !(own > slot)) return;
     /* the same slot: a state told before is not told again, unless this very line has just said an earlier one after it. And a line that does not tell of a closed account knows nothing better */ if (slot === t.slot && ((t.all.has(is) && t.from !== l) || (t.closed && l.programs))) return; }
-  told.set(key, { slot, from: l, closed: !x.lamports, all: t?.slot === slot ? t.all.add(is) : new Set([is]) }); for (const s of v) put(s, "accountNotification", r);
+  /* what waited, or comes from a line that runs ahead, or in slots that such a line had taken: a state that is known already is an old one */ if (t && (waited || slot <= t.high) && t.was.has(is) && !(own > slot)) return;
+  const was = t?.was ?? new Set(); was.delete(is); was.add(is); if (was.size > WAS) was.delete(was.values().next().value);
+  told.set(key, { slot, from: l, closed: !x.lamports, was, high: t?.high ?? 0, all: t?.slot === slot ? t.all.add(is) : new Set([is]) }); for (const s of v) put(s, "accountNotification", r);
 }
 /** transaction (and slot and outcome: another branch of the chain can run it again) -> the clients that were told its logs */ const toldLogs = new Map();
 /** `mention` unknown (a line that listens to the program): each client once, for a server looks at the signature only */
@@ -43,12 +45,15 @@ const askAccount = (l, key) => ask(l, "accountSubscribe", [key, { encoding: "bas
 const drop = (l, name) => { l.out.delete(name); const sub = l.subs.get(name); if (sub === undefined) return; l.subs.delete(name); l.ids.delete(sub); if (l.up) l.w.send(JSON.stringify({ jsonrpc: "2.0", id: nextId++, method: name[0] === "a" ? "accountUnsubscribe" : "logsUnsubscribe", params: [sub] })); };
 const wanted = (l, name) => l.programs || name === "slot" || (name[0] === "a" ? accounts : logs).has(name.slice(2));
 function onSlot(l, r) {
-  if (r.slot === l.slot) return; const y = other(l), jump = l.slot ? r.slot - l.slot : 0, step = y ? y.slot - l.then : 0, was = l.odd; l.slot = r.slot; l.slotAt = l.heardAt = now(); l.wait = 200; l.run++; l.then = y?.slot ?? 0; if (y) y.run = 0;
+  if (r.slot === l.slot) return; const y = other(l), jump = l.slot ? r.slot - l.slot : 0, step = y ? y.slot - l.then : 0, was = l.odd, back = l.said && jump < 0; l.slot = r.slot; l.slotAt = l.heardAt = now(); l.wait = 200; l.run++; l.then = y?.slot ?? 0; if (y) y.run = 0;
   const goes = !!y && y.up && y.slot > 0 && l.run < STILL; l.odd = goes && r.slot > Math.max(y.slot, most) + NEAR && (l.odd || jump > step + NEAR);
   // ahead is only what is ahead of all that was believed so far: a line that comes back on time is not, though the other one has just fallen behind. A leap is never believed on its own word, also not when the other one has just not said its next slot yet: only when it is there too or stands still
-  // What waited is told when this line was the right one: the other one is gone or stands still. Did the two only meet again, then this one was wrong, and the other one has told all of it
-  l.said = true; if (!l.odd) { const all = l.held.splice(0); if (!was || !goes) for (const x of all) x.go(); }
-  if (l.odd || (goes && !y.odd && r.slot <= y.slot)) return; top = r.slot; most = y && Math.abs(top - y.slot) <= NEAR ? top : Math.max(most, top); from = l; for (const s of slots) put(s, "slotNotification", r);
+  // What waited is told when this line was the right one: the other one is gone or stands still. Did it come back, or did the two only meet again, then this one was wrong, and the other one has told all of it
+  l.said = true; if (!l.odd) { const all = l.held.splice(0); if (!was || (!goes && !back)) for (const x of all) if (x.slot <= r.slot + NEAR) x.go(true); }
+  if (l.odd || (goes && !y.odd && r.slot <= y.slot)) return;
+  // the slot falls: a line that was ahead had been believed. What it told keeps its state, but not its slot: else the true news would look old until the chain is there
+  if (r.slot < top - NEAR) for (const t of told.values()) if (t.slot > r.slot) { t.high = Math.max(t.high, t.slot); t.slot = r.slot; }
+  top = r.slot; most = goes && Math.abs(top - y.slot) <= NEAR ? top : Math.max(most, top); from = l; for (const s of slots) put(s, "slotNotification", r);
 }
 function open(l) {
   const w = new WebSocket(l.url, { handshakeTimeout: OPEN_MS }); l.w = w; let over = false;
@@ -62,9 +67,9 @@ function open(l) {
       if (j.error || j.result === undefined) { if (j.error?.code === -32602) return; l.refused++; l.out.add(q.name); setTimeout(() => { if (over) return; if (wanted(l, q.name)) ask(l, q.method, q.params, q.name); }, AGAIN_MS); return; }
       l.out.delete(q.name); l.subs.set(q.name, j.result); l.ids.set(j.result, q.name); if (!wanted(l, q.name)) drop(l, q.name); return; }
     const name = l.ids.get(j.params?.subscription), r = j.params?.result; if (!name || !r) return; if (name === "slot") { onSlot(l, r); return; }
-    l.heardAt = now(); const slot = r.context.slot, go = () => { if (name[0] === "l") tellLogs(l.programs ? "" : name.slice(2), r); else if (name[0] === "a") tellAccount(l, name.slice(2), r); else tellAccount(l, r.value.pubkey, { context: r.context, value: r.value.account }); };
-    // far ahead, from a line that runs ahead or has not said its slot yet: it waits for that. Told, it would make the other line's true news look old; thrown away, it would be missing should this line be the right one
-    if ((l.odd || !l.said) && slot > most + NEAR) { l.held.push({ go }); if (l.held.length > 5000) l.held.shift(); return; } go(); });
+    l.heardAt = now(); const slot = r.context.slot, go = (waited) => { if (name[0] === "l") tellLogs(l.programs ? "" : name.slice(2), r); else if (name[0] === "a") tellAccount(l, name.slice(2), r, waited); else tellAccount(l, r.value.pubkey, { context: r.context, value: r.value.account }, waited); };
+    // far beyond all that is believed: it waits until this line's slot is judged. Told, it would make the other line's true news look old; thrown away, it would be missing should this line be the right one
+    if (slot > most + NEAR) { l.held.push({ slot, go }); if (l.held.length > 5000) l.held.shift(); return; } go(l.odd); });
 }
 setInterval(() => { for (const l of lines) if (l.up && (now() - Math.max(l.heardAt, l.openedAt) > DEAD_MS || (!l.spoke && now() - l.openedAt > FIRST_MS))) l.shut("no news"); }, 250);
 setInterval(() => { for (const l of lines) if (l.w?.readyState === 1) l.w.ping(); }, 15_000);
