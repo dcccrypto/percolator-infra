@@ -150,7 +150,7 @@ else:
         print("[]"); sys.exit(0)
     if u == "stack":
         lines = [f'[saver] {{"keeper":"saver","mode":"{"live" if s["env"]["LIVE"] == "on" else "dry"}","looks":3}}', '[outsider] {"keeper":"outsider"}']
-        if not os.environ.get("FAKE_NO_INDEXER"): lines.append("[indexer] 2026-12-29T00:00:00Z lean indexer on http://127.0.0.1:8791")
+        if not os.environ.get("FAKE_NO_INDEXER"): lines.append("[indexer] 2026-12-29T00:00:00Z lean *** on http://127.0.0.1:8791  coreRules rewrite-v1")  # as AWS writes it: the word is in its rpc path, so it masks it
     else:
         idx = {"a": 1, "b": 2}[u]
         lines = [f'[pushfeed] PFP START pusher=x keyIdx={idx} mode={"live" if s["env"]["LIVE"] == "on" else "dryrun"}', f'sup: price server slot=9 peers={2 if s["env"]["ORDERS"] == "live" else 0} markets=3 fresh=3']
@@ -395,7 +395,7 @@ class Steps(unittest.TestCase):
     def test_indexer_new_is_not_done_if_the_indexer_does_not_start(self):
         code, out = self.step("indexer-new", NEW, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite", FAKE_NO_INDEXER="1")
         self.assertEqual(code, 3, out)
-        self.assertIn("lean indexer on http", out)
+        self.assertIn("on http", out)
 
     def test_indexer_new_takes_only_an_image_of_the_indexer_the_copy_is_named_after(self):
         code, out = self.step("indexer-new", OLD, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")  # the indexer of before

@@ -7,7 +7,7 @@
 // ROLE=seat is another task from the same image: ONE home of one price key outside the Mac. Gateway, the node shim, the price robot (#610), the
 // orders feed, one price server (percolator-lean orders-server) and its tunnel; nothing else of the stack.
 import { createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
-import { chmodSync, chownSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
@@ -348,13 +348,18 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   specs.push({
     name: "restore", uid: UID.indexer, oneShot: true, cmd: [litestream, "restore", "-config", litestreamFile, "-if-db-not-exists", "-if-replica-exists", db], env: { ...base, ...s3env }, stopPhase: 1,
   });
-  specs.push({ name: "litestream", uid: UID.indexer, after: ["restore"], cmd: [litestream, "replicate", "-config", litestreamFile], env: { ...base, ...s3env }, stopPhase: 2, stopMs: 30_000 });
+  // percolator-indexer#597: it opens only a file with its mark. `init` makes one where nothing lies, before Litestream can put anything there, and
+  // leaves a restored one alone. An indexer without the command (the one of before) starts as it did.
+  const init = existsSync(join(app, "indexer/src/lean/init.ts"));
+  const fileReady = init ? "init" : "restore";
+  if (init) specs.push({ name: "init", uid: UID.indexer, after: ["restore"], oneShot: true, cwd: join(app, "indexer"), cmd: [node, "--import", "tsx/esm", "src/lean/init.ts", "--db", db], env: base, stopPhase: 1 });
+  specs.push({ name: "litestream", uid: UID.indexer, after: [fileReady], cmd: [litestream, "replicate", "-config", litestreamFile], env: { ...base, ...s3env }, stopPhase: 2, stopMs: 30_000 });
   // its websocket is keyed (its own key if INDEXER_WS_URL is set, else the gateway's): read from a file in-process, never put in the environment
   const wsUrl = env.INDEXER_WS_URL?.trim() || (rpcUrls ? wsOf(rpcUrls) : "");
   if (wsUrl) redacted(wsUrl);
   const ws = wsUrl ? { LEAN_WS_URL_SECRET_FILE: secret("indexer", "ws.url", wsUrl) } : { LEAN_WS_URL: "off" };
   specs.push({
-    name: "indexer", uid: UID.indexer, after: ["restore", "gateway"], cwd: join(app, "indexer"), stopPhase: 1, stopMs: 15_000,
+    name: "indexer", uid: UID.indexer, after: [fileReady, "gateway"], cwd: join(app, "indexer"), stopPhase: 1, stopMs: 15_000,
     cmd: [node, "--import", `file://${join(app, "sup/env-from-file.mjs")}`, "--import", "tsx/esm", "src/lean/service.ts", "--stack", manifestFile, "--db", db, "--port", port, "--poll-ms", "60000"],
     env: sentry("indexer", "service\\.ts$", { ...base, LEAN_CLUSTER: "devnet", LEAN_RPC_URL: gw("indexer"), LEAN_RPC_FALLBACKS: "", LEAN_INDEXER_HOST: "127.0.0.1", LEAN_FAST: "1", ...ws }),
     alive: httpOk(`http://127.0.0.1:${port}/health`, indexerAlive), graceMs: 300_000, everyMs: 60_000, failures: 5,
