@@ -72,6 +72,19 @@ test("the saver's keyed node is a file; it has three nodes and the outsider two"
   assert.throws(() => build(t, main({ OUTSIDER_NODES: "https://one.example" })), /outsider needs at least two nodes/);
 });
 
+test("the outsider asks a keyed node itself: its own, else the saver's; without one it reads through the task's gateway", (t) => {
+  const nodes = (o) => [o.env.LEAN_RPC_URL_SECRET_FILE ? readFileSync(o.env.LEAN_RPC_URL_SECRET_FILE, "utf8") : o.env.LEAN_RPC_URL, ...o.env.LEAN_RPC_FALLBACKS.split(",")];
+  const s = build(t, main()).spec("outsider");
+  assert.deepEqual(nodes(s), ["https://keyed.example/?api-key=saverkeysaverkey0123456789", "https://one.example", "https://two.example"]);
+  assert.deepEqual(s.after, []);
+  assert.ok(!JSON.stringify([s.cmd, s.env]).includes("saverkeysaverkey0123456789"));
+  const own = build(t, main({ OUTSIDER_RPC_URL: "https://other.example/?api-key=outsiderkey0123456789abcdef;rate=5" })).spec("outsider");
+  assert.equal(nodes(own)[0], "https://other.example/?api-key=outsiderkey0123456789abcdef");
+  const none = build(t, main({ SAVER_RPC_URL: undefined, SAVER_NODES: "https://a.example,https://b.example,https://c.example" })).spec("outsider");
+  assert.deepEqual(nodes(none), ["https://one.example", "https://two.example", "http://127.0.0.1:8821/outsider"]);
+  assert.deepEqual(none.after, ["gateway"]);
+});
+
 test("a saver that only writes its file is started again; the outsider's verdict is the keeper alarm", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "saver-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
   const file = join(dir, "health.json"), alive = saverAlive(file), old = { startedAt: Date.now() - 600_000 };
@@ -93,8 +106,8 @@ test("a saver that only writes its file is started again; the outsider's verdict
   assert.deepEqual(dry.notes(now + 121_000), []);
 });
 
-test("the outsider also reads through this task's gateway, behind its free nodes; the saver does not", (t) => {
-  const s = build(t, main({ GW_PORT: "8899" })), saver = s.spec("saver"), outsider = s.spec("outsider"), gw = "http://127.0.0.1:8899/outsider";
+test("without a keyed node the outsider reads through this task's gateway, behind its free nodes; the saver does not", (t) => {
+  const s = build(t, main({ GW_PORT: "8899", SAVER_RPC_URL: undefined, SAVER_NODES: "https://a.example,https://b.example,https://c.example" })), saver = s.spec("saver"), outsider = s.spec("outsider"), gw = "http://127.0.0.1:8899/outsider";
   assert.deepEqual([outsider.env.LEAN_RPC_URL, ...outsider.env.LEAN_RPC_FALLBACKS.split(",")], ["https://one.example", "https://two.example", gw]);
   assert.deepEqual(outsider.after, ["gateway"]);
   assert.ok(!saver.env.LEAN_RPC_FALLBACKS.includes("127.0.0.1"), "the two share no line of this task");

@@ -134,7 +134,7 @@ All of it runs from the one image. Everything starts DRY and goes live by one se
 
 | Setting (`devnet.tfvars`) | What it does | Back |
 |---|---|---|
-| `keeper = "saver"` | the main task runs the saver and the outsider of keeper#612 instead of the launch keeper (parameter `saver-rpc-url`) | `"launch"`, apply; if it signs: **Stop signing** first |
+| `keeper = "saver"` | the main task runs the saver and the outsider of keeper#612 instead of the launch keeper (parameter `saver-rpc-url`: the saver's first node, and the outsider's too) | `"launch"`, apply; if it signs: **Stop signing** first |
 | `live = true` | the main task's keeper signs | `run = false` first: **Stop signing** |
 | `seats = { a = {...}, b = {...} }` | a price seat each: robot, orders feed, price server, tunnel (task, zone, key, parameters, alarms of its own) | `run = false` |
 | seat `live = true` | that seat's robot posts prices | `run = false` first: **Stop signing** |
