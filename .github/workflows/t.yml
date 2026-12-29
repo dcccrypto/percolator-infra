@@ -1,0 +1,17 @@
+name: trace
+on: { push: { branches: ['test/line-guard-trace'] } }
+permissions: { contents: read }
+jobs:
+  trace:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 25.6.1 }
+      - run: cd g && npm ci --ignore-scripts --no-audit --no-fund
+      - run: |
+          cd g; mkdir -p /tmp/s /tmp/red; for i in 1 2 3 4 5; do for s in 2788 1192 2016 2071; do echo $s; done; done | nl | xargs -P 6 -n 2 sh -c 'SEED=$1 node --test --test-timeout=120000 --test-name-pattern="drawn courses" trace.test.mjs > /tmp/s/$1-$0.txt 2>&1' || true; for f in $(grep -L "^ℹ pass 1" /tmp/s/*.txt); do cp $f /tmp/red/; done; ls /tmp/red
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: red, path: /tmp/red }
