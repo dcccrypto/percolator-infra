@@ -191,6 +191,19 @@ class Web(BaseHTTPRequestHandler):
 
     def do_GET(self):
         p = self.path
+        if p.startswith("/registry/"):  # as ghcr.io: a token, the image's list of platforms, its manifest, its config with the labels
+            if p.startswith("/registry/token?"):
+                return self.send({"token": "t"})
+            if self.headers.get("authorization") != "Bearer t":
+                return self.send_error(401)
+            kind, ref = p.split("/")[-2:]
+            digit = ref[-1]
+            if kind == "manifests" and ref.startswith("sha256:"):
+                if ref.startswith("sha256:a"):
+                    return self.send({"config": {"digest": "sha256:c" + digit}})
+                return self.send({"manifests": [{"platform": {"architecture": "arm64"}, "digest": "sha256:a" + digit}]})
+            head = {"1": "66326597", "2": "0123abcd", "3": "0123abcd"}[digit]
+            return self.send({"config": {"Labels": {"perc.indexer.sha": head + "0" * 32}}})
         if p.startswith("/cf/zones?"):
             return self.send({"result": [{"id": "z1"}]})
         if p.startswith("/cf/zones/z1/dns_records?"):
@@ -266,7 +279,7 @@ class Steps(unittest.TestCase):
 
         self.env = {"STEP_HOME": str(home), "STEP_TOFU": f"{sys.executable} {self.tmp}/tofu.py", "STEP_AWSCLI": f"{sys.executable} {self.tmp}/awscli.py",
                     "STEP_LAUNCHCTL": f"{sys.executable} {self.tmp}/lctl.py", "STEP_CF": base + "/cf", "STEP_PUBLIC": base + "/public/{n}/", "STEP_MAC": base + "/mac/{port}",
-                    "STEP_WAIT": "0", "FAKE_WORLD": str(self.world)}
+                    "STEP_WAIT": "0", "FAKE_WORLD": str(self.world), "STEP_REGISTRY": base + "/registry"}
 
     def git(self, cwd, *args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", str(cwd), *args], check=True, capture_output=True)
@@ -383,6 +396,17 @@ class Steps(unittest.TestCase):
         code, out = self.step("indexer-new", NEW, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite", FAKE_NO_INDEXER="1")
         self.assertEqual(code, 3, out)
         self.assertIn("lean indexer on http", out)
+
+    def test_indexer_new_takes_only_an_image_of_the_indexer_the_copy_is_named_after(self):
+        code, out = self.step("indexer-new", OLD, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")  # the indexer of before
+        self.assertEqual((code, self.applies(), self.tf()), (2, [], TFVARS), out)
+        self.assertIn("66326597", out)
+        self.assertEqual(self.step("indexer-new", NEW, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")[0], 0)
+        tf = self.tf()
+        self.assertEqual(self.step("indexer-new", OLD, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")[0], 2)
+        self.assertEqual(self.tf(), tf)
+        code, out = self.step("indexer-new", "sha256:" + "3" * 64, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")  # another image, same indexer
+        self.assertEqual(code, 0, out)
 
     def test_no_plain_image_step_on_a_new_copy(self):
         self.assertEqual(self.step("indexer-new", NEW, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")[0], 0)
