@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One rule taken out of line-guard.mjs each time: a test has to turn red. mutants.py [JOBS] [PART/PARTS or a name]; exit 1 if one lives."""
+"""One rule taken out of line-guard.mjs each time: a test has to turn red. mutants.py [JOBS] [PART/PARTS or names, a comma between]; exit 1 if one lives."""
 import concurrent.futures as cf, os, re, subprocess, sys
 D = os.path.dirname(os.path.abspath(__file__)); T = open(f"{D}/line-guard.mjs").read()
 M = [
@@ -19,11 +19,19 @@ M = [
  ("program-line-tells-no-logs", "l.programs ? \"\" : name.slice(2)", "name.slice(2)"),
  ("lower-slot-is-told", "if (l.odd || (goes && !y.odd && r.slot <= y.slot)) return;", "if (l.odd) return;"),
  ("higher-only-also-from-the-dead", "const goes = !!y && y.up && y.slot > 0 && l.run < STILL;", "const goes = !!y && y.slot > 0;"),
- ("ahead-is-believed", "l.odd = goes && r.slot > y.slot + NEAR && (l.odd || (step > 0 && jump > step + NEAR));", "l.odd = false;"),
- ("ahead-only-for-a-moment", "(l.odd || (step > 0 && jump > step + NEAR))", "(step > 0 && jump > step + NEAR)"),
+ ("ahead-is-believed", "l.odd = goes && r.slot > y.slot + NEAR && ((l.odd && r.slot > most + NEAR) || (step > 0 && jump > step + NEAR));", "l.odd = false;"),
+ ("ahead-only-for-a-moment", "((l.odd && r.slot > most + NEAR) || (step > 0 && jump > step + NEAR))", "(step > 0 && jump > step + NEAR)"),
  ("silent-is-taken-for-ahead", "step > 0 && jump > step + NEAR", "step > 0 && jump > NEAR"),
  ("both-silent-is-taken-for-ahead", "step > 0 && jump > step + NEAR", "jump > step + NEAR"),
- ("ahead-news-is-told", "l.heardAt = now(); if (l.odd) return;", "l.heardAt = now();"),
+ ("ahead-news-is-told", "if ((l.odd || !l.said) && slot > most + NEAR)", "if (!l.said && slot > most + NEAR)"),
+ ("told-before-its-first-slot", "if ((l.odd || !l.said) && slot > most + NEAR)", "if (l.odd && slot > most + NEAR)"),
+ ("a-new-line-counts-as-judged", "l.said = false; l.held = [];", "l.held = [];"),
+ ("right-again-is-not-heard", "if ((l.odd || !l.said) && slot > most + NEAR)", "if (l.odd || !l.said)"),
+ ("thrown-away-instead-of-waiting", "l.held.push({ slot, go });", ""),
+ ("said-from-ahead-is-told-later", "if (!back && x.slot", "if (x.slot"),
+ ("far-beyond-its-first-slot-is-told", "if (!back && x.slot <= r.slot + NEAR) x.go();", "if (!back) x.go();"),
+ ("right-again-but-the-other-fell-behind", "(l.odd && r.slot > most + NEAR)", "l.odd"),
+ ("a-deaf-line-is-waited-for", " || (!l.spoke && now() - l.openedAt > FIRST_MS)", ""),
  ("ahead-holds-the-other-back", "goes && !y.odd && r.slot", "goes && r.slot"),
  ("refused-not-asked-again", "if (wanted(l, q.name)) ask(l, q.method, q.params, q.name); else l.out.delete(q.name);", ""),
  ("wrong-address-asked-again", "if (j.error?.code === -32602) return;", ""),
@@ -35,7 +43,7 @@ M = [
  ("never-given-back", "for (const l of lines) if (!l.programs) drop(l, `${k}:${s.key}`);", ""),
  ("not-wanted-any-more-stays", "if (!wanted(l, q.name)) drop(l, q.name);", ""),
  ("a-client-gone-stays", "c.subs.forEach(none);", ""),
- ("dead-line-stays", "if (l.up && now() - Math.max(l.heardAt, l.openedAt) > DEAD_MS) l.shut(\"no news\");", ""),
+ ("dead-line-stays", "now() - Math.max(l.heardAt, l.openedAt) > DEAD_MS || ", ""),
  ("standing-slot-is-news", "if (r.slot === l.slot) return;", "l.heardAt = now(); if (r.slot === l.slot) return;"),
  ("line-not-made-again", "setTimeout(() => open(l), l.wait);", ""),
  ("key-is-logged", "log(`line ${l.name}: ${why};", "log(`line ${l.name} ${l.url}: ${why};"),
@@ -59,7 +67,7 @@ def one(m):
     except subprocess.TimeoutExpired: out = "  ✖ timeout"
     finally: os.remove(f)
     red = [x for x in re.findall(r"^\s+✖ (.*?)(?: \(|$)", out, re.M)]; return name, red[:1]
-if len(sys.argv) > 2: k, _, n = sys.argv[2].partition("/"); M = M[int(k)::int(n)] if n else [m for m in M if m[0] == k]
+if len(sys.argv) > 2: k, _, n = sys.argv[2].partition("/"); M = M[int(k)::int(n)] if n else [m for m in M if m[0] in k.split(",")]
 # with nothing taken out all is green: else a red says nothing
 if one(("", "nothing at all", ""))[1]: sys.exit("the tests are red with every rule in place")
 bad = 0
