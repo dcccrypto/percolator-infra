@@ -1,5 +1,5 @@
 """step.py: the plan guard, and whole steps against stand-ins for tofu, the logs, launchctl, the Mac's servers and Cloudflare."""
-import base64, json, os, pathlib, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+import base64, json, os, pathlib, re, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -666,6 +666,18 @@ class Guard(unittest.TestCase):
         self.assertIn("secrets changes", self.task({}, {"secrets": [{"name": "K", "valueFrom": "arn"}]})[0])
         self.assertIn("volumes change", self.task({"volume": [{"name": "keep"}]}, {"volume": []})[0])
         self.assertIn("setting LIVE changes", self.task({"environment": [{"name": "LIVE", "value": "on"}]}, {"environment": [{"name": "LIVE", "value": "off"}]}, env={"LIVE": "on"})[0])
+
+
+class RunbookCommands(unittest.TestCase):
+    def test_a_script_the_runbook_calls_by_its_path_can_be_run(self):
+        repo = HERE.parent.parent
+        bare = set()
+        for doc in ("aws/RUNBOOK.md", "aws/README.md"):
+            for runner, path in re.findall(r"(?<![\w/.-])(?:(node|python3|bash|sh) +)?(aws/scripts/[\w.-]+\.(?:py|sh|mjs))", (repo / doc).read_text()):
+                if not runner:
+                    bare.add(path)
+        self.assertIn("aws/scripts/step.py", bare)
+        self.assertEqual([p for p in sorted(bare) if not os.access(repo / p, os.X_OK)], [])
 
 
 if __name__ == "__main__":
