@@ -29,7 +29,7 @@ jobs:
         run: node --test images/devnet-one/*.test.mjs aws/watch/*.test.mjs images/rpc-gateway/*.test.mjs
       - name: the line guard before the order servers' websockets, and each of its rules taken out once
         working-directory: images/line-guard
-        run: npm ci --ignore-scripts --no-audit --no-fund && node --test && python3 mutants.py 4
+        run: npm ci --ignore-scripts --no-audit --no-fund && node --test --test-timeout=30000 && python3 mutants.py 4
       - name: the app's own store clients against the limit store
         working-directory: images/devnet-one/limits-clients
         run: npm ci --ignore-scripts --no-audit --no-fund && node --test

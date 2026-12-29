@@ -17,9 +17,9 @@ const STALE_MS = cfg.staleMs ?? 3000, /** a line that was good and broke off may
 // ---- what the servers want ----
 /** key -> the subscriptions of all clients to it. Accounts by their address, logs by the address they mention */
 const accounts = new Map(), logs = new Map(), slots = new Set(), clients = new Set(); let nextId = 1;
-/** key -> slot of the last news that the servers were told; signatures whose logs they were told */ const told = new Map(), toldLogs = new Map();
+/** key -> the last news that the servers were told; signatures whose logs they were told */ const told = new Map(), toldLogs = new Map();
 const put = (s, method, result) => { const w = s.c.w; if (w.readyState !== 1) return; if (w.bufferedAmount > 32e6) { log("a client does not read: its line is closed"); w.terminate(); return; } w.send(JSON.stringify({ jsonrpc: "2.0", method, params: { result, subscription: s.id } })); };
-const tellAccount = (key, r) => { const v = accounts.get(key); if (!v) return; told.set(key, r.context.slot); for (const s of v) put(s, "accountNotification", r); };
+const tellAccount = (key, r) => { const v = accounts.get(key); if (!v) return; told.set(key, r); for (const s of v) put(s, "accountNotification", r); };
 /** `mention` unknown (a line that listens to the program): each client once, for a server looks at the signature only */
 const tellLogs = (mention, r) => { toldLogs.set(r.value.signature, now()); if (mention) { for (const s of logs.get(mention) ?? []) put(s, "logsNotification", r); return; } for (const c of clients) { const s = [...c.subs.values()].find((x) => x.kind === "logs"); if (s) put(s, "logsNotification", r); } };
 setInterval(() => { for (const [k, t] of toldLogs) if (now() - t > 60_000) toldLogs.delete(k); }, 10_000);
@@ -58,8 +58,10 @@ function choose() {
   if (!good && to > at && l.slotAt === 0 && now() - illAt < GRACE_MS && !/refused/.test(l.why)) return;
   log(`line ${lines[to].name} is used now, not ${l.name} (${good ? "well again" : l.why || "no new slot"})`); at = to; illAt = 0; changes++; caughtUp();
 }
-/** what the line that is used from now on has said already and the servers were not told: the one before was away */
-function caughtUp() { const l = lines[at]; for (const [key, r] of l.kept) if (accounts.has(key) && r.context.slot > (told.get(key) ?? 0)) tellAccount(key, r); for (const s of l.said) if (now() - s.at < 30_000 && !toldLogs.has(s.r.value.signature)) tellLogs(s.m, s.r); }
+/** what the line that is used from now on has said already and the servers were not told: the one before was away. Of the same slot only when it is another state: an account can change twice in a slot, and
+ *  should this line's be the first of the two, it says the second one itself */
+const untold = (key, r) => { const t = told.get(key); return !t || r.context.slot > t.context.slot || (r.context.slot === t.context.slot && (r.value.data[0] !== t.value.data[0] || r.value.lamports !== t.value.lamports)); };
+function caughtUp() { const l = lines[at]; for (const [key, r] of l.kept) if (accounts.has(key) && untold(key, r)) tellAccount(key, r); for (const s of l.said) if (now() - s.at < 30_000 && !toldLogs.has(s.r.value.signature)) tellLogs(s.m, s.r); }
 setInterval(() => { for (const l of lines) if (l.up) { const late = !l.whole && [...l.asked.values()].some((q) => now() - q.at > TAKE_MS); if (late) l.shut("takes no subscription"); else if (now() - Math.max(l.slotAt, l.openedAt) > (lines.some((x) => x !== l && x.wellSince) ? DEAD_MS : 3 * DEAD_MS)) l.shut("no new slot"); } choose(); }, 250);
 setInterval(() => { for (const l of lines) if (l.w?.readyState === 1) l.w.ping(); }, 15_000);
 lines.forEach(open);

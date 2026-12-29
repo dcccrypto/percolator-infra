@@ -19,8 +19,10 @@ M = [
  ("accounts-not-caught-up", "for (const [key, r] of l.kept) if", "for (const [key, r] of []) if"),
  ("logs-not-caught-up", "for (const s of l.said) if", "for (const s of []) if"),
  ("logs-told-twice", "&& !toldLogs.has(s.r.value.signature)", ""),
- ("older-state-told-again", "&& r.context.slot > (told.get(key) ?? 0)", ""),
- ("held-back-by-slot", "const v = accounts.get(key); if (!v) return; told.set", "const v = accounts.get(key); if (!v || r.context.slot < told.get(key)) return; told.set"),
+ ("older-state-told-again", "accounts.has(key) && untold(key, r)", "accounts.has(key)"),
+ ("second-change-in-a-slot-lost", "|| (r.context.slot === t.context.slot && ", "|| (false && "),
+ ("same-state-of-a-slot-told-again", "(r.value.data[0] !== t.value.data[0] || r.value.lamports !== t.value.lamports)", "true"),
+ ("held-back-by-slot", "const v = accounts.get(key); if (!v) return; told.set", "const v = accounts.get(key); if (!v || r.context.slot < told.get(key)?.context.slot) return; told.set"),
  ("both-lines-told", "const name = l.ids.get(j.params?.subscription), r = j.params?.result; if (!name || !r) return; const used = lines[at] === l;", "const name = l.ids.get(j.params?.subscription), r = j.params?.result; if (!name || !r) return; const used = true;"),
  ("asked-for-each-client", "if (v) { v.add(s); return; } all.set(key, new Set([s]));", "if (v) v.add(s); else all.set(key, new Set([s]));"),
  ("never-given-back", "for (const l of lines) if (!l.programs) drop(l, `${k}:${s.key}`);", ""),
@@ -32,8 +34,8 @@ M = [
 ]
 def one(m):
     name, a, b = m; assert T.count(a) == 1, (name, T.count(a)); f = f"{D}/.mut-{name}.mjs"; open(f, "w").write(T.replace(a, b))
-    try: out = subprocess.run(["node", "--test", f"{D}/line-guard.test.mjs"], env={**os.environ, "GUARD": f}, capture_output=True, text=True, timeout=120).stdout
-    except subprocess.TimeoutExpired: out = "✖ timeout"
+    try: out = subprocess.run(["node", "--test", "--test-timeout=25000", f"{D}/line-guard.test.mjs"], env={**os.environ, "GUARD": f}, capture_output=True, text=True, timeout=60).stdout
+    except subprocess.TimeoutExpired: out = "  ✖ timeout"
     finally: os.remove(f)
     red = [x for x in re.findall(r"^\s+✖ (.*?)(?: \(|$)", out, re.M)]; return name, red[:1]
 if len(sys.argv) > 2: k, _, n = sys.argv[2].partition("/"); M = M[int(k)::int(n)] if n else [m for m in M if m[0] == k]
