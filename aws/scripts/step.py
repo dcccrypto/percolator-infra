@@ -305,7 +305,7 @@ def run_rules(seat):
 # ---- the steps: (new tfvars, plan rules, checks) ------------------------------------------------------------------------------------------
 # a check: (seat or None for the main task, log lines its running task must show, what that task must be)
 SAVER = r'"keeper":"saver","mode":"(dry|live)"'
-INDEXER_UP = [SAVER, r'"keeper":"outsider"', r"lean indexer on http"]  # it listens only once it has opened its database
+INDEXER_UP = [SAVER, r'"keeper":"outsider"', r"lean (indexer|\*\*\*) on http"]  # it listens only once it has opened its database; it masks its own name
 
 
 def start_line(k, mode=""):
