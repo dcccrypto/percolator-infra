@@ -26,6 +26,7 @@ REGION, CLUSTER = "eu-west-2", "percolator-devnet"
 HOME = pathlib.Path(os.environ.get("STEP_HOME", os.path.expanduser("~")))
 TOFU, AWSCLI, LAUNCHCTL = (shlex.split(os.environ.get(k, d)) for k, d in (("STEP_TOFU", "tofu"), ("STEP_AWSCLI", "aws"), ("STEP_LAUNCHCTL", "launchctl")))
 CF = os.environ.get("STEP_CF", "https://api.cloudflare.com/client/v4")
+REGISTRY = os.environ.get("STEP_REGISTRY", "https://ghcr.io")  # public: read for the labels of an image
 PUBLIC = os.environ.get("STEP_PUBLIC", "https://devnet-price-{n}.percolator.trade/")
 MAC = os.environ.get("STEP_MAC", "http://127.0.0.1:{port}/")
 WAIT = float(os.environ.get("STEP_WAIT", "1"))  # 0 in tests
@@ -793,6 +794,30 @@ def seeded(copy):
         raise Refused(f"there is no copy at {copy}: the indexer would start with an empty history. Run seed-indexer.py {copy} FILLED first")
 
 
+def registry(path, token=None):
+    req = urllib.request.Request(f"{REGISTRY}/{path}", headers={"user-agent": "devnet-step", "accept": "application/vnd.oci.image.index.v1+json, "
+                                 "application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"})
+    if token:  # not carried along to where a blob is redirected: that host refuses it
+        req.add_unredirected_header("authorization", f"Bearer {token}")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.load(r)
+
+
+def of_that_indexer(digest, copy):
+    """the image's indexer is the one the copy is named after: an older one does not know the file's mark and would write into it"""
+    repo = IMAGE.removeprefix("ghcr.io/").removesuffix("@")
+    try:
+        token = registry(f"token?scope=repository:{repo}:pull")["token"]
+        m = registry(f"v2/{repo}/manifests/{digest}", token)
+        if "manifests" in m:
+            m = registry(f"v2/{repo}/manifests/" + next(x["digest"] for x in m["manifests"] if x["platform"]["architecture"] == "arm64"), token)
+        head = registry(f"v2/{repo}/blobs/{m['config']['digest']}", token)["config"]["Labels"]["perc.indexer.sha"]
+    except Exception as e:  # noqa: BLE001 - not known is not good enough
+        raise Refused(f"cannot read which indexer {digest[:19]} holds: {type(e).__name__}: {e}")
+    if head[:8] != copy.removeprefix("lean-")[:8]:
+        raise Refused(f"the image holds indexer {head[:8]}, the copy {copy} is of another: the digest or the name is wrong")
+
+
 def step(root, name, args):
     files = {TF: (root / TF).read_text()}
     if name == "manifest":
@@ -803,6 +828,7 @@ def step(root, name, args):
             raise Refused(f"{src} is not a stack manifest")
     new, rules, checks = build(name, args, files[TF])
     if name == "indexer-new":
+        of_that_indexer(args[0], args[1])
         seeded(args[1])  # before anything changes: on an empty name the indexer would start with no history
     if name == "manifest":
         checks = [(k, need, {"manifest": text}) for k, need, _ in checks]
