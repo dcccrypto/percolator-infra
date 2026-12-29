@@ -89,6 +89,8 @@ its own change (the main task may be replaced once). `plan` alone only refuses a
 
 ## A new indexer that can not read the old database (percolator-indexer#597 from 992f0aaf)
 It opens only a file it made itself. So it gets a new copy in the bucket, full before the switch; the copy of now stays as it is.
+The image runs the indexer's `init` after the restore and before Litestream: it makes the marked file where nothing lies, leaves a restored one alone,
+and refuses anything else (then neither Litestream nor the indexer starts).
 The name is `lean-<first 8 of the indexer head>.sqlite`. Never write to, or delete, an older copy.
 1. **Long before:** the new indexer fills a new file on the Mac, beside the running one, on its own port (20 to 85 minutes; it grows). Wait for `/ready`,
    and keep it running until step 3 (a stopped one lacks the newest trades and is refused).
