@@ -403,10 +403,13 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     const wsKey = secret("pushfeed", "ws.key", need("ORDERS_WS_KEY").trim()), shimKey = secret("shim", "ws.key", need("ORDERS_WS_KEY").trim());
 
     const subs = [["risk_controller", 0], ["feed_relay", 352], ["percolator", 0], ["push_feed", 0]].map(([k, size]) => ({ program: manifest.programs[k].id, size }));
+    // further websocket lines, from the keyed RPC entries after the first: whole addresses with a key, so files of their own
+    const moreWs = env.RPC_URLS?.trim() ? wsAll(env.RPC_URLS).slice(1) : [];
+    const shimMore = moreWs.length ? secret("shim", "ws.more", moreWs.join("\n")) : "";
     const shimPort = env.SHIM_PORT ?? "24870", feedPort = env.FEED_PORT ?? "24860", port = Number(env.ORDERS_PORT ?? 24851 + idx);
     specs.push({
       name: "shim", uid: UID.shim, cmd: [node, join(app, "orders/shim.mjs")], cwd: join(app, "orders"), after: ["gateway"], stopPhase: 2,
-      env: { ...base, PORT: shimPort, UP: gw("orders"), CAP: "30", BURST: "60", RESEND: "1000", WSS_KEY: shimKey, SUBS: JSON.stringify(subs), LISTS: join(shimDir, "shim-lists.json"), ...(env.SNAP_URL ? { SNAP: env.SNAP_URL } : {}), ...(env.ORDERS_WSS ? { WSS: env.ORDERS_WSS } : {}), ...(env.ORDERS_WSS_PAID ? { WSS_PAID: env.ORDERS_WSS_PAID } : {}) },
+      env: { ...base, PORT: shimPort, UP: gw("orders"), CAP: "30", BURST: "60", RESEND: "1000", WSS_KEY: shimKey, ...(shimMore && { WSS_MORE: shimMore }), SUBS: JSON.stringify(subs), LISTS: join(shimDir, "shim-lists.json"), ...(env.SNAP_URL ? { SNAP: env.SNAP_URL } : {}), ...(env.ORDERS_WSS ? { WSS: env.ORDERS_WSS } : {}), ...(env.ORDERS_WSS_PAID ? { WSS_PAID: env.ORDERS_WSS_PAID } : {}) },
       ready: httpOk(`http://127.0.0.1:${shimPort}/`), alive: httpOk(`http://127.0.0.1:${shimPort}/`), graceMs: 60_000, everyMs: 15_000, failures: 4,
     });
 
@@ -444,7 +447,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     const wsFree = env.ORDERS_WSS ?? "wss://api.devnet.solana.com";
     // further keyed entries of RPC_URLS are further lines for the price server too (between ORDERS_WS_KEY's and the free one). Each address holds its
     // key, so it is a file of its own that the server reads, never a word of the settings. A server without `wssMore` ignores it.
-    const wssMore = (env.RPC_URLS?.trim() ? wsAll(env.RPC_URLS).slice(1) : []).map((u, i) => ({ url: "", keyFile: secret("pushfeed", `ws-more-${i + 1}.url`, u) }));
+    const wssMore = moreWs.map((u, i) => ({ url: "", keyFile: secret("pushfeed", `ws-more-${i + 1}.url`, u) }));
     const cfg = file(join(cfgDir, "orders.json"), JSON.stringify({ idx, host: "127.0.0.1", port, peers, rpc: `http://127.0.0.1:${shimPort}`, wss: wsFree, ...(wssMore.length && { wssMore }), wssKeyFile: wsKey, wssPaid: env.ORDERS_WSS_PAID,
       feed: `http://127.0.0.1:${feedPort}`, markets, keys: serverKeys, keyFile: f.keyFile, via: "cf-connecting-ip", memory: join(keep, "orders.slot") }), 0o444);
     specs.push({

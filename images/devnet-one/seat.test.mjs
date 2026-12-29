@@ -223,4 +223,8 @@ test("a second keyed entry of RPC_URLS gives the gateway and the price server a 
   assert.equal(cfg.wssMore[0].url + readFileSync(cfg.wssMore[0].keyFile, "utf8").trim(), `wss://other.example/v2/${KEY2}`);
   assert.ok(!readFileSync(s.spec("orders").env.CFG, "utf8").includes(KEY2));
   assert.equal(orders(build(t)).wssMore, undefined, "one entry: the settings are as before");
+  // the relay gets the same further line, as a file
+  assert.equal(readFileSync(s.spec("shim").env.WSS_MORE, "utf8"), `wss://other.example/v2/${KEY2}`);
+  assert.ok(!JSON.stringify(s.spec("shim").env).includes(KEY2));
+  assert.equal(build(t).spec("shim").env.WSS_MORE, undefined);
 });
