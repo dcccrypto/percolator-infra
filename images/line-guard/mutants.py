@@ -3,10 +3,13 @@
 import concurrent.futures as cf, os, re, subprocess, sys
 D = os.path.dirname(os.path.abspath(__file__)); T = open(f"{D}/line-guard.mjs").read()
 M = [
- ("refused-is-taken", "if (j.error?.code !== -32602 && mine) {", "if (false) {"),
- ("wrong-address-ends-the-line", "if (j.error?.code !== -32602 && mine) {", "if (mine) {"),
- ("later-refusal-ends-the-line", "if (j.error?.code !== -32602 && mine) {", "if (j.error?.code !== -32602) {"),
- ("never-asked-again", "setTimeout(() => { if (!over && ", "setTimeout(() => { if (false && "),
+ ("refused-is-taken", "if (q.whole && lines.some(", "if (false && lines.some("),
+ ("wrong-address-ends-the-line", "if (j.error?.code === -32602) return; l.refused++;", "l.refused++;"),
+ ("later-refusal-ends-the-line", "if (q.whole && lines.some(", "if (lines.some("),
+ ("ended-with-no-other-line", "if (q.whole && lines.some((x) => x !== l && x.wellSince)) {", "if (q.whole) {"),
+ ("asked-again-as-a-later-one", "ask(l, q.method, q.params, q.name, q.whole); }, 1000)", "ask(l, q.method, q.params, q.name); }, 1000)"),
+ ("slot-not-asked-again", "q.name === \"slot\" || ", ""),
+ ("never-asked-again", "if (!over && (l.programs || ", "if (false && (l.programs || "),
  ("open-is-well", "l.up && l.whole && now() - l.slotAt < STALE_MS", "l.up"),
  ("silent-is-well", "l.up && l.whole && now() - l.slotAt < STALE_MS", "l.up && l.whole"),
  ("standing-slot-is-well", "if (r.slot > l.slot || now() - l.slotAt > DEAD_MS)", "if (true)"),
