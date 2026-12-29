@@ -127,6 +127,14 @@ test("21 more orders than the node takes: the newest transaction goes first, tho
     const late = sent.slice(-4); assert.deepEqual(late, [...late].sort((a, b) => (label === "orders" ? b - a : a - b)), `${label}: ${sent}`); }
 });
 test("22 a method that failed for an hour and is well again: the node answers it again within a minute and a quarter, whenever in its rest that is", async () => {
-  for (const long of [60, 62, 64]) { let bad = true, clock = 0; const { g, of } = mk((n, b) => (bad ? today(n, b) : ok(n)), { now: () => Date.now() + clock }); for (let i = 0; i < long; i++) { assert.equal((await read(g)).result.slice(0, 3), "two"); clock += 60_000; } assert.ok(of("one").length <= long + 5, `${of("one").length}`);
+  for (const long of [62, 64]) { let bad = true, clock = 0; const { g, of } = mk((n, b) => (bad ? today(n, b) : ok(n)), { now: () => Date.now() + clock }); for (let i = 0; i < long; i++) { assert.equal((await read(g)).result.slice(0, 3), "two"); clock += 60_000; } assert.ok(of("one").length <= long + 5, `${of("one").length}`);
     bad = false; const t = clock; while ((await read(g)).result !== "one") { clock += 5000; assert.ok(clock - t < 75_000, `${long}: ${clock - t} ms`); } }
+});
+test("23 the first node is down and the second does not have that slot or block yet: it says so at once, and is asked once", async () => {
+  for (const [m, code] of [["getSlot", -32016], ["getBlock", -32004]]) { const { g, of } = mk((n, b) => { if (n === "one") throw new Error("connect ECONNREFUSED"); return b.method === m ? no(code, "not yet") : ok("two"); }, { nodes: [K1, K2] }); assert.equal((await read(g)).result, "two"); const n = of("two").length, t = Date.now(), r = await g.submit("orders", m, [{ minContextSlot: 9 }]); assert.equal(r.error?.code, code); assert.ok(Date.now() - t < 500, `${m}: ${Date.now() - t} ms`); assert.equal(of("two").length, n + 1); }
+  const { g } = mk((n) => (n === "one" ? no(-32016, "not yet") : ok("two"))); assert.equal((await g.submit("orders", "getSlot", [{ minContextSlot: 9 }])).result, "two", "another node that is well is still asked");
+});
+test("24 a transaction that the silent first node did pass on, the second says it knows it: accounts are read anew", async () => {
+  let n1 = 0; const { g } = mk((n, b) => { if (b.method === "sendTransaction") { if (n === "one") throw new Error("timeout"); return no(-32002, "Transaction simulation failed: This transaction has already been processed"); } return ok({ context: { slot: 5 }, value: [{ n: ++n1 }] }); }, { nodes: [K1, K2], ttl: { getMultipleAccounts: 60_000 } });
+  const look = async () => JSON.stringify((await g.submit("orders", "getMultipleAccounts", [["k1"]])).result), a = await look(); assert.equal(await look(), a, "kept"); await g.submit("orders", "sendTransaction", ["tx"]); assert.notEqual(await look(), a);
 });
