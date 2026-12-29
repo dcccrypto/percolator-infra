@@ -33,6 +33,7 @@ jobs:
       - name: validate and test
         run: |
           (cd aws/bootstrap && tofu init -backend=false -input=false > /dev/null && tofu validate -no-color)
+          (cd aws/colab && tofu init -backend=false -input=false > /dev/null && tofu validate -no-color && tofu test -no-color)
           cd aws/devnet && tofu init -backend=false -input=false > /dev/null && tofu validate -no-color
           tofu test -no-color -var-file=devnet.tfvars -var-file=tests/running.tfvars -var account_id=000000000000
       - name: mock plans (nothing running, everything running)
