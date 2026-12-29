@@ -2,10 +2,10 @@
 // line-guard: one local websocket for one order server, fed by two nodes at once (28 Dec 2026: the paid node's line was open and refused every
 // subscription; the servers call an open line good, never tried the other one, and traded nothing for 14 minutes). The servers' program stays as it is: `wssPaid` and `wss` name such ports.
 //   * no line is chosen. Both are open and subscribed all the time, and what is news goes through at once, whichever line says it first, word for word. A line that is cut, silent, behind, full or refuses adds nothing; nothing waits for it.
-//   * what is news? A slot: higher than the other line's, as long as that one moves. An account: a later slot than what was told, or another state of the same slot. The logs of a transaction: not told yet.
+//   * what is news? A slot: higher than the other line's, as long as that one moves. An account: a later slot than what was told, another state of the same slot, or that a line takes its own word back. The logs of a transaction: not told yet.
 //   * a line that runs ahead (it jumps while the other one goes on step by step) is not believed until the other one is there too or stands still. No clock decides that, only the slots.
 //   * the paid line subscribes to just what the server asks for. One with `programs: true` (the free node takes 250 subscriptions on a line, a server wants about 550) listens to our programs
-//     instead and picks out the same accounts. Such a line does not tell when an account is closed.
+//     instead and picks out the same accounts. Such a line does not tell when an account is closed, nor when the chain takes a change back.
 //   * nothing is changed or made up. What nobody heard because both lines were away stays unheard, as without this program.
 //   * one guard for each server. A server's second address is the next server's guard, without `l=`: whoever comes that way is a guest, and is let go when its own guard is well again (`home`, `turn`).
 // GUARD_CFG: a JSON file { port, home?: the page of the guests' own guard, turn?: [mine, of how many], lines: [{ name, url, keyFile?, programs? }], accounts: [{ program, size }], logs: program }. `keyFile`: the key, put behind `url`; no address is ever logged or shown.
@@ -22,8 +22,8 @@ const accounts = new Map(), logs = new Map(), slots = new Set(), clients = new S
 const put = (s, method, result) => { const w = s.c.w; if (w.readyState !== 1) return; if (w.bufferedAmount > 32e6) { log("a client does not read: its line is closed"); w.terminate(); return; } if (method === "logsNotification") s.c.busyAt = now(); w.send(JSON.stringify({ jsonrpc: "2.0", method, params: { result, subscription: s.id } })); };
 /** account -> what was told of it: the slot, which line said it, all states told of that slot */ const told = new Map();
 function tellAccount(l, key, r) {
-  const v = accounts.get(key); if (!v) return; const t = told.get(key), slot = r.context.slot, x = r.value, is = `${x.lamports} ${x.owner} ${x.data[0]}`;
-  if (!t) { /* the server has read the account itself just after it asked for it: a line that is behind says older things */ if (slot < v.since - NEAR) return; } else { if (slot < t.slot) return;
+  const v = accounts.get(key); if (!v) return; const t = told.get(key), slot = r.context.slot, own = l.last.get(key), x = r.value, is = `${x.lamports} ${x.owner} ${x.data[0]}`; l.last.set(key, slot);
+  if (!t) { /* the server has read the account itself just after it asked for it: a line that is behind says older things */ if (slot < v.since - NEAR) return; } else { /* a line that is behind says what is known. One that goes back behind its own last word takes that back: the chain went on in another branch */ if (slot < t.slot && !(own > slot)) return;
     /* the same slot: a state told before is not told again, unless this very line has just said an earlier one after it. And a line that does not tell of a closed account knows nothing better */ if (slot === t.slot && ((t.all.has(is) && t.from !== l) || (t.closed && l.programs))) return; }
   told.set(key, { slot, from: l, closed: !x.lamports, all: t?.slot === slot ? t.all.add(is) : new Set([is]) }); for (const s of v) put(s, "accountNotification", r);
 }
@@ -36,7 +36,7 @@ function tellLogs(mention, r) {
 setInterval(() => { for (const [k, x] of toldLogs) if (now() - x.at > 120_000) toldLogs.delete(k); }, 10_000);
 
 // ---- the lines to the nodes ----
-const lines = cfg.lines.map((x) => ({ ...x, url: x.url + (x.keyFile ? fs.readFileSync(x.keyFile, "utf8").trim() : ""), w: null, up: false, openedAt: 0, asked: new Map(), subs: new Map(), ids: new Map(), /** what it refused and is asked for again */ out: new Set(), slot: 0, slotAt: 0, heardAt: 0, /** its new slots since the other line had one */ run: 0, /** the other line's slot when this one said its last */ then: 0, /** it ran ahead */ odd: false, wait: 200, drops: 0, refused: 0, why: "" })), other = (l) => lines.find((x) => x !== l);
+const lines = cfg.lines.map((x) => ({ ...x, url: x.url + (x.keyFile ? fs.readFileSync(x.keyFile, "utf8").trim() : ""), w: null, up: false, openedAt: 0, asked: new Map(), subs: new Map(), ids: new Map(), /** what it refused and is asked for again */ out: new Set(), slot: 0, slotAt: 0, heardAt: 0, /** its new slots since the other line had one */ run: 0, /** the other line's slot when this one said its last */ then: 0, /** it ran ahead */ odd: false, /** account -> the slot of its last word */ last: new Map(), wait: 200, drops: 0, refused: 0, why: "" })), other = (l) => lines.find((x) => x !== l);
 /** once: what is asked for or there already is not asked for again */
 const ask = (l, method, params, name) => { if (l.subs.has(name) || [...l.asked.values()].some((q) => q.name === name)) return; const id = nextId++; l.asked.set(id, { name, method, params }); l.w.send(JSON.stringify({ jsonrpc: "2.0", id, method, params })); };
 const askAccount = (l, key) => ask(l, "accountSubscribe", [key, { encoding: "base64", commitment: "processed" }], `a:${key}`), askLogs = (l, key) => ask(l, "logsSubscribe", [{ mentions: [key] }, { commitment: "processed" }], `l:${key}`);
@@ -49,7 +49,7 @@ function onSlot(l, r) {
 }
 function open(l) {
   const w = new WebSocket(l.url, { handshakeTimeout: OPEN_MS }); l.w = w; let over = false;
-  const shut = (why) => { if (over) return; over = true; const good = l.up && now() - l.openedAt > 10_000; l.why = why; l.up = false; l.drops++; l.asked.clear(); l.subs.clear(); l.ids.clear(); l.out.clear(); w.terminate(); l.wait = good ? 200 : Math.min(l.wait * 2, l.programs ? 15_000 : 5_000); log(`line ${l.name}: ${why}; again in ${l.wait} ms`); setTimeout(() => open(l), l.wait); };
+  const shut = (why) => { if (over) return; over = true; const good = l.up && now() - l.openedAt > 10_000; l.why = why; l.up = false; l.drops++; l.asked.clear(); l.subs.clear(); l.ids.clear(); l.out.clear(); l.last.clear(); w.terminate(); l.wait = good ? 200 : Math.min(l.wait * 2, l.programs ? 15_000 : 5_000); log(`line ${l.name}: ${why}; again in ${l.wait} ms`); setTimeout(() => open(l), l.wait); };
   l.shut = shut; w.on("error", (e) => shut(`error ${/\d{3}$/.exec(e.message)?.[0] ?? e.code ?? ""}`)); w.on("close", (c) => shut(`closed (${c})`));
   w.on("open", () => { if (over) return; l.up = true; l.openedAt = now(); ask(l, "slotSubscribe", [], "slot");
     if (l.programs) { for (const x of cfg.accounts) ask(l, "programSubscribe", [x.program, { encoding: "base64", commitment: "processed", filters: [{ dataSize: x.size }] }], `p:${x.program}:${x.size}`); askLogs(l, cfg.logs); } else { for (const k of accounts.keys()) askAccount(l, k); for (const k of logs.keys()) askLogs(l, k); } });
@@ -70,7 +70,7 @@ lines.forEach(open);
 const moves = (l) => l.up && now() - l.slotAt < 3000 && !l.odd, health = () => ({ ok: lines.some((l) => moves(l) && !l.out.size) || (lines.length > 1 && lines.every(moves)), slot: top, used: from?.name ?? null, clients: clients.size, guests: [...clients].filter((c) => c.guest).length, accounts: accounts.size, lines: lines.map((l) => ({ name: l.name, open: l.up, well: moves(l) && !l.out.size, slot: l.slot, ahead: l.odd, ageMs: l.slotAt ? now() - l.slotAt : null, subs: l.subs.size, missing: l.out.size, drops: l.drops, refused: l.refused, why: l.why })) });
 const web = http.createServer((q, r) => { r.setHeader("content-type", "application/json"); r.end(JSON.stringify(health())); });
 new Server({ server: web }).on("connection", (w, q) => {
-  const c = { w, subs: new Map(), guest: !/[?&]l=/.test(q.url), busyAt: now() }; clients.add(c); const none = (s) => { const [all, k] = s.kind === "account" ? [accounts, "a"] : [logs, "l"]; if (s.kind === "slot") { slots.delete(s); return; } const v = all.get(s.key); v?.delete(s); if (v?.size) return; all.delete(s.key); if (k === "a") told.delete(s.key); for (const l of lines) if (!l.programs) drop(l, `${k}:${s.key}`); };
+  const c = { w, subs: new Map(), guest: !/[?&]l=/.test(q.url), busyAt: now() }; clients.add(c); const none = (s) => { const [all, k] = s.kind === "account" ? [accounts, "a"] : [logs, "l"]; if (s.kind === "slot") { slots.delete(s); return; } const v = all.get(s.key); v?.delete(s); if (v?.size) return; all.delete(s.key); if (k === "a") { told.delete(s.key); lines.forEach((l) => l.last.delete(s.key)); } for (const l of lines) if (!l.programs) drop(l, `${k}:${s.key}`); };
   w.on("error", () => {}); w.on("close", () => { clients.delete(c); c.subs.forEach(none); });
   w.on("message", (d) => { let x; try { x = JSON.parse(String(d)); } catch { return; } if (x.id === undefined || x.id === null) return; const say = (y) => w.send(JSON.stringify({ jsonrpc: "2.0", id: x.id, ...y })), kind = /^(account|logs|slot)(Sub|Unsub)scribe$/.exec(x.method ?? "");
     if (!kind) { say({ error: { code: -32601, message: "line-guard: only slot, account and logs" } }); return; } if (kind[2] === "Unsub") { const s = c.subs.get(x.params?.[0]); if (s) { c.subs.delete(s.id); none(s); } say({ result: !!s }); return; }
