@@ -7,7 +7,10 @@ on:
   pull_request:
     paths: ["scripts/**", "hosts/**", ".github/workflows/exercise.yml"]
 permissions: { contents: read }
-concurrency: { group: "exercise-${{ github.ref }}", cancel-in-progress: true }
+# A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.
+concurrency:
+  group: exercise-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   exercise:
     runs-on: ubuntu-24.04
