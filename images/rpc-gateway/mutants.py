@@ -39,7 +39,7 @@ def one(m):
     with tempfile.TemporaryDirectory() as d:
         for f in os.listdir(G):
             if f.endswith((".mjs", ".json")): shutil.copy(f"{G}/{f}", d)
-        open(f"{d}/gateway.mjs", "w").write(s); o = subprocess.run(["node", "--test", "--test-timeout=60000", "second-node.test.mjs"], cwd=d, capture_output=True, text=True).stdout
+        open(f"{d}/gateway.mjs", "w").write(s); o = subprocess.run(["node", "--test", "--test-reporter=spec", "--test-timeout=60000", "second-node.test.mjs"], cwd=d, capture_output=True, text=True).stdout
     return n, sorted(set(int(x) for x in re.findall(r"^\s*✖ (\d+) ", o, re.M)))
 if len(sys.argv) > 2: M = [m for m in M if m[0] == sys.argv[2]]
 bad = 0

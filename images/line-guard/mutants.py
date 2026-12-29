@@ -34,7 +34,7 @@ M = [
 ]
 def one(m):
     name, a, b = m; assert T.count(a) == 1, (name, T.count(a)); f = f"{D}/.mut-{name}.mjs"; open(f, "w").write(T.replace(a, b))
-    try: out = subprocess.run(["node", "--test", "--test-timeout=25000", f"{D}/line-guard.test.mjs"], env={**os.environ, "GUARD": f}, capture_output=True, text=True, timeout=60).stdout
+    try: out = subprocess.run(["node", "--test", "--test-reporter=spec", "--test-timeout=25000", f"{D}/line-guard.test.mjs"], env={**os.environ, "GUARD": f}, capture_output=True, text=True, timeout=60).stdout
     except subprocess.TimeoutExpired: out = "  ✖ timeout"
     finally: os.remove(f)
     red = [x for x in re.findall(r"^\s+✖ (.*?)(?: \(|$)", out, re.M)]; return name, red[:1]
