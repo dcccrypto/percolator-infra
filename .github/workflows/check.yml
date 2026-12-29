@@ -1,6 +1,14 @@
 name: check
-on: [push, pull_request]
+# push: main only. A branch with a PR had every job twice (the push run and the PR run).
+on:
+  push: { branches: [main] }
+  pull_request:
 permissions: { contents: read }
+# A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.
+concurrency:
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   check:
     runs-on: ubuntu-24.04
