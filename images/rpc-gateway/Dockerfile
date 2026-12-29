@@ -1,6 +1,6 @@
 # rpc-gateway v2: one RPC request budget per task (no dependencies; websocket plane for getSlot/getBlockTime and signature status, flagged account cache, gPA superset).
-# gateway.mjs and gpa-complete.mjs are the files the devnet Mac runs, byte for byte (25 Dec 2026, ~/leanmig/svc/rpc-gateway); CI checks these two lines:
-# sha256 8e38783c901518ed6346d4b383d9e9cbdb51c407435a31d582019d4c6a9c3d0d gateway.mjs
+# gateway.mjs and gpa-complete.mjs are the files the devnet Mac runs, byte for byte (~/leanmig/svc/rpc-gateway); CI checks these two lines:
+# sha256 46fe8ec138cf7effad2c75ee5c51e6821d040471848d9d2044df5b4087b88dcf gateway.mjs
 # sha256 2858372d62ac3faa042373ce4e87c6017f0797f6cafad79e486558b349f28bd0 gpa-complete.mjs
 # features.json is the Mac's too; GW_FEATURES_FILE points at another one. It listens on 127.0.0.1 only (the sidecar of a task: same network namespace).
 # Read-only root filesystem: it writes nothing but (optionally) GW_STATS_FILE. Linux amd64 + arm64 (the arm64 image carries the tag suffix -arm64, see .github/workflows/images.yml).
