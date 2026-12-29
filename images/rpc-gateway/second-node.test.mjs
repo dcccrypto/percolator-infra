@@ -126,7 +126,7 @@ test("21 more orders than the node takes: the newest transaction goes first, tho
   for (const label of ["orders", "keeper"]) { const sent = [], { g } = mk((n, b) => { sent.push(+b.params[0].slice(2)); return ok("sig"); }, { upstreams: [`${F};rate=5;burst=1`], burst: 1, burstCap: 1, methodRate: 5 }), all = []; for (let i = 0; i < 6; i++) { all.push(g.submit(label, "sendTransaction", [`tx${i}`])); await sleep(15); } await Promise.all(all);
     const late = sent.slice(-4); assert.deepEqual(late, [...late].sort((a, b) => (label === "orders" ? b - a : a - b)), `${label}: ${sent}`); }
 });
-test("22 a method that failed for an hour and is well again: the node answers it again within a minute and a quarter", async () => {
-  let bad = true, clock = 0; const { g, of } = mk((n, b) => (bad ? today(n, b) : ok(n)), { now: () => Date.now() + clock }); for (let i = 0; i < 60; i++) { assert.equal((await read(g)).result.slice(0, 3), "two"); clock += 60_000; } assert.ok(of("one").length <= 65, `${of("one").length}`);
-  bad = false; const t = clock; while ((await read(g)).result !== "one") { clock += 5000; assert.ok(clock - t < 75_000, `${clock - t} ms`); }
+test("22 a method that failed for an hour and is well again: the node answers it again within a minute and a quarter, whenever in its rest that is", async () => {
+  for (const long of [60, 62, 64]) { let bad = true, clock = 0; const { g, of } = mk((n, b) => (bad ? today(n, b) : ok(n)), { now: () => Date.now() + clock }); for (let i = 0; i < long; i++) { assert.equal((await read(g)).result.slice(0, 3), "two"); clock += 60_000; } assert.ok(of("one").length <= long + 5, `${of("one").length}`);
+    bad = false; const t = clock; while ((await read(g)).result !== "one") { clock += 5000; assert.ok(clock - t < 75_000, `${long}: ${clock - t} ms`); } }
 });
