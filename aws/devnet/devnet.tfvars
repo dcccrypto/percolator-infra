@@ -1,9 +1,9 @@
 # Public values only. account_id and alert_email go into local.auto.tfvars (git-ignored).
 run  = true
-live = false # DRY until the orchestrator says otherwise: the keeper watches and signs nothing
+live = true # the saver signs since 29 Dec 10:06Z (step.py keeper-live)
 
 # REPLACE (runbook): the digest of the published image and the NEW public key of the AWS keeper
-image         = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:8db3def9ed2a19a2d2b55df6984772e9d95e902edbb5afd5be76b83d9e7f035f"
+image         = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:c8988cfe5d8eed53bfee499f658b6b1896d0c634f777105d293adff2f7ccf07f"
 keeper_pubkey = "BcHFvpdhvtvnnXhfaEJzbpoDeVfkqX3kighUbXk5uHaA"
 watch_pubkeys = ["HzXi7byo6QtTGPcf4bHCb6qaP5GiVfm5sanKxCcRf912", "4ztqXPi1cURA2EoK7LJpjE88m236kxynLDvkRxRXGjcU"] # the Mac's saver and helper (closed dex)
 
