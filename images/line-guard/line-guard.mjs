@@ -28,7 +28,7 @@ setInterval(() => { for (const [k, t] of toldLogs) if (now() - t > 60_000) toldL
 const lines = cfg.lines.map((x) => ({ ...x, url: x.url + (x.keyFile ? fs.readFileSync(x.keyFile, "utf8").trim() : ""), w: null, up: false, /** it has taken all that was asked when it opened */ whole: false, first: 0, openedAt: 0, asked: new Map(), subs: new Map(), ids: new Map(), slot: 0, slotAt: 0, wellSince: 0, kept: new Map(), said: [], wait: 200, drops: 0, refused: 0, why: "" }));
 let at = 0, /** since when the line in use is not well */ illAt = 0, changes = 0;
 const well = (l) => l.up && l.whole && now() - l.slotAt < STALE_MS;
-const ask = (l, method, params, name, whole = false) => { const id = nextId++; l.asked.set(id, { name, method, params, whole, at: now() }); l.w.send(JSON.stringify({ jsonrpc: "2.0", id, method, params })); };
+const ask = (l, method, params, name) => { const id = nextId++; l.asked.set(id, { name, method, params, at: now() }); l.w.send(JSON.stringify({ jsonrpc: "2.0", id, method, params })); };
 const askAccount = (l, key) => ask(l, "accountSubscribe", [key, { encoding: "base64", commitment: "processed" }], `a:${key}`), askLogs = (l, key) => ask(l, "logsSubscribe", [{ mentions: [key] }, { commitment: "processed" }], `l:${key}`);
 const drop = (l, name) => { const sub = l.subs.get(name); if (sub === undefined) return; l.subs.delete(name); l.ids.delete(sub); if (l.up) l.w.send(JSON.stringify({ jsonrpc: "2.0", id: nextId++, method: name[0] === "a" ? "accountUnsubscribe" : "logsUnsubscribe", params: [sub] })); };
 function open(l) {
@@ -36,13 +36,13 @@ function open(l) {
   const shut = (why) => { if (over) return; over = true; const good = l.up && now() - l.openedAt > 10_000; l.why = why; l.up = l.whole = false; l.drops++; l.asked.clear(); l.subs.clear(); l.ids.clear(); l.slotAt = 0; w.terminate(); l.wait = good ? 200 : Math.min(l.wait * 2, l.programs ? 15_000 : 5_000); log(`line ${l.name}: ${why}; again in ${l.wait} ms`); setTimeout(() => open(l), l.wait); choose(); };
   l.shut = shut; w.on("error", (e) => shut(`error ${/\d{3}$/.exec(e.message)?.[0] ?? e.code ?? ""}`)); w.on("close", (c) => shut(`closed (${c})`));
   w.on("open", () => { if (over) return; l.up = true; l.openedAt = now(); l.kept.clear(); l.said = []; ask(l, "slotSubscribe", [], "slot");
-    if (l.programs) { for (const x of cfg.accounts) ask(l, "programSubscribe", [x.program, { encoding: "base64", commitment: "processed", filters: [{ dataSize: x.size }] }], `p:${x.program}:${x.size}`); askLogs(l, cfg.logs); } else { for (const k of accounts.keys()) askAccount(l, k); for (const k of logs.keys()) askLogs(l, k); } l.first = l.asked.size; for (const q of l.asked.values()) q.first = q.whole = true; });
+    if (l.programs) { for (const x of cfg.accounts) ask(l, "programSubscribe", [x.program, { encoding: "base64", commitment: "processed", filters: [{ dataSize: x.size }] }], `p:${x.program}:${x.size}`); askLogs(l, cfg.logs); } else { for (const k of accounts.keys()) askAccount(l, k); for (const k of logs.keys()) askLogs(l, k); } l.first = l.asked.size; for (const q of l.asked.values()) q.first = true; });
   w.on("message", (d) => { let j; try { j = JSON.parse(String(d)); } catch { return; } if (over) return;
     if (j.id !== undefined) { const q = l.asked.get(j.id); if (!q) return; const mine = q.first;
-      // no such address (anybody can name one): that says nothing about the line. A line that refuses what it was asked at its opening is ended when another one is well. Else, and for one refused later: asked again, the rest goes on
+      // no such address (anybody can name one): that says nothing about the line. A line that refuses anything else, at its opening or later (it is full, its allowance is used up), is ended when another one is well: whoever was refused would hear nothing. Else it is asked again, the rest goes on
       if (j.error || j.result === undefined) { l.asked.delete(j.id); if (mine && !--l.first) l.whole = true; if (j.error?.code === -32602) return; l.refused++;
-        if (q.whole && lines.some((x) => x !== l && x.wellSince)) { shut(`refused a subscription (${j.error?.code})`); return; }
-        const [kind, key] = [q.name[0], q.name.slice(2)]; setTimeout(() => { if (!over && (l.programs || q.name === "slot" || (kind === "a" ? accounts : logs).has(key))) ask(l, q.method, q.params, q.name, q.whole); }, 1000); return; }
+        if (lines.some((x) => x !== l && x.wellSince)) { shut(`refused a subscription (${j.error?.code})`); return; }
+        const [kind, key] = [q.name[0], q.name.slice(2)]; setTimeout(() => { if (!over && (l.programs || q.name === "slot" || (kind === "a" ? accounts : logs).has(key))) ask(l, q.method, q.params, q.name); }, 1000); return; }
       l.asked.delete(j.id); if (mine && !--l.first) l.whole = true;
       const [kind, key] = [q.name[0], q.name.slice(2)]; l.subs.set(q.name, j.result); l.ids.set(j.result, q.name); if (!l.programs && ((kind === "a" && !accounts.has(key)) || (kind === "l" && !logs.has(key)))) drop(l, q.name); /* (nobody wants it any more) */ choose(); return; }
     const name = l.ids.get(j.params?.subscription), r = j.params?.result; if (!name || !r) return; const used = lines[at] === l;

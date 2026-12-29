@@ -3,11 +3,10 @@
 import concurrent.futures as cf, os, re, subprocess, sys
 D = os.path.dirname(os.path.abspath(__file__)); T = open(f"{D}/line-guard.mjs").read()
 M = [
- ("refused-is-taken", "if (q.whole && lines.some(", "if (false && lines.some("),
+ ("refused-is-taken", "if (lines.some((x) => x !== l && x.wellSince)) {", "if (false) {"),
  ("wrong-address-ends-the-line", "if (j.error?.code === -32602) return; l.refused++;", "l.refused++;"),
- ("later-refusal-ends-the-line", "if (q.whole && lines.some(", "if (lines.some("),
- ("ended-with-no-other-line", "if (q.whole && lines.some((x) => x !== l && x.wellSince)) {", "if (q.whole) {"),
- ("asked-again-as-a-later-one", "ask(l, q.method, q.params, q.name, q.whole); }, 1000)", "ask(l, q.method, q.params, q.name); }, 1000)"),
+ ("later-refusal-is-let-pass", "if (lines.some((x) => x !== l && x.wellSince)) {", "if (mine && lines.some((x) => x !== l && x.wellSince)) {"),
+ ("ended-with-no-other-line", "if (lines.some((x) => x !== l && x.wellSince)) {", "if (true) {"),
  ("slot-not-asked-again", "q.name === \"slot\" || ", ""),
  ("never-asked-again", "if (!over && (l.programs || ", "if (false && (l.programs || "),
  ("open-is-well", "l.up && l.whole && now() - l.slotAt < STALE_MS", "l.up"),

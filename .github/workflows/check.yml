@@ -21,6 +21,8 @@ jobs:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
       - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
         with: { tofu_version: 1.11.5, tofu_wrapper: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 25.6.1 } # the one in the images; an older one counts the time limit of a test for a whole file
       - run: tofu fmt -check -recursive aws
       - run: shellcheck -S warning aws/scripts/*.sh images/devnet-one/smoke.sh images/devnet-one/smoke-saver.sh images/devnet-one/smoke-seat.sh
       - name: the one-command steps (the plan guard, and whole runs against stand-ins)
