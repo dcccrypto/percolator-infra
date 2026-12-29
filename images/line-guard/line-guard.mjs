@@ -18,7 +18,7 @@ const /** a line that brought nothing new for so long is made anew */ DEAD_MS = 
 // ---- what the servers want ----
 /** key -> the subscriptions of all clients to it. Accounts by their address, logs by the address they mention */
 const accounts = new Map(), logs = new Map(), slots = new Set(), clients = new Set(); let nextId = 1;
-/** the slot told last, and the highest one told */ let top = 0, most = 0, from = null;
+/** the slot told last, and the highest one told since the two lines last agreed */ let top = 0, most = 0, from = null;
 const put = (s, method, result) => { const w = s.c.w; if (w.readyState !== 1) return; if (w.bufferedAmount > 32e6) { log("a client does not read: its line is closed"); w.terminate(); return; } if (method === "logsNotification") s.c.busyAt = now(); w.send(JSON.stringify({ jsonrpc: "2.0", method, params: { result, subscription: s.id } })); };
 /** account -> what was told of it: the slot, which line said it, all states told of that slot */ const told = new Map();
 function tellAccount(l, key, r) {
@@ -44,9 +44,10 @@ const drop = (l, name) => { l.out.delete(name); const sub = l.subs.get(name); if
 const wanted = (l, name) => l.programs || name === "slot" || (name[0] === "a" ? accounts : logs).has(name.slice(2));
 function onSlot(l, r) {
   if (r.slot === l.slot) return; const y = other(l), jump = l.slot ? r.slot - l.slot : 0, step = y ? y.slot - l.then : 0, /** it comes back: what waits was said from ahead */ back = l.said && jump < 0; l.slot = r.slot; l.slotAt = l.heardAt = now(); l.wait = 200; l.run++; l.then = y?.slot ?? 0; if (y) y.run = 0;
-  const goes = !!y && y.up && y.slot > 0 && l.run < STILL; l.odd = goes && r.slot > y.slot + NEAR && ((l.odd && r.slot > most + NEAR) || (step > 0 && jump > step + NEAR));
-  l.said = true; if (!l.odd) for (const x of l.held.splice(0)) if (!back && x.slot <= r.slot + NEAR) x.go();
-  if (l.odd || (goes && !y.odd && r.slot <= y.slot)) return; top = r.slot; most = Math.max(most, top); from = l; for (const s of slots) put(s, "slotNotification", r);
+  const goes = !!y && y.up && y.slot > 0 && l.run < STILL; l.odd = goes && r.slot > y.slot + NEAR && ((l.odd && r.slot > most + NEAR) || jump > step + NEAR);
+  // a leap is never believed on its own word, also not when the other one has just not said its next slot yet: only when it is there too or stands still
+  l.said = true; if (!l.odd) for (const x of l.held.splice(0)) if (!back) x.go();
+  if (l.odd || (goes && !y.odd && r.slot <= y.slot)) return; top = r.slot; most = y && Math.abs(top - y.slot) <= NEAR ? top : Math.max(most, top); from = l; for (const s of slots) put(s, "slotNotification", r);
 }
 function open(l) {
   const w = new WebSocket(l.url, { handshakeTimeout: OPEN_MS }); l.w = w; let over = false;
@@ -57,12 +58,12 @@ function open(l) {
   w.on("message", (d) => { let j; try { j = JSON.parse(String(d)); } catch { return; } if (over) return; l.spoke = true;
     if (j.id !== undefined) { const q = l.asked.get(j.id); if (!q) return; l.asked.delete(j.id);
       // refused. No such address (anybody can name one): never again. Anything else (the line is full, its allowance is used up): asked again; what the other line says of it goes through meanwhile
-      if (j.error || j.result === undefined) { if (j.error?.code === -32602) return; l.refused++; l.out.add(q.name); setTimeout(() => { if (over) return; if (wanted(l, q.name)) ask(l, q.method, q.params, q.name); else l.out.delete(q.name); }, AGAIN_MS); return; }
+      if (j.error || j.result === undefined) { if (j.error?.code === -32602) return; l.refused++; l.out.add(q.name); setTimeout(() => { if (over) return; if (wanted(l, q.name)) ask(l, q.method, q.params, q.name); }, AGAIN_MS); return; }
       l.out.delete(q.name); l.subs.set(q.name, j.result); l.ids.set(j.result, q.name); if (!wanted(l, q.name)) drop(l, q.name); return; }
     const name = l.ids.get(j.params?.subscription), r = j.params?.result; if (!name || !r) return; if (name === "slot") { onSlot(l, r); return; }
     l.heardAt = now(); const slot = r.context.slot, go = () => { if (name[0] === "l") tellLogs(l.programs ? "" : name.slice(2), r); else if (name[0] === "a") tellAccount(l, name.slice(2), r); else tellAccount(l, r.value.pubkey, { context: r.context, value: r.value.account }); };
     // far ahead, from a line that runs ahead or has not said its slot yet: it waits for that. Told, it would make the other line's true news look old; thrown away, it would be missing should this line be the right one
-    if ((l.odd || !l.said) && slot > most + NEAR) { l.held.push({ slot, go }); if (l.held.length > 5000) l.held.shift(); return; } go(); });
+    if ((l.odd || !l.said) && slot > most + NEAR) { l.held.push({ go }); if (l.held.length > 5000) l.held.shift(); return; } go(); });
 }
 setInterval(() => { for (const l of lines) if (l.up && (now() - Math.max(l.heardAt, l.openedAt) > DEAD_MS || (!l.spoke && now() - l.openedAt > FIRST_MS))) l.shut("no news"); }, 250);
 setInterval(() => { for (const l of lines) if (l.w?.readyState === 1) l.w.ping(); }, 15_000);
