@@ -500,13 +500,23 @@ def sync(root):
     if other:
         raise Refused(f"the checkout has other changes: {', '.join(other)}")
     git(root, "fetch", "-q", "origin", "main")
-    keep = {p: (root / p).read_text() for p in dirty}
-    merged = {p: merge(root, p, ours) for p, ours in keep.items()}  # refused here: nothing has moved
+    # a commit made here would be left behind by the move to main: its settings are kept like an uncommitted change, anything else stops the step
+    base = git(root, "merge-base", "HEAD", "origin/main").strip()
+    own = git(root, "diff", "--name-only", base, "HEAD").splitlines()
+    if own:
+        head = git(root, "rev-parse", "--short", "HEAD").strip()
+        said = f"the checkout has a commit that is not on main ({head})"
+        other = [p for p in own if p not in (TF, MANIFEST)]
+        if other:
+            raise Refused(f"{said}, changing {', '.join(other)}: a step would drop it")
+        say(f"{said}: its {', '.join(own)} is kept, as an uncommitted change; record it on main by a pull request")
+    keep = {p: (root / p).read_text() for p in dict.fromkeys(dirty + own)}
+    merged = {p: merge(root, p, ours, base) for p, ours in keep.items()}  # refused here: nothing has moved
     if keep:
         (root / SAVED).write_text(json.dumps(keep))  # what was applied, on disk while the files are away
     try:
-        if keep:
-            git(root, "checkout", "-q", "--", *keep)
+        if dirty:
+            git(root, "checkout", "-q", "--", *dirty)
         git(root, "checkout", "-q", "--detach", "origin/main")
     except Failed:
         merged = keep
@@ -517,11 +527,11 @@ def sync(root):
         (root / SAVED).unlink(missing_ok=True)
 
 
-def merge(root, p, ours):
+def merge(root, p, ours, since):
     """what the file says after the checkout moves to origin/main: main's, with what was applied here"""
     if p == MANIFEST:  # one writer (the switch); what was applied wins
         return ours
-    base, theirs = git(root, "show", f"HEAD:{p}"), git(root, "show", f"origin/main:{p}")
+    base, theirs = git(root, "show", f"{since}:{p}"), git(root, "show", f"origin/main:{p}")
     mine, was, main = (set(x.splitlines()) for x in (ours, base, theirs))
     if mine - was <= main and not (was - mine) & main:
         return theirs  # main records everything that was applied here (and may say more)

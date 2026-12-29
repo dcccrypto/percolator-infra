@@ -627,6 +627,27 @@ class Steps(unittest.TestCase):
             code, out = self.step("price-live", "a")
             self.assertEqual((code, len(self.applies()), self.tf()), (2, n, before), out)
 
+    def test_settings_committed_in_the_checkout_are_not_dropped(self):
+        self.assertEqual(self.step("seats-image", NEW)[0], 0)
+        self.git(self.root, "commit", "-qam", "applied")  # as on 29 Dec: recorded here and not yet on main
+        (self.origin / "later.txt").write_text("x\n")
+        self.git(self.origin, "add", ".")
+        self.git(self.origin, "commit", "-qm", "main moves")
+        code, out = self.step("price-live", "a")
+        self.assertEqual(code, 0, out)
+        self.assertIn(NEW, self.tf())
+        self.assertIn("live = true", self.tf())
+        self.assertIn("a commit that is not on main", out)
+
+    def test_another_file_committed_in_the_checkout_stops_the_step_by_name(self):
+        (self.root / "local-note.txt").write_text("mine\n")
+        self.git(self.root, "add", "local-note.txt")
+        self.git(self.root, "commit", "-qm", "local")
+        code, out = self.step("seats-image", NEW)
+        self.assertEqual((code, self.applies()), (2, []), out)
+        self.assertIn("local-note.txt", out)
+        self.assertIn("a commit that is not on main", out)
+
     def test_back_of_an_image_for_seats_that_had_none_of_their_own(self):
         plain = TFVARS.replace(f', image = "{IMG}{OLD}" }}', " }")
         (self.origin / "aws/devnet/devnet.tfvars").write_text(plain)
