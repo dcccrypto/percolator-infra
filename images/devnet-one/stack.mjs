@@ -287,9 +287,11 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
       return health;
     };
     part("saver", "saver", keyedFirst("saver", "SAVER_RPC_URL"), nodes("SAVER_NODES"), { LEAN_KEYPAIR: k.keyFile, LEAN_RPC_PER_MIN: env.LEAN_RPC_PER_MIN ?? "240", LEAN_FEE_MAX: env.LEAN_FEE_MAX ?? "100000", LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" });
-    // Besides its free nodes the outsider reads through this task's gateway, which has the keyed node and completes its lists (as on the Mac): on
-    // 28 Dec the free ones answered no list and it saw nothing for 8 hours. The saver does not: the two share as little as they can (keeper#612).
-    outsiderHealth = part("outsider", "outsider", keyedFirst("outsider", "OUTSIDER_RPC_URL"), nodes("OUTSIDER_NODES"), { LEAN_WATCH_KEYS: need("KEEPER_KEYS"), LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" }, [gw("outsider")]);
+    // The outsider asks a keyed node itself too (its own, else the saver's): from AWS the free ones refuse lists (429), and this task's gateway asks
+    // the paid node for a list only after a free one has given one, so it saw nothing (29 Dec). Without a keyed node it reads through the gateway.
+    const own = keyedFirst("outsider", "OUTSIDER_RPC_URL"), keyed = own ?? keyedFirst("outsider", "SAVER_RPC_URL"), free = nodes("OUTSIDER_NODES");
+    if (!own && free.length < 2) throw new Error("the outsider needs at least two nodes");
+    outsiderHealth = part("outsider", "outsider", keyed, free, { LEAN_WATCH_KEYS: need("KEEPER_KEYS"), LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" }, keyed ? [] : [gw("outsider")]);
   } else {
     const k = signer("keeper", "KEEPER_KEYPAIR", "KEEPER_PUBKEY");
     specs.push({
