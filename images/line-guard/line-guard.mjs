@@ -43,10 +43,11 @@ const askAccount = (l, key) => ask(l, "accountSubscribe", [key, { encoding: "bas
 const drop = (l, name) => { l.out.delete(name); const sub = l.subs.get(name); if (sub === undefined) return; l.subs.delete(name); l.ids.delete(sub); if (l.up) l.w.send(JSON.stringify({ jsonrpc: "2.0", id: nextId++, method: name[0] === "a" ? "accountUnsubscribe" : "logsUnsubscribe", params: [sub] })); };
 const wanted = (l, name) => l.programs || name === "slot" || (name[0] === "a" ? accounts : logs).has(name.slice(2));
 function onSlot(l, r) {
-  if (r.slot === l.slot) return; const y = other(l), jump = l.slot ? r.slot - l.slot : 0, step = y ? y.slot - l.then : 0, /** it comes back: what waits was said from ahead */ back = l.said && jump < 0; l.slot = r.slot; l.slotAt = l.heardAt = now(); l.wait = 200; l.run++; l.then = y?.slot ?? 0; if (y) y.run = 0;
+  if (r.slot === l.slot) return; const y = other(l), jump = l.slot ? r.slot - l.slot : 0, step = y ? y.slot - l.then : 0, was = l.odd; l.slot = r.slot; l.slotAt = l.heardAt = now(); l.wait = 200; l.run++; l.then = y?.slot ?? 0; if (y) y.run = 0;
   const goes = !!y && y.up && y.slot > 0 && l.run < STILL; l.odd = goes && r.slot > Math.max(y.slot, most) + NEAR && (l.odd || jump > step + NEAR);
   // ahead is only what is ahead of all that was believed so far: a line that comes back on time is not, though the other one has just fallen behind. A leap is never believed on its own word, also not when the other one has just not said its next slot yet: only when it is there too or stands still
-  l.said = true; if (!l.odd) for (const x of l.held.splice(0)) if (!back) x.go();
+  // What waited is told when this line was the right one: the other one is gone or stands still. Did the two only meet again, then this one was wrong, and the other one has told all of it
+  l.said = true; if (!l.odd) { const all = l.held.splice(0); if (!was || !goes) for (const x of all) x.go(); }
   if (l.odd || (goes && !y.odd && r.slot <= y.slot)) return; top = r.slot; most = y && Math.abs(top - y.slot) <= NEAR ? top : Math.max(most, top); from = l; for (const s of slots) put(s, "slotNotification", r);
 }
 function open(l) {
