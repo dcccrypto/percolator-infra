@@ -14,7 +14,7 @@ import { squads as S } from "../../lib/squads.mjs";
 import * as Change from "../lib/change.mjs";
 import { Ringer, idOf, writeJson } from "../lib/ring.mjs";
 import { TOKEN, checkVault } from "../lib/vault.mjs";
-import { loadPlug, makeWatcher } from "../watch.mjs";
+import { beat, loadPlug, makeWatcher } from "../watch.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "alarms-"));
 const plug = () => { const rung = []; return { rung, ring: async (a) => (rung.push(a), null) }; };
@@ -177,6 +177,13 @@ test("two ways to a phone: one that fails does not stop the other, and is report
   assert.deepEqual(way.broken().map((b) => b.name), ["dead.mjs"]);
 });
 
+test("the heartbeat goes to every dead-man's switch that is named, also when one is away", async () => {
+  const got = [], server = createServer((q, res) => { got.push(q.url); res.end("ok"); });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const at = `http://127.0.0.1:${server.address().port}`;
+  try { await beat(tmp(), 1, `${at}/one http://127.0.0.1:1/away ${at}/two`); assert.deepEqual(got.sort(), ["/one", "/two"]); } finally { server.closeAllConnections(); server.close(); }
+});
+
 // ---------- what the phone says ----------
 async function fake({ program, own, vault, token, slot }) {
   const s = createServer((q, res) => { let body = ""; q.on("data", (x) => { body += x; }); q.on("end", () => {
@@ -219,4 +226,61 @@ test("a proposal whose program stands in a lookup table is not told as a call of
   const told = Change.describe(data, {});
   assert.match(told, /lookup table/);
   assert.doesNotMatch(told, /undefined/);
+});
+
+// ---------- what a second look at these repairs showed ----------
+test("a service that never says whether it was answered holds up one pass once, not once for every ring", async () => {
+  const dir = tmp();
+  writeFileSync(join(dir, "mute.mjs"), `export default () => ({ async ring() { return "r"; }, answered: () => new Promise(() => {}) });\n`);
+  const way = await loadPlug({ plug: ["mute.mjs"] }, dir, { waitMs: 100 }), from = Date.now();
+  for (let i = 0; i < 30; i++) await way.answered(["r"]);
+  assert.ok(Date.now() - from < 2000, `${Date.now() - from} ms`);
+});
+
+test("three hundred exchanges of strangers cost a few questions, not three hundred, and ours is still judged", async () => {
+  const program = K().toBase58(), own = new Map(), vaults = new Map();
+  const exchange = (held) => {
+    const key = K().toBase58(), vault = K(), mint = K(), d = blank(C.core.DEX_SIZE, C.core.MAGIC.DEX), t = Buffer.alloc(165);
+    mint.toBuffer().copy(d, 8); vault.toBuffer().copy(d, 40); d[5] = 6; mint.toBuffer().copy(t, 0); vault.toBuffer().copy(t, 32); t.writeBigUInt64LE(held, 64); t[108] = 1;
+    own.set(key, d); vaults.set(vault.toBase58(), t);
+    return key;
+  };
+  for (let i = 0; i < 300; i++) exchange(0n);
+  const ours = exchange(9n), p = blank(C.core.PORTFOLIO_SIZE, C.core.MAGIC.PORTFOLIO);
+  new PublicKey(ours).toBuffer().copy(p, 8); p.writeBigUInt64LE(10n, 104); own.set(K().toBase58(), p);
+  let calls = 0;
+  const acc = (k) => (vaults.has(k) ? { owner: TOKEN, data: vaults.get(k) } : own.has(k) ? { owner: program, data: own.get(k) } : null);
+  const node = { host: "made-up", accounts: async (keys) => { let n = 0; for (let i = 0; i < keys.length; i += 100) n++; calls += n; return { slot: 1, list: keys.map(acc) }; }, owned: async () => ({ slot: 1, list: [...own.keys()].map((pubkey) => ({ pubkey, ...acc(pubkey) })) }) };
+  const { findings } = await checkVault(node, { core: program, dexes: [ours] }, {}, { waitMs: 1, gapMs: 0 });
+  assert.deepEqual(findings.map((f) => f.key), [`vault:short:${ours}`]);
+  assert.ok(calls <= 15, `${calls} questions for three looks`);
+});
+
+test("what was answered, went away and came back rings again", async () => {
+  const p = plug(), dir = tmp(), r = new Ringer({ dir, plug: p });
+  const x = { key: "changed:x:1", group: "role", title: "Changed: x", text: "x" }, y = { key: "changed:y:1", group: "role", title: "Changed: y", text: "y" };
+  await r.pass([x, y], { now: 0 });
+  writeJson(join(dir, "answers", `${p.rung[0].id}.json`), { by: "K" });
+  await r.pass([x, y], { now: 1000 });
+  await r.pass([x], { now: 2000 });
+  await r.pass([x, y], { now: 3000 });
+  assert.equal(p.rung.length, 2);
+});
+
+test("ours is told first, however many of a stranger's join the same kind after it", async () => {
+  const p = plug(), r = new Ringer({ dir: tmp(), plug: p }), mine = { key: "vault:gone:m", group: "vault-sight", title: "gone", text: "our exchange is not there", ours: true };
+  const theirs = Array.from({ length: 9 }, (_, i) => ({ key: `vault:unsure:${i}`, group: "vault-sight", title: "cannot tell", text: `stranger ${i}`, what: `s${i}` }));
+  await r.pass([mine], { now: 0 });
+  await r.pass([mine, ...theirs], { now: 1000 });
+  assert.match(p.rung[1].text, /our exchange is not there/);
+});
+
+test("accounts asked in several questions say the oldest and the newest slot they were read at", async () => {
+  let slot = 0;
+  const server = createServer((q, res) => { let body = ""; q.on("data", (x) => { body += x; }); q.on("end", () => { res.end(JSON.stringify({ result: { context: { slot: ++slot }, value: JSON.parse(body).params[0].map(() => null) } })); }); });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  try {
+    const { Node } = await import("../lib/rpc.mjs"), r = await new Node(`http://127.0.0.1:${server.address().port}`).accounts(Array.from({ length: 150 }, () => K().toBase58()));
+    assert.deepEqual([r.slot, r.latest], [1, 2]);
+  } finally { server.closeAllConnections(); server.close(); }
 });

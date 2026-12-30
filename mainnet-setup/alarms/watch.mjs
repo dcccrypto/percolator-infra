@@ -47,11 +47,12 @@ export async function loadPlug(cfg, dir, { waitMs = 30_000 } = {}) {
 }
 export const brokenWays = (way) => (way.broken?.() ?? []).map((w) => ({ key: `way:${w.name}`, group: "way", title: "One way to a phone is broken", what: w.name, step: "try that service; until it works only the other way rings.", text: `${w.name} did not ring ${w.fails} times in a row. The watcher's log says why.` }));
 
-/** the heartbeat: a file always, and an address of a dead-man's switch when one is set (its key is in it, so it is never printed) */
-export async function beat(dir, now, url = process.env.ALARM_BEAT_URL) {
+/** the heartbeat: a file always, and the addresses of dead-man's switches when some are set (their keys are in them, so they are never printed) */
+export async function beat(dir, now, urls = process.env.ALARM_BEAT_URL) {
   writeJson(join(dir, "beat.json"), { at: now });
-  if (!url) return;
-  try { const r = await fetch(url, { signal: AbortSignal.timeout(10_000) }); if (!r.ok) console.error(`the dead-man's switch answered ${r.status}`); } catch (e) { console.error(`the dead-man's switch did not answer: ${e.cause?.code ?? e.name}`); }
+  await Promise.all((urls ?? "").split(/\s+/).filter(Boolean).map(async (url, i) => {
+    try { const r = await fetch(url, { signal: AbortSignal.timeout(10_000) }); if (!r.ok) console.error(`dead-man's switch ${i + 1} answered ${r.status}`); } catch (e) { console.error(`dead-man's switch ${i + 1} did not answer: ${e.cause?.code ?? e.name}`); }
+  }));
 }
 
 export async function makeWatcher({ dir, urls, plug, check = {}, blindAfter = 3, maxBehind = 150, checkMs = 40_000 }) {

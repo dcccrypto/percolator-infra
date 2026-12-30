@@ -17,7 +17,7 @@ On a computer that is not the one that runs the robots. Node 22, `npm ci` in `ma
 export ALARM_NODE_1=...  ALARM_NODE_2=...          # two providers; their keys stay in the environment
 node alarms/record.mjs --plan ~/setup/plan.json --dir ~/alarms    # once; read the output against the set-up sheet
 node alarms/watch.mjs --dir ~/alarms               # every minute, for good (a service that restarts it)
-ALARM_BEAT_URL=...                                 # optional: a dead-man's switch at another company
+ALARM_BEAT_URL="URL URL"                           # optional: dead-man's switches at other companies (two, so that one away silences nothing)
 node alarms/deadman.mjs --dir ~/deadman --beat ~/alarms/beat.json --plug WAY.mjs[,WAY.mjs]   # the same job from here or another computer
 node alarms/answer.mjs ID --state ~/alarms --by NAME
 touch ~/alarms/drill                               # a test ring: fire it and see the phone ring
