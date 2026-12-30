@@ -109,10 +109,10 @@ export function watchWork({ keeperHealth, pusherHealth, keeperFaultMs = 600_000,
 const readJson = (path) => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } };
 
 /** The saver: its health file is written every 2 s by a timer, so the file alone does not show that it works; `sinceLookMs` does (keeper#612). */
-export const saverAlive = (path, stuckMs = 60_000) => (p) => {
+export const saverAlive = (path) => (p) => {
   if (!fileFresh(path, 60_000)(p)) return false;
   const h = readJson(path);
-  return !h || Date.parse(h.writtenAt) < p.startedAt || Date.now() - p.startedAt < 120_000 || !(h.health?.sinceLookMs >= stuckMs);
+  return !h || Date.parse(h.writtenAt) < p.startedAt || Date.now() - p.startedAt < 120_000 || !(h.health?.sinceLookMs >= 60_000);
 };
 
 /** A price seat: a robot that stops counting is silent until the other home dies, so it is said while both still work. */
@@ -240,7 +240,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     name: "gateway", uid: UID.gateway, cmd: [node, join(app, "gateway/gateway.mjs")], cwd: app, stopPhase: 3,
     env: sentry("gateway", "gateway\\.mjs$", {
       ...base, GW_PORT: gwPort, GW_UPSTREAMS: need("GW_UPSTREAMS"), GW_RATE: env.GW_RATE ?? "1.9", GW_METHOD_RATE: env.GW_METHOD_RATE ?? "40", GW_BURST_CAP: "20", GW_GPA_RATE: "0.4",
-      GW_INFLIGHT: "24", GW_SOCKETS: "16", GW_DEADLINE_MS: "30000", GW_ACCT_MAX: "600", GW_SEND_FAILOVER: "1", GW_LABEL_RATES: seat ? "orders=30,pushfeed=6" : "keeper=20,indexer=8,pusher=8,pushfeed=6,outsider=8,helper=4", ...keyed,
+      GW_INFLIGHT: "24", GW_SOCKETS: "16", GW_DEADLINE_MS: "30000", GW_ACCT_MAX: "600", GW_SEND_FAILOVER: "1", GW_LABEL_RATES: seat ? "orders=30,pushfeed=6" : "keeper=20,indexer=8,pusher=8,pushfeed=6,outsider=8", ...keyed,
     }),
     ready: httpOk(`http://127.0.0.1:${gwPort}/health`, (_b, s) => s === 200), alive: httpOk(`http://127.0.0.1:${gwPort}/health`, (_b, s) => s === 200),
     graceMs: 30_000, everyMs: 15_000, failures: 4,
@@ -297,20 +297,23 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     if (!own && free.length < 2) throw new Error("the outsider needs at least two nodes");
     outsiderHealth = part("outsider", "outsider", keyed, free, { LEAN_WATCH_KEYS: need("KEEPER_KEYS"), LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" }, keyed ? [] : [gw("outsider")]);
     if (helper) {
-      // The helper lives off lists, which the free nodes refuse from AWS, so it reads through the task's gateway (as the Mac's does), at its own
-      // budget there; the saver has nodes of its own, so nothing here takes anything from it. It signs only when LIVE and HELPER_LIVE both say so.
+      // The helper lives off lists. From AWS the free nodes refuse them (429), and this task's gateway asks the paid node for a list only after a
+      // free one has given one: so, like the outsider, it asks the keyed node itself. That node's lists can miss accounts; the keeper keeps what it
+      // has seen until a read by address says that it is gone, so a miss only delays. It signs only when LIVE and HELPER_LIVE both say so.
       // Two helpers do the same work; the programs take the first. Its key is its own: not the saver's, not one that another keeper signs with.
-      const h = signer("helper", "HELPER_KEYPAIR", "HELPER_PUBKEY");
+      const h = signer("helper", "HELPER_KEYPAIR", "HELPER_PUBKEY"), url = keyedFirst("helper", "SAVER_RPC_URL");
+      if (!url) throw new Error("the helper needs the keyed node (SAVER_RPC_URL): from AWS the free ones refuse lists");
       const health = join(state("helper"), "health.json"), signs = live.length > 0 && env.HELPER_LIVE?.trim() === "on";
       specs.push({
-        name: "helper", uid: UID.helper, cwd: join(app, "saver"), after: ["gateway"], stopPhase: 0, stopMs: 10_000,
-        cmd: [node, "--import", "tsx/esm", "src/lean-keeper.ts", ...(signs ? live : [])],
+        name: "helper", uid: UID.helper, cwd: join(app, "saver"), stopPhase: 0, stopMs: 10_000,
+        cmd: [node, "--import", `file://${join(app, "sup/env-from-file.mjs")}`, "--import", "tsx/esm", "src/lean-keeper.ts", ...(signs ? live : [])],
         env: sentry("helper", "lean-keeper\\.ts$", {
           ...base, LEAN_KEEPER: "helper", LEAN_CLUSTER: "devnet", LEAN_STACK_MANIFEST: manifestFile, LEAN_KEYPAIR: h.keyFile, LEAN_HEALTH_FILE: health,
-          LEAN_RPC_URL: gw("helper"), LEAN_RPC_FALLBACKS: nodes("HELPER_NODES").join(",") || "off", LEAN_RPC_PER_MIN: env.HELPER_RPC_PER_MIN ?? "120",
+          LEAN_RPC_URL_SECRET_FILE: url, LEAN_RPC_FALLBACKS: nodes("HELPER_NODES").join(",") || "off", LEAN_RPC_PER_MIN: env.HELPER_RPC_PER_MIN ?? "120",
         }),
-        // a round of its own takes longer than a saver's look: five minutes without one is stuck
-        refused: h.refused, alive: saverAlive(health, 300_000), graceMs: 180_000, everyMs: 15_000, failures: 3,
+        // the keeper begins a worker anew after a minute without a look, so only a process that writes nothing can be told from here; a blind one
+        // shows as a quiet keeper
+        refused: h.refused, alive: fileFresh(health, 300_000), graceMs: 180_000, everyMs: 15_000, failures: 3,
       });
     }
   } else {

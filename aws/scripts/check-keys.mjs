@@ -25,8 +25,8 @@ for (const name of ["keeper-keypair", "pusher-keypair", "pushfeed-keypair", "sea
   if (!existsSync(path)) continue;
   const text = readFileSync(path, "utf8").trim();
   const allowed = name.startsWith("seat-") ? new Set([...deny].filter((a) => !takesOver.includes(a))) : deny;
-  // the helper is a second one beside the Mac's: a key that another keeper signs with (watch_pubkeys) is refused too
-  const why = refusal(text, { deny: name === "helper-keypair" ? new Set([...allowed, ...others]) : allowed, admin, others: used });
+  // a key that another keeper signs with (watch_pubkeys) is refused for every process of the main task
+  const why = refusal(text, { deny: name.startsWith("seat-") ? allowed : new Set([...allowed, ...others]), admin, others: used });
   if (why) { console.error(`${name} refused: ${why}`); bad++; } else { used.push(pubkeyOf(text)); console.log(`${name}: ${pubkeyOf(text)} ok`); }
 }
 process.exit(bad ? 1 : 0);

@@ -656,8 +656,8 @@ run "a_helper_has_its_own_parameter_and_starts_dry" {
     error_message = "the signing AWS saver is watched too, a dry helper is not"
   }
   assert {
-    condition     = length(aws_cloudwatch_metric_alarm.quiet) == 1 && aws_cloudwatch_metric_alarm.quiet[0].metric_name == "quiet_keepers" && aws_cloudwatch_log_metric_filter.quiet[0].pattern == "\"KEEPER-QUIET\""
-    error_message = "a quiet keeper reaches the alarm mail"
+    condition     = length(aws_cloudwatch_metric_alarm.quiet) == 2 && alltrue([for r in ["saver", "helper"] : aws_cloudwatch_metric_alarm.quiet[r].metric_name == "quiet_${r}s" && aws_cloudwatch_log_metric_filter.quiet[r].pattern == "\"KEEPER-QUIET ${r} \""])
+    error_message = "a quiet keeper reaches the alarm mail, and each kind has an alarm of its own"
   }
 }
 run "refuses_the_savers_key_for_the_helper" {
@@ -701,6 +701,34 @@ run "refuses_to_watch_one_keeper_twice" {
   variables {
     keeper        = "saver"
     quiet_keepers = "saver:mac=E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd"
+  }
+  expect_failures = [terraform_data.ready]
+}
+run "refuses_a_helper_without_the_keyed_node" {
+  command = plan
+  variables {
+    keeper           = "saver"
+    saver_keyed_node = false
+    saver_nodes      = ["https://api.devnet.solana.com", "https://a.example.org", "https://b.example.org"]
+    helper           = true
+    helper_pubkey    = "7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2"
+  }
+  expect_failures = [terraform_data.helper_ready]
+}
+run "refuses_the_macs_saver_key_for_the_saver" {
+  command = plan
+  variables {
+    keeper        = "saver"
+    watch_pubkeys = ["HzXi7byo6QtTGPcf4bHCb6qaP5GiVfm5sanKxCcRf912"]
+    keeper_pubkey = "HzXi7byo6QtTGPcf4bHCb6qaP5GiVfm5sanKxCcRf912"
+  }
+  expect_failures = [terraform_data.ready]
+}
+run "refuses_the_price_guardians_key_for_the_saver" {
+  command = plan
+  variables {
+    keeper        = "saver"
+    keeper_pubkey = "892uruNC3UBK4qsztj5nKcD8HFh7HujYUbz8iBYvGQkJ"
   }
   expect_failures = [terraform_data.ready]
 }

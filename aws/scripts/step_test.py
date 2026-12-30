@@ -82,7 +82,7 @@ elif cmd == "show":
             if has(o, "HELPER") != has(n, "HELPER"):
                 add("aws_iam_role_policy.exec", ["update"]); add("terraform_data.helper_ready[0]", ["create"] if has(n, "HELPER") else ["delete"])
             watched = lambda x, alarm: has(x, "QUIET_KEEPERS") and (x["run"] or not alarm)
-            for address, alarm in (("aws_cloudwatch_log_metric_filter.quiet[0]", False), ("aws_cloudwatch_metric_alarm.quiet[0]", True)):
+            for address, alarm in ((f'aws_cloudwatch_{a}.quiet["{r}"]', a == "metric_alarm") for a in ("log_metric_filter", "metric_alarm") for r in ("saver", "helper")):
                 if watched(o, alarm) != watched(n, alarm): add(address, ["create"] if watched(n, alarm) else ["delete"])
         if replaced or o["run"] != n["run"]:
             b = {"desired_count": int(o["run"]), "wait_for_steady_state": o["run"], "task_definition": "x"}
@@ -167,7 +167,7 @@ else:
         print("[]"); sys.exit(0)
     if u == "stack":
         lines = [f'[saver] {{"keeper":"saver","mode":"{"live" if s["env"]["LIVE"] == "on" else "dry"}","looks":3}}', '[outsider] {"keeper":"outsider"}']
-        if s["env"].get("HELPER"): lines.append(f'[helper] {{"keeper":"helper","mode":"{"live" if s["env"]["LIVE"] == "on" and s["env"]["HELPER_LIVE"] == "on" else "dry"}","looks":3}}')
+        if s["env"].get("HELPER"): lines.append(f'[helper] {{"keeper":"helper","mode":"{"live" if s["env"]["LIVE"] == "on" and s["env"]["HELPER_LIVE"] == "on" else "dry"}","looks":3,"markets":{os.environ.get("FAKE_HELPER_MARKETS", "64")}}}')
         if not os.environ.get("FAKE_NO_INDEXER"): lines.append("[indexer] 2026-12-29T00:00:00Z lean *** on http://127.0.0.1:8791  coreRules rewrite-v1")  # as AWS writes it: the word is in its rpc path, so it masks it
     else:
         idx = {"a": 1, "b": 2}[u]
@@ -462,6 +462,11 @@ class Steps(unittest.TestCase):
             code, out = self.step(*args)
             self.assertEqual((code, self.applies(), self.tf()), (2, [], TFVARS), out)
             self.assertIn(said, out)
+
+    def test_a_helper_that_sees_no_market_does_not_pass(self):
+        code, out = self.step("helper-on", self.HELPER, FAKE_PARAMETER="1", FAKE_HELPER_MARKETS="0")
+        self.assertEqual(code, 3, out)
+        self.assertIn("Way back", out)
 
     def test_no_live_helper_on_a_task_that_signs_nothing(self):
         self.assertEqual(self.step("helper-on", self.HELPER, FAKE_PARAMETER="1")[0], 0)

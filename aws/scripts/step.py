@@ -311,7 +311,8 @@ def run_rules(seat):
     keys = ("desired_count", "wait_for_steady_state")
     if seat is None:
         return {"aws_ecs_service.stack": {"kind": "service", "keys": keys}, "terraform_data.ready": {"kind": "data"},
-                **{f"aws_cloudwatch_metric_alarm.{n}[0]": {"kind": "alarm"} for n in ("down", "memory", "quiet")}}
+                **{f"aws_cloudwatch_metric_alarm.{n}[0]": {"kind": "alarm"} for n in ("down", "memory")},
+                **{f'aws_cloudwatch_metric_alarm.quiet["{r}"]': {"kind": "alarm"} for r in ("saver", "helper")}}
     return {f"aws_ecs_service.seat_{seat}[0]": {"kind": "service", "keys": keys}, f'terraform_data.seats_ready["{seat}"]': {"kind": "data"},
             **{f'aws_cloudwatch_metric_alarm.{n}["{seat}"]': {"kind": "alarm"} for n in ("seat_down", "seat_process")}}
 
@@ -370,7 +371,8 @@ def build(name, args, tf):
         new = top_put(top_put(tf, "helper", "true"), "helper_pubkey", f'"{args[0]}"')
         rules = main_rules(env=dict.fromkeys(HELPER_ENV), secrets=("HELPER_KEYPAIR",))
         rules.update({"aws_iam_role_policy.exec": {"kind": "data"}, "terraform_data.helper_ready[0]": {"kind": "alarm"}})  # alarm: made or removed, never changed
-        checks = [(None, [SAVER, r'"keeper":"helper","mode":"dry"'], {"env": {"HELPER": "on", "HELPER_LIVE": "off"}})]
+        # (markets that it sees, not only that it started: one whose lists are refused runs and says markets 0)
+        checks = [(None, [SAVER, r'"keeper":"helper","mode":"dry",[^\n]*"markets":[1-9]'], {"env": {"HELPER": "on", "HELPER_LIVE": "off"}})]
     elif name == "helper-live":
         if not re.search(r"(?m)^helper[ \t]*=[ \t]*true\b", tf):
             raise Refused("there is no helper yet: helper-on first")
@@ -384,7 +386,7 @@ def build(name, args, tf):
             raise Refused("name the keepers elsewhere, each as role:name=address (role saver or helper)")
         new = top_put(tf, "quiet_keepers", f'"{",".join(args)}"')
         rules = main_rules(env=dict(QUIET_FOLLOWS))
-        rules.update({a: {"kind": "alarm"} for a in ("aws_cloudwatch_log_metric_filter.quiet[0]", "aws_cloudwatch_metric_alarm.quiet[0]")})
+        rules.update({f'aws_cloudwatch_{a}.quiet["{r}"]': {"kind": "alarm"} for a in ("log_metric_filter", "metric_alarm") for r in ("saver", "helper")})
         checks = [(None, [SAVER], {})]
     elif name == "manifest":
         new = tf

@@ -1,6 +1,6 @@
 // Which keeper has gone quiet? Two keepers of one kind cover each other, so a dead one is noticed by nobody until the other dies too. This asks the
-// chain, not the keeper: the time of the newest transaction that names its address. Used inside the AWS task (stack.mjs) and from outside
-// (aws/watch). Public addresses only. A transfer TO the address counts as a sign of life too: after funding one, look again an age later.
+// chain, not the keeper: the time of the newest transaction that succeeded and whose fee the address paid. Somebody else's transfer to it, and its own
+// failed ones, are no sign of life. Used inside the AWS task (stack.mjs) and from outside (aws/watch). Public addresses only.
 
 /** a keeper is quiet after this many seconds without a transaction while another of its kind has one younger than half of it */
 export const QUIET_SEC = { saver: 600, helper: 1800 };
@@ -18,14 +18,26 @@ export function parseKeepers(text) {
   return out;
 }
 
-/** -> the time in seconds of the newest transaction that names the address, or null if the node knows none */
+/** how many of the newest transactions that name the address are listed, and of those that succeeded how many are opened to see who paid */
+const LISTED = 20, OPENED = 5;
+
+/** -> the time in seconds of the newest successful transaction that the address paid for, or null if there is none among the newest */
 export async function lastSeen(rpc, pubkey, timeoutMs = 15_000) {
-  const r = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(timeoutMs),
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "getSignaturesForAddress", params: [pubkey, { limit: 1, commitment: "confirmed" }] }) });
-  if (!r.ok) throw new Error(`status ${r.status}`);
-  const j = await r.json();
-  if (!Array.isArray(j.result)) throw new Error(String(j.error?.message ?? "no answer").slice(0, 120));
-  return j.result[0]?.blockTime ?? null;
+  const call = async (method, params) => {
+    const r = await fetch(rpc, { method: "POST", headers: { "content-type": "application/json" }, signal: AbortSignal.timeout(timeoutMs),
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    if (!r.ok) throw new Error(`status ${r.status}`);
+    const j = await r.json();
+    if (j.result === undefined) throw new Error(String(j.error?.message ?? "no answer").slice(0, 120));
+    return j.result;
+  };
+  const list = await call("getSignaturesForAddress", [pubkey, { limit: LISTED, commitment: "confirmed" }]);
+  if (!Array.isArray(list)) throw new Error("no list of transactions");
+  for (const s of list.filter((x) => x.err === null).slice(0, OPENED)) {
+    const tx = await call("getTransaction", [s.signature, { encoding: "json", commitment: "confirmed", maxSupportedTransactionVersion: 0 }]);
+    if (tx?.transaction?.message?.accountKeys?.[0] === pubkey) return s.blockTime ?? null;
+  }
+  return null;
 }
 
 /**

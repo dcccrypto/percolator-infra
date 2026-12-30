@@ -2,12 +2,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { judgeQuiet, parseKeepers, quietWatch } from "./quiet.mjs";
-import { base58, buildStack, saverAlive } from "./stack.mjs";
+import { judgeQuiet, lastSeen, parseKeepers, quietWatch } from "./quiet.mjs";
+import { base58, buildStack } from "./stack.mjs";
 
 const key = () => {
   const k = generateKeyPairSync("ed25519");
@@ -34,7 +34,7 @@ test("there is no helper unless it is switched on, and none beside the launch ke
   assert.throws(() => build(t, env({ HELPER: "on", KEEPER: "launch" })), /goes with KEEPER=saver/);
 });
 
-test("the helper has its own key, user and health file, reads through the task's gateway, and signs only when LIVE and HELPER_LIVE both say so", (t) => {
+test("the helper has its own key, user and health file, asks the keyed node itself, and signs only when LIVE and HELPER_LIVE both say so", (t) => {
   for (const [live, helperLive, signs] of [["off", "off", false], ["on", "off", false], ["off", "on", false], ["on", "on", true]]) {
     const s = build(t, env({ HELPER: "on", LIVE: live, HELPER_LIVE: helperLive }));
     const h = s.spec("helper"), saver = s.spec("saver");
@@ -42,14 +42,16 @@ test("the helper has its own key, user and health file, reads through the task's
     assert.equal(saver.cmd.includes("--live"), live === "on", "the saver follows LIVE alone");
     assert.equal(h.refused, null);
     assert.equal(h.env.LEAN_KEEPER, "helper");
-    assert.match(h.env.LEAN_RPC_URL, /^http:\/\/127\.0\.0\.1:\d+\/helper$/);
+    // from AWS the free nodes refuse lists, and the task's gateway gives none before a free one has: the helper must ask the keyed node itself
+    assert.equal(h.env.LEAN_RPC_URL, undefined, "the url carries a key: it is read from a file");
+    assert.equal(readFileSync(h.env.LEAN_RPC_URL_SECRET_FILE, "utf8").trim(), "https://saver.example/x");
+    assert.ok(!JSON.stringify([h.env, h.cmd]).includes("saver.example"));
     assert.equal(h.env.LEAN_RPC_FALLBACKS, "https://e.example");
     assert.equal(h.env.LEAN_RPC_PER_MIN, "120");
     assert.notEqual(h.env.LEAN_KEYPAIR, saver.env.LEAN_KEYPAIR);
     assert.notEqual(h.env.LEAN_HEALTH_FILE, saver.env.LEAN_HEALTH_FILE);
     assert.notEqual(h.uid, saver.uid);
     assert.ok(!JSON.stringify([h.env, h.cmd]).includes(HELPER.text), "no key in an environment or a command line");
-    assert.match(s.spec("gateway").env.GW_LABEL_RATES, /helper=4/);
   }
 });
 
@@ -61,13 +63,23 @@ test("a helper with the saver's key, a Mac key or another key than named is refu
   }
 });
 
-test("a helper is stuck after five minutes without a look, a saver after one", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "alive-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, "health.json"), p = { startedAt: Date.now() - 600_000 };
-  writeFileSync(path, JSON.stringify({ writtenAt: new Date().toISOString(), health: { sinceLookMs: 90_000 } }));
-  assert.equal(saverAlive(path)(p), false);
-  assert.equal(saverAlive(path, 300_000)(p), true);
+test("a helper without the keyed node does not start: it would see nothing", (t) => {
+  assert.throws(() => build(t, env({ HELPER: "on", SAVER_RPC_URL: "", SAVER_NODES: "https://a.example,https://b.example,https://f.example" })), /needs the keyed node/);
+});
+
+test("only a successful transaction that the keeper paid for is a sign of life", async (t) => {
+  const K = "K".repeat(44), S = "S".repeat(44);
+  let list = [], txs = {};
+  t.mock.method(globalThis, "fetch", async (_url, o) => {
+    const { method, params } = JSON.parse(o.body);
+    return { ok: true, json: async () => ({ result: method === "getSignaturesForAddress" ? list : txs[params[0]] ?? null }) };
+  });
+  const tx = (payer) => ({ transaction: { message: { accountKeys: [payer, K] } } });
+  txs = { dust: tx(S), own: tx(K), failed: tx(K) };
+  list = [{ signature: "failed", err: { InstructionError: [0, "x"] }, blockTime: 900 }, { signature: "dust", err: null, blockTime: 800 }, { signature: "own", err: null, blockTime: 100 }];
+  assert.equal(await lastSeen("x", K), 100, "its own failed one and a stranger's transfer do not count");
+  list = list.slice(0, 2);
+  assert.equal(await lastSeen("x", K), null);
 });
 
 const A = "A".repeat(44), B = "B".repeat(44), C = "C".repeat(44);

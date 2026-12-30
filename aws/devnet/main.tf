@@ -134,6 +134,13 @@ resource "terraform_data" "ready" {
       error_message = "a key of the Mac: AWS must have its own keys."
     }
     precondition {
+      condition = length(setintersection(
+        concat(var.watch_pubkeys, var.push_admin_pubkeys),
+        compact([var.keeper_pubkey, var.pyth_pusher ? var.pusher_pubkey : "", var.longtail_pushers ? var.pushfeed_pubkey : ""]),
+      )) == 0
+      error_message = "another keeper signs with this key, or it is the price set's admin or guardian: AWS must have its own keys."
+    }
+    precondition {
       condition     = !contains(local.admin_keys, var.keeper_pubkey) && !(var.pyth_pusher && contains(local.admin_keys, var.pusher_pubkey)) && !(var.longtail_pushers && contains(local.admin_keys, var.pushfeed_pubkey))
       error_message = "an admin, funder or upgrade key never runs on AWS."
     }
@@ -168,6 +175,10 @@ resource "terraform_data" "helper_ready" {
     precondition {
       condition     = var.keeper == "saver"
       error_message = "the helper goes with keeper = \"saver\"."
+    }
+    precondition {
+      condition     = var.saver_keyed_node
+      error_message = "the helper asks the keyed node (saver_keyed_node): from AWS the free ones refuse lists, and it would see nothing."
     }
     precondition {
       condition = can(regex(local.address, var.helper_pubkey)) && !contains(concat(
@@ -422,22 +433,22 @@ resource "aws_cloudwatch_metric_alarm" "process" {
 }
 # two keepers of a kind cover each other, so a dead one shows nowhere: the task asks the chain and says which one has not signed (quiet.mjs)
 resource "aws_cloudwatch_log_metric_filter" "quiet" {
-  count          = local.quiet_on ? 1 : 0
-  name           = "${local.prefix}-keeper-quiet"
+  for_each       = toset(local.quiet_on ? ["saver", "helper"] : [])
+  name           = "${local.prefix}-${each.key}-quiet"
   log_group_name = aws_cloudwatch_log_group.stack.name
-  pattern        = "\"KEEPER-QUIET\""
+  pattern        = "\"KEEPER-QUIET ${each.key} \""
   metric_transformation {
-    name      = "quiet_keepers"
+    name      = "quiet_${each.key}s"
     namespace = local.prefix
     value     = "1"
   }
 }
 resource "aws_cloudwatch_metric_alarm" "quiet" {
-  count               = local.quiet_on && var.run ? 1 : 0
-  alarm_name          = "${local.prefix}-keeper-quiet"
-  alarm_description   = "a keeper has stopped signing while its twin still covers it (log lines KEEPER-QUIET; aws/RUNBOOK-second-keeper.md)"
+  for_each            = toset(local.quiet_on && var.run ? ["saver", "helper"] : [])
+  alarm_name          = "${local.prefix}-${each.key}-quiet"
+  alarm_description   = "a ${each.key} has stopped signing (log lines KEEPER-QUIET ${each.key}; aws/RUNBOOK-second-keeper.md)"
   namespace           = local.prefix
-  metric_name         = "quiet_keepers"
+  metric_name         = "quiet_${each.key}s"
   statistic           = "Sum"
   period              = 300
   evaluation_periods  = 1
