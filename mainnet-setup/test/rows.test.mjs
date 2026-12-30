@@ -32,6 +32,6 @@ test("a key that may trade for our seat is red on every day", async () => {
 });
 test("before the pool's money goes in: the market without price, cap or buffer is refused", async () => {
   for (const [n, a] of [["bufPool", null], ["market", bytes("market", BUFFER, u64(0n))], ["market", null]]) assert.ok((await wrongIn("market", show({ [n]: a }))).length > 0, n);
-  const f = (r) => `${r.group}/${r.what}`, bad = (await wrongIn("market", show({ market: null, bufPool: null }))).map(f); for (const w of ["market/loss buffer, USDC", "loss buffer/nobody else is in it", "market/price", "market/cap in contracts"]) assert.ok(bad.some((b) => b.startsWith(w)), `${w}: ${bad.join("; ")}`);
+  const f = (r) => `${r.group}/${r.what}`, bad = (await wrongIn("market", show({ market: null, bufPool: null }))).map(f); for (const w of ["market/loss buffer, USDC", "loss buffer/shares of others", "market/price", "market/cap in contracts", "market/that cap"]) assert.ok(bad.some((b) => b.startsWith(w)), `${w}: ${bad.join("; ")}`);
 });
 test("two nodes that show other money do not agree", async () => { await assert.rejects(verify(show({}, { dexVault: token("dexVault", 0n) }), { seconds: 0.01 }), { code: "nodes-differ" }); });

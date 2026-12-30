@@ -6,7 +6,7 @@ import { readFileSync } from "node:fs";
 import { Keypair, PublicKey, SystemProgram } from "@solana/web3.js";
 import * as C from "../clients/lean-clients.mjs";
 import { FRESH, PROGRAMS, SQUADS, checkSettings, derive, makePlan, pushParams } from "../lib/plan.mjs";
-import { Desk, hasSigned, messageOf } from "../lib/squads.mjs";
+import { Desk, checkPast, hasSigned, messageOf } from "../lib/squads.mjs";
 import { verify } from "../lib/verify.mjs";
 const S = createRequire(import.meta.url)("@sqds/multisig"), json = (f) => JSON.parse(readFileSync(new URL(`../${f}`, import.meta.url))), k = () => Keypair.generate().publicKey, s = () => k().toBase58(), of = (names, f) => Object.fromEntries(names.map((n) => [n, f(n)]));
 const settings = () => { const v = [s(), s(), s()], x = { ...json("settings.mainnet.example.json"), setupKey: s() }; x.feed.policyHash = "ab".repeat(32); for (const n of ["upgrade", "admin", "guardian"]) Object.assign(x.roles[n], { multisig: s(), voters: v }); x.roles.pausers = [s(), s()]; x.roles.pushers = [s(), s(), s()]; return x; };
@@ -32,4 +32,12 @@ test("a price key that was taken out, and a stranger's key in its stead, are see
 });
 test("settings: a cap that is lowered without a seat could be lowered before the market is there", () => {
   const x = settings(); x.money.seatUsd = 0; assert.throws(() => checkSettings(x), { code: "bad-settings" }); x.feed.capNowUsd = x.feed.capUsd; checkSettings(x);
+});
+test("what is signed or half signed in a multisig is refused, whatever state it is in; what nobody signed is not", async () => {
+  const key = d.multisig.guardian, tx = (i) => S.getTransactionPda({ multisigPda: key, index: BigInt(i) })[0].toBase58(), pr = (i) => S.getProposalPda({ multisigPda: key, transactionIndex: BigInt(i) })[0].toBase58();
+  const state = (kind, yes = 0) => acc(S.accounts.Proposal.fromArgs({ multisig: key, transactionIndex: 2n, status: kind === "Executing" ? { __kind: kind } : { __kind: kind, timestamp: 1n }, bump: 255, approved: plan.roles.guardian.voters.slice(0, yes).map((v) => new PublicKey(v)), rejected: [], cancelled: [] }).serialize()[0]);
+  const batch = acc(S.accounts.Batch.fromArgs({ multisig: key, creator: k(), index: 2n, bump: 255, vaultIndex: 0, vaultBump: 255, size: 2, executedTransactionIndex: 1 }).serialize()[0]), config = acc(S.accounts.ConfigTransaction.fromArgs({ multisig: key, creator: k(), index: 2n, bump: 255, actions: [{ __kind: "AddMember", newMember: { key: k(), permissions: { mask: 7 } } }] }).serialize()[0]);
+  const past = (what, p, stale = 0n) => { const m = new Map([[tx(1), vaultTx(0)], [pr(1), proposal("Executed")], [tx(2), what], [pr(2), p]]); return checkPast({ both: async (ks) => ks.map((x) => m.get(x.toBase58()) ?? null), owned: async () => [] }, key, { transactionIndex: 2n, staleTransactionIndex: stale }, "guardian", () => false); }, no = { code: "signed-waiting" };
+  await assert.rejects(past(batch, state("Approved", 2)), no); await assert.rejects(past(batch, state("Executing", 2)), no); await assert.rejects(past(batch, state("Executing", 2), 2n), no); await assert.rejects(past(batch, state("Approved", 2), 2n), no); await assert.rejects(past(config, state("Active", 1)), no); await assert.rejects(past(config, acc(Buffer.alloc(300, 7))), no);
+  for (const [a, b, stale] of [[config, state("Active", 0)], [config, state("Active", 1), 2n], [config, state("Approved", 2), 2n], [batch, state("Rejected", 1)], [batch, state("Cancelled", 2)], [batch, state("Executed", 2)], [null, null]]) await past(a, b, stale);
 });

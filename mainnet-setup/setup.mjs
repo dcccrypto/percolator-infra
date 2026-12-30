@@ -52,8 +52,8 @@ const readKeys = (dir, plan) => { const out = {}; for (const [n, want] of [...PR
 /** all that must be true before anything is sent, on every start. `naming`: `look` names a stranger's signed proposal in the admin multisig itself */
 async function look1({ nodes, plan, d, genesis, steps }, naming = false) {
   need(genesis === plan.genesis, "wrong-chain", `the plan is for chain ${plan.genesis}, the nodes are on ${genesis}`);
-  const mint = await nodes.get(d.mint); need(mint && mint.owner.equals(TOKEN_PROGRAM_ID) && mint.data.length === MintLayout.span, "wrong-mint", `${plan.mint} is not a token of the classic token program`); need(mint.data[44] === 6, "wrong-mint", `${plan.mint} has ${mint.data[44]} decimals, USDC has 6`);
-  const ad = await nodes.get(d.adapter); need(ad?.executable, "wrong-adapter", `the stand-in for the oracle adapter, ${plan.adapterStandIn}, is no program on this chain`);
+  for (const [mint, ad] of await nodes.each([d.mint, d.adapter], "USDC and the adapter's stand-in")) { need(mint && mint.owner.equals(TOKEN_PROGRAM_ID) && mint.data.length === MintLayout.span, "wrong-mint", `${plan.mint} is not a token of the classic token program`); need(mint.data[44] === 6, "wrong-mint", `${plan.mint} has ${mint.data[44]} decimals, USDC has 6`);
+  need(ad?.executable, "wrong-adapter", `the stand-in for the oracle adapter, ${plan.adapterStandIn}, is no program on this chain`); }
   const three = await nodes.both([d.multisig.upgrade, d.multisig.admin, d.multisig.guardian], "multisigs"), all = {};
   for (const [i, n] of ["upgrade", "admin", "guardian"].entries()) { const ms = readMultisig(three[i], d.multisig[n], n); checkMultisig(ms, plan.roles[n], n, n === "admin" ? d.setupKey : null); all[n] = ms; }
   // once the market stands it has an hour to get its price and its pool: from then on nothing that the signers do for themselves stops the rest
@@ -95,6 +95,7 @@ async function cmdRun(o) {
   say(`plan ${hash.slice(0, 16)}; ${c.left.length} steps left, up to ${sol(c.lamports)} (${sol(c.rent)} of it rent); the set-up key has ${sol(have)}`);
   need(have >= c.lamports, "too-little-sol", () => `the set-up key ${d.setupKey.toBase58()} has ${sol(have)}, the rest of the set-up needs up to ${sol(c.lamports)}: send ${sol(c.lamports - have)} more. Nothing was sent.`);
   if (!ok.practice) sender.until = Date.parse(`${ok.date}T00:00:00Z`) + 86_400_000; // asked before every transaction
+  let worked = false; // something was made in this run: the set-up ends now, and its money has to be all there
   for (const s of steps) {
     for (let n = 0; ; n++) {
       if (await s.done()) { if (n > 0) say(`   done: ${s.title}`); break; }
@@ -102,10 +103,10 @@ async function cmdRun(o) {
       if (n >= 4) refuse("step-stuck", `"${s.title}" was sent ${n} times and is still not there`);
       if (!ok.practice) { const more = BigInt(await s.left()); need(BigInt(start.spent) + more <= ok.most, "approval-used-up", () => `${sol(start.spent)} are spent; the next step would go over the approved ${sol(ok.most)}`); }
       try { await s.todo(); } catch (e) { if (!(e instanceof TrialFailed)) throw e; say(`   ${e.message}`); if (n >= 3) throw e; }
-      await book(); point(`step ${s.id}`);
+      if (s.txs > 0) worked = true; await book(); point(`step ${s.id}`);
     }
   }
-  const rows = await verify(x), bad = rows.filter((r) => !r.ok), cost = `Spent by the set-up key: ${sol(start.spent)}.`;
+  const rows = await verify(x, { first: worked }), bad = rows.filter((r) => !r.ok), cost = `Spent by the set-up key: ${sol(start.spent)}.`;
   put(join(dir, "SHEET.md"), sheet({ plan, d, rows, cost, chain: x.genesis }), 0o644); put(join(dir, "sheet.json"), JSON.stringify({ chain: x.genesis, plan: hash, spentLamports: start.spent, addresses: addresses(d), rows }, null, 1), 0o644);
   tell(rows); need(bad.length === 0, "check-failed", `${bad.length} of ${rows.length} checks are wrong; see ${join(dir, "SHEET.md")}`);
   say(`READY. ${rows.length} checks right on both nodes. ${cost} Sheet: ${join(dir, "SHEET.md")}`);
@@ -114,8 +115,8 @@ async function cmdCost(o) { const x = await open(o, { withKey: false }), c = awa
 async function cmdLook(o) {
   const want = need2(o.plan, "--plan (the hash in the approval)"), x = await open(o, { withKey: false }), hash = planHash(x.plan); need(want === hash, "approval-other-plan", `this folder's plan is ${hash}, you were told ${want}. Sign nothing.`);
   await look1(x, true); x.desk.both = true; const names = await x.steps.lookAt(), ms = await x.desk.read(); let count = 0, odd = 0;
-  for (const p of (await x.desk.find(() => true)).reverse()) { if (!["Active", "Draft", "Approved"].includes(p.state) || p.stale) continue; count++; const hit = names.find(([, f]) => f(p.account)); if (!hit) odd++;
-    say(hit ? `proposal ${p.index}: IS "${hit[0]}", ${p.yes} of ${ms.threshold} signatures` : `proposal ${p.index}: NOT FROM THIS PLAN. ${p.state === "Approved" ? "It is signed already, and any member can execute it: cancel it." : "Do not sign it."}`); }
+  for (const p of (await x.desk.find(() => true)).reverse()) { if (["None", "Executed", "Rejected", "Cancelled"].includes(p.state) || p.stale) continue; count++; const hit = names.find(([, f]) => f(p.account)); if (!hit) odd++;
+    say(hit ? `proposal ${p.index}: IS "${hit[0]}", ${p.yes} of ${ms.threshold} signatures` : `proposal ${p.index}: NOT FROM THIS PLAN. ${!["Active", "Draft"].includes(p.state) ? "It is signed already, and any member can execute it: cancel it." : "Do not sign it."}`); }
   say(`${count} open, ${odd} not from this plan`); if (count && !odd) say("Approve them, and do not press execute: the set-up does that itself, in the right order."); if (odd) process.exitCode = 1;
 }
 async function cmdVerify(o) { const x = await open(o, { withKey: false }), rows = await verify(x), bad = rows.filter((r) => !r.ok); if (o.sheet) writeFileSync(resolve(o.sheet), sheet({ plan: x.plan, d: x.d, rows, chain: x.genesis })); tell(rows); need(bad.length === 0, "check-failed", `${bad.length} of ${rows.length} checks are wrong`); say(`${rows.length} checks right on both nodes`); }

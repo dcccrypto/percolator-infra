@@ -23,7 +23,7 @@ export function buildSteps(x) {
   const make = async (k, space, owner, what) => { const a = await get(k); return emptyOr(a, owner, space, what, k) === "made" ? [] : allocateAt({ payer: me.publicKey, at: k, space, owner, need: rents.of(space), has: a?.lamports ?? 0 }); };
   const steps = [], add = (id, title, done, todo, rent = 0, txs = 1, there = async () => 0) => steps.push({ id, title, done, todo, txs, rent, /** rent that is still to be paid */ left: async () => Math.max(0, rent - await there()) });
   /** both nodes, final, every field that stays for ever */
-  const checks = x.checks = {}; checks.allRight = async (part, what) => { const bad = await wrongIn(part, x); need(bad.length === 0, "wrong-root", () => `${what}: ${bad.map((r) => `${r.group}, ${r.what}: ${r.got}, wanted ${r.want}`).join("; ").slice(0, 900)}. Nothing more is sent.`); };
+  const checks = x.checks = {}; checks.allRight = async (part, what, o) => { const bad = await wrongIn(part, x, o); need(bad.length === 0, "wrong-root", () => `${what}: ${bad.map((r) => `${r.group}, ${r.what}: ${r.got}, wanted ${r.want}`).join("; ").slice(0, 900)}. Nothing more is sent.`); };
 
   // ---------------------------------------------------------------- 1. the six programs
   for (const n of PROGRAMS) {
@@ -133,11 +133,11 @@ export function buildSteps(x) {
   const leaveP = async () => { await desk.propose(PROPOSALS.leave, leaveMatch, desk.removeMember(me.publicKey)); };
   add("market", "SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled", async () => { const k = await isMarket(); if (!k) return false; need(eq(k.rec.cfg, A.launcherCfg) && eq(k.rec.creator, V.admin) && eq(k.rec.market, A.market) && eq(k.mkt.dex, d.dex), "used-name", "the market's address holds another market"); return (await inReceipt()) > 0n; }, async () => {
     const cap = ({ f }) => need(f.capUsd >= BigInt(plan.feed.capUsd) * U, "cap-lowered", `the price's cap is ${usd(f.capUsd)} USD and not ${plan.feed.capUsd} any more: a market made now could never get a price. The admin multisig can raise it again (that waits).`);
-    const now = await goodPrice(); cap(now); const match = x.marketMatch(now.f.limPrice);
+    const now = await goodPrice(); cap(now); await checks.allRight("price", "the price and its keys"); const match = x.marketMatch(now.f.limPrice);
     await desk.propose(PROPOSALS.market, match, desk.vaultTx(marketIxs(maxOiFor(plan.feed.capUsd, now.f.limPrice)))); await poolP.propose(); if (seatP) await seatP.propose(); await leaveP();
     const p = await desk.approved(PROPOSALS.market, match); await poolP.approved(); if (seatP) await seatP.approved(); await desk.approved(PROPOSALS.leave, leaveMatch);
     // the signers may have taken hours: the price of now decides whether the cap still fits
-    const then = await goodPrice(); cap(then); if (!x.marketMatch(then.f.limPrice)(p.account)) { log("the price has moved since the market was proposed, its cap does not fit any more: a new proposal"); return; }
+    const then = await goodPrice(); cap(then); await checks.allRight("price", "the price and its keys"); if (!x.marketMatch(then.f.limPrice)(p.account)) { log("the price has moved since the market was proposed, its cap does not fit any more: a new proposal"); return; }
     need(!sender.until || sender.until - Date.now() > 20 * 60_000, "approval-other-day", "less than 20 minutes are left of the approved day. The market is not begun now: run again with an approval for tomorrow; what is signed stays signed.");
     await send(`execute ${PROPOSALS.market}`, [await desk.executeIx(p.index)], [keys.record, keys.market, keys.receipt]); }, rents.of(C.core.INS_POOL_SIZE) + PROPOSAL_RENT * (seatP ? 3 : 2), 5);
   checks.alive = async () => { const k = await isMarket(); need(k?.mkt.statusName === "Active", "market-ended", "the market heard no price for about an hour and was ended. The buffer's USDC comes back through the admin multisig; for a new market make a new plan."); return k; };
@@ -163,9 +163,9 @@ export function buildSteps(x) {
   /** for the signers' own computer: what a proposal on the chain is, by this plan */
   steps.lookAt = async () => {
     // the computer that sends may be in wrong hands: code, upgrade key and the roles that stay for ever come first; and once the market has a relay, that too
-    const two = (await nodes.each([A.relayCfg, A.feed], "the relay and the price"));
-    await checks.allRight("roots", "code and roles"); if (two.some(([r]) => r?.data.length >= 4 && r.data.readUInt32LE(0) !== 0)) await checks.allRight("market", "the market"); log("code, upgrade key and every role that stays for ever are the plan's, on both nodes");
-    const lims = two.map(([, f]) => attempt(() => PF.parseFeed(f.data).limPrice) ?? 0n); return names((a) => lims.every((l) => x.marketMatch(l)(a))); };
+    const two = (await nodes.each([A.relayCfg, A.feed], "the relay and the price")), there = (i) => two.some((t) => t[i]?.data.length >= 4 && t[i].data.readUInt32LE(0) !== 0);
+    await checks.allRight("roots", "code and roles"); if (there(1)) await checks.allRight("price", "the price and its keys", { first: false }); if (there(0)) await checks.allRight("market", "the market", { first: false }); log("code, upgrade key and every role that stays for ever are the plan's, on both nodes");
+    const lims = two.map(([, f]) => attempt(() => PF.parseFeed(f.data).limPrice) ?? 0n); return names((a) => lims.every((l) => Number(l) / 1e6 >= plan.feed.minUsd && Number(l) / 1e6 <= plan.feed.maxUsd && x.marketMatch(l)(a))); };
   const names = (isMarket_) => [[PROPOSALS.set, (a) => Desk.vaultMessage(a) === messageOf(V.admin, setIxs())], [PROPOSALS.market, isMarket_], [PROPOSALS.pool, (a) => Desk.vaultMessage(a) === messageOf(V.admin, poolIxs())],
     ...(seatP ? [[PROPOSALS.seat, (a) => Desk.vaultMessage(a) === messageOf(V.admin, seatIxs())]] : []), [PROPOSALS.leave, leaveMatch]];
   /** is this proposal one of the plan's, whatever the price is now? */

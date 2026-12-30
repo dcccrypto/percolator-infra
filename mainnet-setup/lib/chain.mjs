@@ -41,11 +41,11 @@ export class Nodes {
       if (Date.now() > until) refuse("node-behind", `${this.name(late)} is still behind slot ${since}`); await sleep(1000);
     }
   }
-  /** the accounts of `program` that begin with these bytes, as either node knows them. Not every provider answers this; one of the two has to. */
+  /** the accounts of `program` that begin with these bytes, as either node knows them. Both have to answer: "there is none" from one node alone is worth nothing when that one lies. */
   async owned(program, start, what) {
-    const filters = [{ memcmp: { offset: 0, bytes: bs58.encode(start) } }], two = await Promise.allSettled([0, 1].map((i) => this.ask(i, what, (c) => c.getProgramAccounts(program, { commitment: "finalized", dataSlice: { offset: 0, length: 0 }, filters }))));
-    need(two.some((r) => r.status === "fulfilled"), "node-cannot", () => `neither node answers getProgramAccounts (${what}). One of the two has to be a provider that does. ${two[0].reason.message}`);
-    return [...new Set(two.flatMap((r) => (r.status === "fulfilled" ? r.value.map((a) => a.pubkey.toBase58()) : [])))];
+    const filters = [{ memcmp: { offset: 0, bytes: bs58.encode(start) } }], two = await Promise.allSettled([0, 1].map((i) => this.ask(i, what, (c) => c.getProgramAccounts(program, { commitment: "finalized", dataSlice: { offset: 0, length: 0 }, filters })))), no = two.findIndex((r) => r.status === "rejected");
+    need(no < 0, "node-cannot", () => `${this.name(no)} does not answer getProgramAccounts (${what}). Both nodes have to: take another provider. ${two[no].reason.message}`);
+    return [...new Set(two.flatMap((r) => r.value.map((a) => a.pubkey.toBase58())))];
   }
   /** the slot of the last transaction of `key` */
   async startAt(key) { const [l] = await this.ask(0, "its transactions", (c) => c.getSignaturesForAddress(key, { limit: 1 }, "confirmed")); this.since = Math.max(this.since, l?.slot ?? 0); return l?.signature ?? null; }
@@ -78,8 +78,9 @@ export class Sender {
       const key = this.key.publicKey, sigs = []; let before, end = false, spent = 0n;
       while (!end) { const l = (await this.nodes.ask(i, "its transactions", (c) => c.getSignaturesForAddress(key, { before, limit: 1000 }, "confirmed"))).map((x) => x.signature), at = cursor ? l.indexOf(cursor) : -1; sigs.push(...(at < 0 ? l : l.slice(0, at))); end = at >= 0 || l.length < 1000;
         if (end && cursor && at < 0) refuse("no-history", `${this.nodes.name(i)} does not know the set-up key's transactions back to ${cursor} any more, so what was spent cannot be counted. Take a node that keeps old transactions for one of the two, and run again.`); before = l.at(-1); }
-      for (let n = 0; n < sigs.length; n += 50) await this.nodes.ask(i, "its transactions", async (c) => {
-        const part = await c.getTransactions(sigs.slice(n, n + 50), { maxSupportedTransactionVersion: 0, commitment: "confirmed" }); if (part.some((t) => !t?.meta)) throw new Error("a transaction is not there yet"); let sum = 0n;
+      // one by one, ten at a time: not every provider takes many questions in one
+      for (let n = 0; n < sigs.length; n += 10) await this.nodes.ask(i, "its transactions", async (c) => {
+        const part = await Promise.all(sigs.slice(n, n + 10).map((s) => c.getTransaction(s, { maxSupportedTransactionVersion: 0, commitment: "confirmed" }))); if (part.some((t) => !t?.meta)) throw new Error("a transaction is not there yet"); let sum = 0n;
         for (const t of part) if (t.transaction.message.staticAccountKeys[0].equals(key)) sum += BigInt(t.meta.preBalances[0]) - BigInt(t.meta.postBalances[0]); spent += sum; });
       return { spent, cursor: sigs[0] ?? cursor ?? null };
     };
