@@ -26,12 +26,20 @@ export async function beat(dir, now, url = process.env.ALARM_BEAT_URL) {
   try { const r = await fetch(url, { signal: AbortSignal.timeout(10_000) }); if (!r.ok) console.error(`the dead-man's switch answered ${r.status}`); } catch (e) { console.error(`the dead-man's switch did not answer: ${e.cause?.code ?? e.name}`); }
 }
 
-export async function makeWatcher({ dir, urls, plug, check = {}, blindAfter = 3, maxBehind = 150 }) {
-  const cfg = checkConfig(readJson(join(dir, "watch.json")), urls), expected = readJson(join(dir, "expected.json"));
-  if (!expected) throw new Error(`${join(dir, "expected.json")} is not there: run record.mjs first`);
+/** a node that takes the question and never finishes must not hold up what the other one found */
+async function within(ms, promise) {
+  let timer;
+  try { return await Promise.race([promise, new Promise((_, no) => { timer = setTimeout(() => no(new Error(`no whole answer in ${ms / 1000} s`)), ms); })]); } finally { clearTimeout(timer); }
+}
+
+export async function makeWatcher({ dir, urls, plug, check = {}, blindAfter = 3, maxBehind = 150, checkMs = 40_000 }) {
+  const cfg = checkConfig(readJson(join(dir, "watch.json")), urls);
+  /** read at every pass: record.mjs changes it while this runs */
+  const expected = () => { const e = readJson(join(dir, "expected.json")); if (!e) throw new Error(`${join(dir, "expected.json")} is not there: run record.mjs first`); return e; };
+  expected();
   const nodes = urls.map((u, i) => Object.assign(new Node(u), { name: `node ${i + 1}` })), memory = { vault: {}, change: {} }, fails = {}, slots = {};
   const ringer = new Ringer({ dir, plug: plug ?? (await loadPlug(cfg, dir)), repeatSeconds: cfg.repeatSeconds, quietSeconds: cfg.quietSeconds });
-  const checks = { vault: (n) => checkVault(n, cfg, memory.vault, check.vault), change: (n) => checkChange(n, cfg, memory.change, expected, check.change),
+  const checks = { vault: (n) => checkVault(n, cfg, memory.vault, check.vault), change: (n) => checkChange(n, cfg, memory.change, expected(), check.change),
     buffers: (n) => checkBuffers(n, cfg) }; // on its own: a node that refuses this question must not blind the rest of alarm 2
   /** true when `key` has been wrong `blindAfter` times in a row */
   const counted = (key, wrong) => (fails[key] = wrong ? (fails[key] ?? 0) + 1 : 0) >= blindAfter;
@@ -43,7 +51,7 @@ export async function makeWatcher({ dir, urls, plug, check = {}, blindAfter = 3,
       const chain = await Promise.all(nodes.map(async (n) => { try { const g = await n.genesis(); if (g !== cfg.genesis) throw new Error(`${n.host} is on another chain`); return { slot: await n.slot() }; } catch (e) { return { error: e.message }; } }));
       const answered = {}, everywhere = {};
       for (const [what, run] of Object.entries(checks)) {
-        const got = await Promise.all(nodes.map(async (n, i) => { if (chain[i].error) return { error: chain[i].error }; try { return await run(n); } catch (e) { return { error: e.message }; } }));
+        const got = await Promise.all(nodes.map(async (n, i) => { if (chain[i].error) return { error: chain[i].error }; try { return await within(checkMs, run(n)); } catch (e) { return { error: e.message }; } }));
         answered[what] = got.some((r) => !r.error); everywhere[what] = got.every((r) => !r.error);
         got.forEach((r, i) => {
           r.findings?.forEach(add);

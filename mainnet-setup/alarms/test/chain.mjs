@@ -74,13 +74,8 @@ try {
   const pass = async () => { await sleep(900); now += 60_000; const r = await watcher.pass(now); return { ...r, keys: r.findings.map((f) => f.key), text: r.findings.map((f) => `${f.title}: ${f.text}`).join(" | ") }; };
   const books = async () => { const { checkVault } = await import("../lib/vault.mjs"), { Node } = await import("../lib/rpc.mjs"); return (await checkVault(new Node(chain.url), readJson(join(dir, "watch.json")), {})).dexes.get(dex); };
   const forgetAll = async () => { for (const a of Object.values(watcher.ringer.open)) writeJson(join(dir, "answers", `${a.id}.json`), { by: "test" }); await pass(); };
-  /** after a change of ours: record again, start the watcher anew, answer what rang: it is quiet */
-  const settle = async () => {
-    await record({ dir, urls, say: () => {} });
-    const fresh = await makeWatcher({ dir, urls, plug, check: { vault: { waitMs: 500 }, change: { rehash: 3 } } });
-    Object.assign(watcher, { pass: fresh.pass, ringer: fresh.ringer });
-    await forgetAll();
-  };
+  /** after a change of ours: record again, answer what rang: the watcher that runs is quiet, without a new start */
+  const settle = async () => { await record({ dir, urls, say: () => {} }); await forgetAll(); };
 
   // ---------- a stranger who trades ----------
   const t = Keypair.generate(), pfl = Keypair.generate(), rent = (n) => chain.conn.getMinimumBalanceForRentExemption(n), tok = getAssociatedTokenAddressSync(d.mint, t.publicKey);

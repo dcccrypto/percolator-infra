@@ -129,7 +129,7 @@ export async function checkBuffers(node, cfg) {
   for (const owner of cfg.bufferAuthorities ?? []) {
     const filter = Buffer.concat([Buffer.from([1, 0, 0, 0, 1]), new PublicKey(owner).toBuffer()]);
     const got = await node.owned(LOADER.toBase58(), { filters: [{ memcmp: { offset: 0, bytes: bs58.encode(filter) } }], dataSlice: { offset: 0, length: 0 } });
-    for (const b of got.list) findings.push({ key: `buffer:${b.pubkey}`, title: "A program upload (buffer) is on the chain", text: `Buffer ${b.pubkey} belongs to ${owner}. Expected only while we upgrade; otherwise close it. Node ${node.host}.` });
+    for (const b of got.list) findings.push({ key: `buffer:${b.pubkey}`, once: true, title: "A program upload (buffer) is on the chain", text: `Buffer ${b.pubkey} belongs to ${owner}. Expected only while we upgrade; otherwise close it. Node ${node.host}.` });
   }
   return { findings };
 }

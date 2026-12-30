@@ -28,11 +28,13 @@ export function fromPlan(plan) {
 export function nodeUrls(env = process.env) {
   const urls = [env.ALARM_NODE_1, env.ALARM_NODE_2];
   if (!urls[0] || !urls[1]) throw new Error("set ALARM_NODE_1 and ALARM_NODE_2 (two providers)");
+  urls.forEach((u, i) => { if (!URL.canParse(u)) throw new Error(`ALARM_NODE_${i + 1} is not an address (it is not printed: it may hold a key)`); });
   return urls;
 }
 export const MAINNET = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 export function checkConfig(cfg, urls) {
   if (!cfg.genesis || !cfg.core) throw new Error("watch.json needs genesis and core");
+  if (!cfg.dexes?.length) throw new Error("watch.json needs dexes: with none named, a vault alarm that reads nothing would stay quiet");
   if (cfg.genesis === MAINNET && new URL(urls[0]).host === new URL(urls[1]).host) throw new Error("on mainnet the two nodes must be two providers");
   return cfg;
 }

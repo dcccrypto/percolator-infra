@@ -24,8 +24,9 @@ touch ~/alarms/drill                               # a test ring: fire it and se
 ```
 `plan.json` of the set-up has no secret; the folder `keys/` next to it does and is not needed here.
 
-After a change that was ours (an upgrade, a new signer, a cap): `node alarms/record.mjs --dir ~/alarms`. Until then it rings again after every answered hour.
-For another chain (devnet), write `watch.json` by hand: `genesis`, `core`, and as much of `dexes`, `programs`, `multisigs`, `accounts`, `bufferAuthorities` as there is; then `record.mjs --dir`.
+After a change that was ours (an upgrade, a new signer, a cap): `node alarms/record.mjs --dir ~/alarms`. Until then it rings again after every answered hour. The running watcher reads the new record at its next pass; after editing `watch.json`, restart it.
+An upload (buffer) that has been answered stays quiet: anybody can leave one in our name, and only a multisig proposal closes it.
+For another chain, write `watch.json` by hand: `genesis`, `core`, `dexes` (at least one), and as much of `programs`, `multisigs`, `accounts`, `bufferAuthorities` as there is; then `record.mjs --dir`. Alarm 1 reads the launch Core's account layouts: today's devnet set runs an older Core (other sizes), so there alarm 1 rings "cannot read".
 
 `watch.json` may also set `repeatSeconds` (120), `quietSeconds` (3600, after an answer), `everySeconds` (60) and `plug`.
 
@@ -33,6 +34,8 @@ For another chain (devnet), write `watch.json` by hand: `genesis`, `core`, and a
 A file like `plugs/none.mjs`: `ring(alarm)` returns a receipt, `answered(receipt)` says who answered. Name it as `"plug"` in `watch.json`.
 
 ## What it does not see
+- On an exchange with more than 99 accounts, books and vault are two reads: heavy traffic can hide a small shortfall for some passes, or ring for one that is not there. Up to 99 they are read in one question.
+- Some role state: our seat's trading keys, the launcher's feed list and market record, a relay source that is retired. Changing these takes the admin multisig, so its proposal rings first.
 - Money taken out in a way the books follow (a withdrawal by somebody who may, or a program fault that books it): that is alarm 7.
 - Money of the loss buffer between its holders, and the launcher's fee split: only what Core records against its vault.
 - Two providers that both lie, or a computer that is taken over.

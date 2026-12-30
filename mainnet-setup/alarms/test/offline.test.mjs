@@ -1,13 +1,16 @@
 /** What needs no chain: an alarm repeats until answered, and the vault check does not ring for money that moves while it reads. */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PublicKey, Keypair } from "@solana/web3.js";
 import * as C from "../../clients/lean-clients.mjs";
-import { Ringer, writeJson } from "../lib/ring.mjs";
+import { Ringer, idOf, writeJson } from "../lib/ring.mjs";
 import { TOKEN, checkVault } from "../lib/vault.mjs";
+import { checkConfig, nodeUrls } from "../lib/config.mjs";
+import { makeWatcher } from "../watch.mjs";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "alarms-"));
 const plug = () => { const rung = []; return { rung, ring: async (a) => (rung.push(a), null) }; };
@@ -59,6 +62,39 @@ test("an alarm is not over because its check did not run", async () => {
   await r.pass([wrong], { now: 0 });
   await r.pass([], { now: 200_000, looked: () => false });
   assert.doesNotMatch(p.rung[1].text, /stopped by itself/);
+});
+
+test("an answer left over from the last time does not silence the next alarm, and one that cannot be read stops nothing", async () => {
+  const p = plug(), dir = tmp(), r = new Ringer({ dir, plug: p }), file = join(dir, "answers", `${idOf(wrong.key)}.json`);
+  writeJson(file, { by: "late" });
+  await r.pass([wrong], { now: 0 }); await r.pass([wrong], { now: 200_000 });
+  assert.equal(p.rung.length, 2);
+  writeFileSync(file, "{half");
+  await r.pass([wrong], { now: 400_000 });
+  assert.equal(p.rung.length, 3);
+});
+
+test("what a stranger can leave behind stays quiet once answered", async () => {
+  const p = plug(), dir = tmp(), r = new Ringer({ dir, plug: p }), left = { ...wrong, key: "buffer:x", once: true };
+  await r.pass([left], { now: 0 });
+  writeJson(join(dir, "answers", `${idOf(left.key)}.json`), { by: "a" });
+  await r.pass([left], { now: 200_000 }); await r.pass([left], { now: 200_000 + 7_200_000 });
+  assert.equal(p.rung.length, 1);
+});
+
+test("a node's address that cannot be read is refused without printing it", () => {
+  assert.throws(() => nodeUrls({ ALARM_NODE_1: "https//host/secret-key", ALARM_NODE_2: "http://b" }), (e) => /ALARM_NODE_1/.test(e.message) && !/secret-key/.test(`${e.message}${e.input}`));
+});
+
+test("a node that never finishes an answer does not hold up a pass", { timeout: 60_000 }, async () => {
+  const server = createServer((q, res) => { let body = ""; q.on("data", (x) => { body += x; }); q.on("end", () => { const { method } = JSON.parse(body); const result = method === "getGenesisHash" ? "g" : method === "getSlot" ? 1 : undefined; if (result !== undefined) res.end(JSON.stringify({ result })); }); });
+  await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
+  const url = `http://127.0.0.1:${server.address().port}`, dir = tmp(), core = K().toBase58();
+  writeJson(join(dir, "watch.json"), { genesis: "g", core, dexes: [K().toBase58()] }); writeJson(join(dir, "expected.json"), {});
+  const watcher = await makeWatcher({ dir, urls: [url, url], plug: plug(), checkMs: 200 }), from = Date.now();
+  const r = await watcher.pass();
+  assert.ok(Date.now() - from < 10_000 && !r.healthy);
+  server.closeAllConnections(); server.close();
 });
 
 // ---------- the vault, against a made-up node ----------
@@ -119,6 +155,37 @@ test("vault: an account that was closed is forgotten, not counted", async () => 
   await vaultOf(w, memory);
   w.own.delete(w.pfl); w.t.writeBigUInt64LE(100n, 64);
   assert.deepEqual(await vaultOf(w, memory), []);
+});
+
+test("vault: a deposit while the list is read does not hide a shortfall", async () => {
+  const w = world(); w.t.writeBigUInt64LE(249n, 64);
+  let booked = 100n;
+  w.between = () => { booked += 100n; w.p.writeBigUInt64LE(booked, 104); w.t.writeBigUInt64LE(booked + 149n, 64); };
+  assert.deepEqual((await vaultOf(w)).map((f) => [f.key, f.level]), [[`vault:short:${w.dex}`, 1n]]);
+});
+
+test("vault: a stranger's exchange with a frozen vault of the stranger's own money does not ring, a short one does", async () => {
+  const w = world(), dex = K().toBase58(), vault = K(), mint = K();
+  const d = blank(C.core.DEX_SIZE, C.core.MAGIC.DEX); mint.toBuffer().copy(d, 8); vault.toBuffer().copy(d, 40); d[5] = 6;
+  const t = Buffer.alloc(165); mint.toBuffer().copy(t, 0); vault.toBuffer().copy(t, 32); t[108] = 2;
+  w.own.set(dex, d);
+  const accounts = w.node.accounts;
+  w.node.accounts = async (keys) => { const r = await accounts(keys); return { ...r, list: r.list.map((a, i) => (keys[i] === vault.toBase58() ? { owner: TOKEN, data: Buffer.from(t) } : a)) }; };
+  assert.deepEqual(await vaultOf(w), []);
+  const p = blank(C.core.PORTFOLIO_SIZE, C.core.MAGIC.PORTFOLIO); new PublicKey(dex).toBuffer().copy(p, 8); p.writeBigUInt64LE(1n, 104);
+  w.own.set(K().toBase58(), p);
+  assert.deepEqual((await vaultOf(w)).map((f) => f.key), [`vault:short:${dex}`]);
+});
+
+test("vault: an account with our marker and another size rings", async () => {
+  const w = world(), bigger = blank(C.core.PORTFOLIO_SIZE + 8, C.core.MAGIC.PORTFOLIO);
+  w.own.set(K().toBase58(), bigger);
+  assert.deepEqual((await vaultOf(w)).map((f) => f.key), [`vault:unread:${w.program}`]);
+});
+
+test("watch.json without an exchange is refused", () => {
+  assert.throws(() => checkConfig({ genesis: "g", core: "c" }, ["http://a", "http://b"]), /needs dexes/);
+  assert.ok(checkConfig({ genesis: "g", core: "c", dexes: ["d"] }, ["http://a", "http://b"]));
 });
 
 test("vault: frozen, or with somebody who may take from it, rings", async () => {
