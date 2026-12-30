@@ -118,3 +118,23 @@ test("19 the websocket: one that never opens is left; a good one that is some sl
     go(["wss://one.example", "wss://two.example", "wss://six.example"], (u) => (u.includes("one") ? (dead ? undefined : 9_000_000) : tip()), 34_000)]); assert.equal(a.made, "one,two"); assert.ok(a.ws.healthy, "caught up");
   assert.ok(c.ws.healthy && c.ws.confirmedSlot < 9_000_000, "a slot that never was is forgotten again"); assert.equal(b.made, "clo,two"); assert.ok(b.ws.healthy);
 });
+test("20 a node that was silent for minutes and is well again is used again within a quarter of a minute", async () => {
+  let bad = true, clock = 0; const { g } = mk((n) => (n === "one" && bad ? sleep(50).then(() => { throw new Error("timeout"); }) : ok(n)), { now: () => Date.now() + clock, upstreamTimeoutMs: 50, deadlineMs: 20_000 });
+  for (let i = 0; i < 40; i++) { await read(g); clock += 5100; } bad = false; const t = clock; while ((await read(g)).result !== "one") { clock += 1000; assert.ok(clock - t < 15_000, `${clock - t} ms`); }
+});
+test("21 more orders than the node takes: the newest transaction goes first, those of other services in turn", async () => {
+  for (const label of ["orders", "keeper"]) { const sent = [], { g } = mk((n, b) => { sent.push(+b.params[0].slice(2)); return ok("sig"); }, { upstreams: [`${F};rate=5;burst=1`], burst: 1, burstCap: 1, methodRate: 5 }), all = []; for (let i = 0; i < 6; i++) { all.push(g.submit(label, "sendTransaction", [`tx${i}`])); await sleep(15); } await Promise.all(all);
+    const late = sent.slice(-4); assert.deepEqual(late, [...late].sort((a, b) => (label === "orders" ? b - a : a - b)), `${label}: ${sent}`); }
+});
+test("22 a method that failed for an hour and is well again: the node answers it again within a minute and a quarter, whenever in its rest that is", async () => {
+  for (const long of [62, 64]) { let bad = true, clock = 0; const { g, of } = mk((n, b) => (bad ? today(n, b) : ok(n)), { now: () => Date.now() + clock }); for (let i = 0; i < long; i++) { assert.equal((await read(g)).result.slice(0, 3), "two"); clock += 60_000; } assert.ok(of("one").length <= long + 5, `${of("one").length}`);
+    bad = false; const t = clock; while ((await read(g)).result !== "one") { clock += 5000; assert.ok(clock - t < 75_000, `${long}: ${clock - t} ms`); } }
+});
+test("23 the first node is down and the second does not have that slot or block yet: it says so at once, and is asked once", async () => {
+  for (const [m, code] of [["getSlot", -32016], ["getBlock", -32004]]) { const { g, of } = mk((n, b) => { if (n === "one") throw new Error("connect ECONNREFUSED"); return b.method === m ? no(code, "not yet") : ok("two"); }, { nodes: [K1, K2] }); assert.equal((await read(g)).result, "two"); const n = of("two").length, t = Date.now(), r = await g.submit("orders", m, [{ minContextSlot: 9 }]); assert.equal(r.error?.code, code); assert.ok(Date.now() - t < 500, `${m}: ${Date.now() - t} ms`); assert.equal(of("two").length, n + 1); }
+  const { g } = mk((n) => (n === "one" ? no(-32016, "not yet") : ok("two"))); assert.equal((await g.submit("orders", "getSlot", [{ minContextSlot: 9 }])).result, "two", "another node that is well is still asked");
+});
+test("24 a transaction that the silent first node did pass on, the second says it knows it: accounts are read anew", async () => {
+  let n1 = 0; const { g } = mk((n, b) => { if (b.method === "sendTransaction") { if (n === "one") throw new Error("timeout"); return no(-32002, "Transaction simulation failed: This transaction has already been processed"); } return ok({ context: { slot: 5 }, value: [{ n: ++n1 }] }); }, { nodes: [K1, K2], ttl: { getMultipleAccounts: 60_000 } });
+  const look = async () => JSON.stringify((await g.submit("orders", "getMultipleAccounts", [["k1"]])).result), a = await look(); assert.equal(await look(), a, "kept"); await g.submit("orders", "sendTransaction", ["tx"]); assert.notEqual(await look(), a);
+});

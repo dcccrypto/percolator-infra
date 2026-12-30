@@ -41,7 +41,7 @@ export function makeGateway(opts = {}) {
     maxInflight: opts.maxInflight ?? num("GW_INFLIGHT", 4),
     maxSockets: opts.maxSockets ?? num("GW_SOCKETS", 3),
     deadlineMs: opts.deadlineMs ?? num("GW_DEADLINE_MS", 40_000),
-    awayMs: opts.awayMs ?? num("GW_AWAY_MS", 15_000), awayMaxMs: opts.awayMaxMs ?? num("GW_AWAY_MAX_MS", 300_000), awayAfter: opts.awayAfter ?? 3, // a method that a node fails on while another node answers it: see "a node that fails on one method"
+    awayMs: opts.awayMs ?? num("GW_AWAY_MS", 15_000), awayMaxMs: opts.awayMaxMs ?? num("GW_AWAY_MAX_MS", 60_000), awayAfter: opts.awayAfter ?? 3, // a method that a node fails on while another node answers it: see "a node that fails on one method"
     againMs: opts.againMs ?? 500, // no node is left that could be asked now: asked again after so long, then twice as long, to 4 s
     upstreamTimeoutMs: opts.upstreamTimeoutMs ?? num("GW_UPSTREAM_TIMEOUT_MS", 12_000),
     ttl: { getLatestBlockhash: 1500, getSlot: 1000, getSignatureStatuses: 1200, getBlockHeight: 800, getGenesisHash: 3_600_000, getVersion: 3_600_000, getBlockTime: 600_000, getMinimumBalanceForRentExemption: 600_000, getEpochInfo: 5000,
@@ -146,13 +146,16 @@ export function makeGateway(opts = {}) {
   const mprio = (m) => (m === "getSlot" || m === "getGenesisHash" || m === "getBlockHeight" || m === "getVersion" ? -20 : m === "sendTransaction" ? 0 : m === "simulateTransaction" || m === "getSignatureStatuses" || m === "getLatestBlockhash" ? 1 : m === "getProgramAccounts" ? 4 : 2);
   const score = (q) => (mprio(q.method) < -10 ? mprio(q.method) : (cfg.labelPrio[q.label] ?? 5) * 10 + mprio(q.method)) - (cfg.now() - q.at) / 2000;
 
+  /** Of the order servers' transactions that wait, the newest goes first: an order lives about 10 s and is signed anew, so when there are more than the node takes, those in turn are all too old when they get there */
+  const newestSends = () => { const at = []; queue.forEach((q, i) => { if (q.label === "orders" && q.method === "sendTransaction") at.push(i); }); if (at.length < 2) return; const v = at.map((i) => queue[i]).sort((a, b) => b.at - a.at); at.forEach((i, k) => (queue[i] = v[k])); };
+
   const pump = () => { if (timer) return; timer = setTimeout(() => { timer = null; run(); }, 40); };
   const run = () => {
     const t = cfg.now();
     for (let i = queue.length - 1; i >= 0; i--) if (t > queue[i].deadline) { const q = queue.splice(i, 1)[0]; st.expired++; q.done(q.said ?? { error: { code: -32005, message: `rpc-gateway: waited ${t - q.at} ms for the shared request budget (queue ${queue.length})` } }); }
     for (const u of ups) refill(u);
     refillLabels();
-    queue.sort((a, b) => score(a) - score(b));
+    queue.sort((a, b) => score(a) - score(b)); newestSends();
     for (let i = 0; i < queue.length && inflight < cfg.maxInflight; ) {
       const q = queue[i]; let hit = null; if (q.notBefore > t) { i++; continue; } const lb = q.method === "getGenesisHash" || q.method === "getSlot" ? null : labelBucket(q.label);
       if (lb && lb.n < 1) { lb.throttled++; i++; continue; }
@@ -176,9 +179,9 @@ export function makeGateway(opts = {}) {
       st.upstreamCalls++; u.calls++; win(q.label, q.method, "up"); ((st.upByLabel[q.label] ??= {})[q.method] = ((st.upByLabel[q.label] ??= {})[q.method] ?? 0) + 1);
       let res;
       try { res = await request(u.url, JSON.stringify({ jsonrpc: "2.0", id: 1, method: q.method, params: q.params })); } catch (e) {
-        st.upstreamErr++; u.why = String(e.message).slice(0, 80); (q.failed ??= new Set()).add(u); if (HEAVY.has(q.method)) { if (q.paidList) { blame(u, mk); if (first) u.downUntil = cfg.now() + 5000; q.done(NO_LIST); } else { blameAlone(u, mk, first); requeue(q, u); } return; }
-        // the calls that were under way together count as one; it doubles only while another node can answer
-        if (cfg.now() >= u.downUntil || (u.quiet && first)) { u.quiet = ups.some((x) => x !== u && could(x, q) && cfg.now() >= x.downUntil) ? u.quiet + 1 : 1; const ms = Math.min(60_000, 5000 * 2 ** (u.quiet - 1)); u.downUntil = cfg.now() + ms; cfg.log(`upstream error ${hostOf(u.url)}: ${u.why}; down ${ms / 1000} s`); }
+        st.upstreamErr++; u.why = String(e.message).slice(0, 80); if (!u.quiet) (q.failed ??= new Set()).add(u); /* (a node that is silent altogether is down, that is not the method's fault) */ if (HEAVY.has(q.method)) { if (q.paidList) { blame(u, mk); if (first) u.downUntil = cfg.now() + 5000; q.done(NO_LIST); } else { blameAlone(u, mk, first); requeue(q, u); } return; }
+        // the calls that were under way together count as one; it doubles, up to 10 s, only while another node can answer: a trial costs one call, and until it is seen that the node is back the others carry everything
+        if (cfg.now() >= u.downUntil || (u.quiet && first)) { u.quiet = ups.some((x) => x !== u && could(x, q) && cfg.now() >= x.downUntil) ? u.quiet + 1 : 1; const ms = Math.min(10_000, 5000 * 2 ** (u.quiet - 1)); u.downUntil = cfg.now() + ms; cfg.log(`upstream error ${hostOf(u.url)}: ${u.why}; down ${ms / 1000} s`); }
         requeue(q, u); return;
       }
       if (u.quiet) { u.quiet = 0; u.downUntil = 0; }
@@ -200,16 +203,17 @@ export function makeGateway(opts = {}) {
       if (q.method === "getProgramAccounts" && q.params?.[1]?.withContext && Array.isArray(j.result)) { u.noGpaCtx = true; cfg.log(`upstream ${hostOf(u.url)} ignores withContext on getProgramAccounts: not used for those calls`); requeue(q, u); return; }
       if (j.error && (nodeError(j.error.code) || NOT_HERE.has(j.error.code))) {
         const ill = nodeError(j.error.code); if (ill) { st.upstreamErr++; u.nErr++; u.why = `${q.method}: ${j.error.code}`; } if (q.paidList) { if (ill) blame(u, mk); q.done(NO_LIST); return; }
-        if (ill) (q.failed ??= new Set()).add(u); next(q, u, { error: j.error }); return;
+        if (ill) (q.failed ??= new Set()).add(u); next(q, u, { error: j.error }, ill); return;
       }
       fine(u, mk); if (q.failed) for (const x of q.failed) if (x !== u) blame(x, mk);
       q.done(j.error ? { error: j.error } : { result: j.result });
     } finally { inflight--; const a = u.away.get(mk); if (a === aw && a?.trial && mine) { a.trial = false; if (q.failed?.has(u)) { a.tried = true; a.until = Math.max(a.until, cfg.now() + cfg.againMs); } /* the next trial waits until another node has answered this one, or a moment */ } pump(); }
   };
-  /** this node gave no answer, but words. The next one is asked; when none is left that was not asked, those words are the answer. Another one that is only away, down or resting now: up to three more rounds, it or the others may be well again in a moment */
-  const next = (q, u, said) => {
+  /** `wait` false: a node that is well has said that it does not have it (yet): whoever asked decides whether to ask again. It is not held back for a node that is down.
+   *  This node gave no answer, but words. The next one is asked; when none is left that was not asked, those words are the answer. Another one that is only away, down or resting now: up to three more rounds, it or the others may be well again in a moment */
+  const next = (q, u, said, wait = true) => {
     (q.tried ??= new Set()).add(u); q.said = said; if (cfg.now() >= q.deadline) { q.done(said); return; } if (ups.some((x) => !q.tried.has(x) && usable(x, q))) { queue.push(q); pump(); return; }
-    if (ups.some((x) => !q.tried.has(x) && could(x, q)) && (q.rounds = (q.rounds ?? 0) + 1) <= 3) { later(q); return; } q.done(said);
+    if (wait && ups.some((x) => !q.tried.has(x) && could(x, q)) && (q.rounds = (q.rounds ?? 0) + 1) <= 3) { later(q); return; } q.done(said);
   };
   const later = (q) => { q.tried.clear(); q.again = Math.min(4000, q.again ? q.again * 2 : cfg.againMs); q.notBefore = cfg.now() + q.again; queue.push(q); pump(); };
   const requeue = (q, u) => {
@@ -526,7 +530,7 @@ export function makeGateway(opts = {}) {
     const done = (v) => {
       if (acctKeys && method === "getMultipleAccounts" && v.result !== undefined) acctSeed(acctKeys, reqAt, v.result);
       if (key) { if (ttl && v.result !== undefined) cache.set(key, { at: cfg.now(), v }); const w = inflightKeys.get(key) ?? []; inflightKeys.delete(key); for (const r of w) r(v); }
-      if (method === "sendTransaction" && v.result !== undefined) { st.sent++; watchSig(v.result); for (const k of [...cache.keys()]) if (/^[SP](getAccountInfo|getMultipleAccounts|getProgramAccounts|getBalance|getTokenAccountBalance)/.test(k)) cache.delete(k); }
+      if (method === "sendTransaction" && (v.result !== undefined || /already been processed/.test(v.error?.message))) { /* also what the next node says of one that the silent first node did pass on */ if (v.result !== undefined) { st.sent++; watchSig(v.result); } for (const k of [...cache.keys()]) if (/^[SP](getAccountInfo|getMultipleAccounts|getProgramAccounts|getBalance|getTokenAccountBalance)/.test(k)) cache.delete(k); }
       resolve(v);
     };
     // getAccountInfo calls that arrive within batchMs with the same options are ONE getMultipleAccounts upstream (the keepers read the accounts of a market one by one)
