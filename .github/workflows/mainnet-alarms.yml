@@ -21,6 +21,13 @@ jobs:
       - name: without a chain
         working-directory: mainnet-setup
         run: node --test alarms/test/offline.test.mjs
+      - name: TEMPORARY, the new tests against the code before the review
+        working-directory: mainnet-setup
+        run: |
+          git fetch -q --depth=1 origin 0dbff2495776f12390d7f24abcd778e9066ed991
+          git checkout -q FETCH_HEAD -- alarms/lib alarms/watch.mjs
+          node --test --test-force-exit alarms/test/offline.test.mjs || true
+          git checkout -q HEAD -- alarms
       - name: the validator, mainnet's version
         run: |
           curl -sSfL -o /tmp/agave.tar.bz2 https://github.com/anza-xyz/agave/releases/download/$AGAVE/solana-release-x86_64-unknown-linux-gnu.tar.bz2

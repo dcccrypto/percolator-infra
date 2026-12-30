@@ -214,8 +214,9 @@ try {
     ok("the open position closes", closed === "LANDED" && (await size()) === 0n, closed);
     const again = await order(true, 20_000n, false);
     ok("and nothing new opens after it", again !== "LANDED" && (await size()) === 0n, again);
-    await sleep(3000);
-    ok("the price goes on", (await count()) > c0);
+    let c1 = await count();
+    for (let n = 0; n < 20 && c1 <= c0; n++) { await sleep(1500); c1 = await count(); } // the robots post every second and a half, not always in time on a small runner
+    ok("the price goes on", c1 > c0, `agreements ${c0} to ${c1}${c1 > c0 ? "" : `; the price robots said: ${w.robotError ?? "nothing"}`}`);
     await settle();
   }
 
