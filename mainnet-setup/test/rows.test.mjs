@@ -35,6 +35,9 @@ test("before the pool's money goes in: the market without price, cap or buffer i
   for (const [n, a] of [["bufPool", null], ["market", bytes("market", BUFFER, u64(0n))], ["market", null]]) assert.ok((await wrongIn("market", show({ [n]: a }))).length > 0, n);
   const f = (r) => `${r.group}/${r.what}`, bad = (await wrongIn("market", show({ market: null, bufPool: null }))).map(f); for (const w of ["market/loss buffer, USDC", "loss buffer/shares of others", "market/price", "market/cap in contracts", "market/that cap"]) assert.ok(bad.some((b) => b.startsWith(w)), `${w}: ${bad.join("; ")}`);
 });
+test("a live key in a spare place of the price set, a program that may trade for the pool or our seat: red on every day", async () => {
+  for (const o of [first, later]) { has(await verify(show({ set: bytes("set", 200 + 48 * 5 + 44, [1]) }), o), "price set/live keys in the other places"); for (const [n, g] of [["pool", "pool"], ["seatPortfolio", "our seat"]]) has(await verify(show({ [n]: bytes(n, 72, Buffer.alloc(32, 9)) }), o), `${g}/a program that may trade for it`); }
+});
 test("two nodes that show other money do not agree", async () => { await assert.rejects(verify(show({}, { dexVault: token("dexVault", 0n) }), { seconds: 0.01 }), { code: "nodes-differ" }); });
 test("a multisig that names more members than fit is no multisig, and is not read into the memory", () => {
   const key = d.multisig.guardian, a = account("guardian"), at = 94 + (a.data[94] ? 33 : 1) + 1, data = Buffer.from(a.data); assert.equal(data.readUInt32LE(at), plan.roles.guardian.voters.length); data.writeUInt32LE(0x7fffffff, at);
