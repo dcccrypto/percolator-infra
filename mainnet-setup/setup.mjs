@@ -70,7 +70,7 @@ async function open(o, { withKey }) {
   const key = withKey ? keyFile(resolve(need2(o.key, "--key")), "the set-up key") : { publicKey: d.setupKey }; need(key.publicKey.toBase58() === plan.setupKey, "wrong-key", `the set-up key file is ${key.publicKey.toBase58()}, the plan says ${plan.setupKey}`);
   const keys = withKey ? readKeys(dir, plan) : Object.fromEntries(["set", ...FRESH, ...PROGRAMS.flatMap((n) => [`program_${n}`, `buffer_${n}`])].map((n) => [n, { publicKey: d.setupKey }]));
   const files = withKey ? readPrograms(resolve(need2(o.programs, "--programs")), PROG) : Object.fromEntries(PROGRAMS.map((n) => [n, { length: PROG[n].bytes }]));
-  const rents = await new Rents(nodes).load(), sender = new Sender({ nodes, key, journal: join(dir, "journal.jsonl"), microLamports: plan.microLamports });
+  await nodes.startAt(d.setupKey); const rents = await new Rents(nodes).load(), sender = new Sender({ nodes, key, journal: join(dir, "journal.jsonl"), microLamports: plan.microLamports });
   const minutes = o.minutes === undefined ? 60 : Number(o.minutes); if (!(minutes >= 0)) need2(undefined, "a number after --minutes");
   const x = { nodes, sender, plan, d, keys, files, rents, log: say, minutes, again: o.again ?? [], gapMs: isPractice(genesis, o.node) ? 4 : 50 }; x.steps = buildSteps(x); return { ...x, dir, genesis, key };
 }
@@ -83,7 +83,7 @@ async function cmdRun(o) {
   const asked = { genesis: x.genesis, urls: o.node, approvalPath: o.approval, hash, costUsdc: money.all, alwaysAsk: !!o["ask-anyway"] }; gate({ ...asked, costLamports: 0n });
   await look1(x);
   // what was spent is counted from the chain, over all runs together, before anything can refuse: the approval's limit holds however often this is started
-  const spentFile = join(dir, "start.json"), { sender } = x; let start = existsSync(spentFile) ? JSON.parse(readFileSync(spentFile, "utf8")) : { spent: "0", cursor: (await sender.spentSince(null, 1)).cursor };
+  const spentFile = join(dir, "start.json"), { sender } = x; let start = existsSync(spentFile) ? JSON.parse(readFileSync(spentFile, "utf8")) : { spent: "0", cursor: await nodes.startAt(d.setupKey) };
   const book = async () => { const r = await sender.spentSince(start.cursor); start = { spent: String(BigInt(start.spent) + r.spent), cursor: r.cursor }; put(spentFile, JSON.stringify(start)); }; await book();
   const have = await nodes.balance(d.setupKey);
   const c = await costs(x), spent = BigInt(start.spent);

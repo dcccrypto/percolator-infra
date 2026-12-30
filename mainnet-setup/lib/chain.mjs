@@ -10,7 +10,7 @@ export const point = (name) => globalThis.__setupPoint?.(name);
 export class Nodes {
   constructor(urls) {
     need(urls.length === 2, "two-nodes", "two nodes are needed: --node URL --node URL");
-    this.urls = urls; this.conns = urls.map((u) => new Connection(u, { commitment: "confirmed", confirmTransactionInitialTimeout: 90_000 })); this.a = this.conns[0]; this.b = this.conns[1];
+    this.urls = urls; this.conns = urls.map((u) => new Connection(u, { commitment: "confirmed", confirmTransactionInitialTimeout: 90_000 })); this.a = this.conns[0]; this.b = this.conns[1]; this.since = 0;
   }
   name(i) { return `node ${i + 1} (${hostOf(this.urls[i])})`; }
   async ask(i, what, f) {
@@ -23,9 +23,9 @@ export class Nodes {
     const [s, t] = await Promise.all([0, 1].map((i) => this.ask(i, "slot", (c) => c.getSlot("confirmed")))); need(Math.abs(s - t) <= 150, "node-behind", `one node is ${Math.abs(s - t)} slots behind the other`);
     return x;
   }
-  /** accounts as both nodes show them, final, and not older than this moment (final is some seconds behind). Differs: wait for the slower one, then refuse. */
+  /** accounts as both nodes show them, final, and not older than the set-up key's last transaction (`since`; final is some seconds behind). Differs: wait for the slower one, then refuse. */
   async both(keys, what, seconds = 90) {
-    const until = Date.now() + seconds * 1000, since = Math.max(...await Promise.all([0, 1].map((i) => this.ask(i, "slot", (c) => c.getSlot("confirmed")))));
+    const until = Date.now() + seconds * 1000, { since } = this;
     for (;;) {
       const [x, y] = await Promise.all([0, 1].map((i) => this.ask(i, what, (c) => c.getMultipleAccountsInfoAndContext(keys, "finalized")))), late = [x, y].findIndex((r) => r.context.slot < since);
       const bad = keys.findIndex((_, i) => !same(x.value[i], y.value[i])); if (bad < 0 && late < 0) return x.value;
@@ -33,6 +33,8 @@ export class Nodes {
       await sleep(1000);
     }
   }
+  /** the slot of the last transaction of `key` */
+  async startAt(key) { const [l] = await this.ask(0, "its transactions", (c) => c.getSignaturesForAddress(key, { limit: 1 }, "confirmed")); this.since = Math.max(this.since, l?.slot ?? 0); return l?.signature ?? null; }
   get(k) { return this.ask(0, "an account", (c) => c.getAccountInfo(k, "confirmed")); }
   many(ks) { return this.ask(0, "accounts", (c) => c.getMultipleAccountsInfo(ks, "confirmed")); }
   balance(k) { return this.ask(0, "a balance", async (c) => BigInt(await c.getBalance(k, "confirmed"))); }
@@ -47,7 +49,7 @@ export class Rents {
 }
 
 export class Sender {
-  constructor({ nodes, key, journal, microLamports, mayspend }) { Object.assign(this, { nodes, key, journal, micro: microLamports, mayspend }); this.sent = 0; this.fees = 0n; }
+  constructor({ nodes, key, journal, microLamports }) { Object.assign(this, { nodes, key, journal, micro: microLamports }); }
   note(e) { const f = openSync(this.journal, "a", 0o600); try { appendFileSync(f, `${JSON.stringify({ at: new Date().toISOString(), ...e })}\n`); fsyncSync(f); } finally { closeSync(f); } }
   build(ixs, signers, blockhash, cu) {
     if (this.until && Date.now() >= this.until) refuse("approval-other-day", "the day of the approval is over. Nothing more is sent without a new one.");
@@ -56,9 +58,9 @@ export class Sender {
     const all = new Map([this.key, ...signers].map((k) => [k.publicKey.toBase58(), k])); tx.sign([...all.values()]); return tx;
   }
   /** what left the key since `cursor`, from the chain's own record of every transaction it paid for. Money that others send to it does not hide anything. */
-  async spentSince(cursor, only = 1000) {
+  async spentSince(cursor) {
     const key = this.key.publicKey, sigs = []; let before, spent = 0n;
-    for (;;) { const l = await this.nodes.ask(0, "its transactions", (c) => c.getSignaturesForAddress(key, { before, until: cursor ?? undefined, limit: only }, "confirmed")); sigs.push(...l.map((x) => x.signature)); if (only === 1) return { spent, cursor: sigs[0] ?? null }; if (l.length < 1000) break; before = l.at(-1).signature; }
+    for (;;) { const l = await this.nodes.ask(0, "its transactions", (c) => c.getSignaturesForAddress(key, { before, until: cursor ?? undefined, limit: 1000 }, "confirmed")); sigs.push(...l.map((x) => x.signature)); if (l.length < 1000) break; before = l.at(-1).signature; }
     for (let i = 0; i < sigs.length; i += 50) await this.nodes.ask(0, "its transactions", async (c) => {
       const part = await c.getTransactions(sigs.slice(i, i + 50), { maxSupportedTransactionVersion: 0, commitment: "confirmed" }); if (part.some((t) => !t?.meta)) throw new Error("a transaction is not there yet"); let sum = 0n;
       for (const t of part) if (t.transaction.message.staticAccountKeys[0].equals(key)) sum += BigInt(t.meta.preBalances[0]) - BigInt(t.meta.postBalances[0]); spent += sum; });
@@ -77,12 +79,12 @@ export class Sender {
     for (let n = 0; ; n++) {
       const st = (await this.nodes.ask(0, "a signature", (c) => c.getSignatureStatuses([sig]))).value[0];
       if (st?.err) { this.note({ step: label, sig, state: "failed", err: st.err }); throw new TrialFailed(label, st.err, []); }
-      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) break;
+      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) { this.nodes.since = Math.max(this.nodes.since, st.slot); break; }
       if (n % 4 === 3) { if ((await this.nodes.ask(0, "the height", (c) => c.getBlockHeight("confirmed"))) > lastValidBlockHeight) { this.note({ step: label, sig, state: "expired" }); throw new TrialFailed(label, "it did not land in time", []); }
         conn.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }).catch(() => {}); }
       await sleep(350);
     }
-    this.sent++; this.note({ step: label, sig, state: "in" }); point(`in ${label}`); return sig;
+    this.note({ step: label, sig, state: "in" }); point(`in ${label}`); return sig;
   }
 }
 /** A transaction that the chain refused, or that did not land. The step is looked at again and tried again. */
