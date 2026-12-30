@@ -75,7 +75,7 @@ test("an answer left over from the last time does not silence the next alarm, an
 });
 
 test("what a stranger can leave behind stays quiet once answered", async () => {
-  const p = plug(), dir = tmp(), r = new Ringer({ dir, plug: p }), left = { ...wrong, key: "buffer:x", once: true };
+  const p = plug(), dir = tmp(), r = new Ringer({ dir, plug: p }), left = { ...wrong, key: "buffer:x", slow: true };
   await r.pass([left], { now: 0 });
   writeJson(join(dir, "answers", `${idOf(left.key)}.json`), { by: "a" });
   await r.pass([left], { now: 200_000 }); await r.pass([left], { now: 200_000 + 7_200_000 });

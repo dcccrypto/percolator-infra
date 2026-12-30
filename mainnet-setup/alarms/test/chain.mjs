@@ -72,6 +72,8 @@ try {
   let now = Date.now();
   /** one pass, a minute later on the alarms' own clock */
   const pass = async () => { await sleep(900); now += 60_000; const r = await watcher.pass(now); return { ...r, keys: r.findings.map((f) => f.key), text: r.findings.map((f) => `${f.title}: ${f.text}`).join(" | ") }; };
+  /** alarm 1 as for a large exchange: the list and the vault of one slot, on a real validator */
+  const forced = async (url, memory) => { const { checkVault } = await import("../lib/vault.mjs"), { Node } = await import("../lib/rpc.mjs"); return checkVault(new Node(url), readJson(join(dir, "watch.json")), memory, { oneCall: 0, waitMs: 200 }); };
   const books = async () => { const { checkVault } = await import("../lib/vault.mjs"), { Node } = await import("../lib/rpc.mjs"); return (await checkVault(new Node(chain.url), readJson(join(dir, "watch.json")), {})).dexes.get(dex); };
   const forgetAll = async () => { for (const a of Object.values(watcher.ringer.open)) writeJson(join(dir, "answers", `${a.id}.json`), { by: "test" }); await pass(); };
   /** after a change of ours: record again, answer what rang: the watcher that runs is quiet, without a new start */
@@ -98,8 +100,8 @@ try {
   const first = await books();
   ok("the books of the launch add up to the vault, to the atom", first.books === first.holds && first.books === 200n * U, `books ${first.books}, vault ${first.holds}, ${first.markets.size} market(s), ${first.portfolios} portfolios`);
   {
-    let trading = true; const seen = [];
-    const watching = (async () => { while (trading) seen.push(await pass()); })();
+    let trading = true; const seen = [], large = [], memory = {};
+    const watching = (async () => { while (trading) { seen.push(await pass()); large.push(await forced(chain.url, memory)); } })();
     await W.send(chain, [SystemProgram.transfer({ fromPubkey: chain.bank.publicKey, toPubkey: t.publicKey, lamports: 1e9 }), createAssociatedTokenAccountIdempotentInstruction(chain.bank.publicKey, tok, t.publicKey, d.mint), createTransferInstruction(chain.usdc, tok, chain.bank.publicKey, 40n * U)], []);
     await W.send(chain, [...C.orders.prepareSeatIxs(pool, { wallet: t.publicKey, payer: t.publicKey, lamports: await rent(C.orders.SEAT_SIZE) }), C.core.createProgramAccount({ payer: t.publicKey, account: pfl.publicKey, programId: P.percolator, space: C.core.PORTFOLIO_SIZE, lamports: await rent(C.core.PORTFOLIO_SIZE) }), C.orders.openSeat(pool, { wallet: t.publicKey, portfolio: pfl.publicKey, key: t.publicKey, keyEnd: 1n << 60n }), C.orders.seatRecord(pool, { payer: t.publicKey, portfolio: pfl.publicKey })], [pfl], { payer: t });
     await deposit(30n * U);
@@ -113,6 +115,8 @@ try {
     trading = false; await watching; seen.push(await pass(), await pass());
     ok("a stranger deposits, buys, closes and takes the money home while the watcher looks", bought === "LANDED" && sold === "LANDED" && home === "LANDED", `${bought}, ${sold}, ${home}`);
     ok(`QUIET DAY: ${seen.length} passes, nothing rang`, seen.length >= 5 && seen.every((r) => r.keys.length === 0 && r.healthy) && rung.length === 0, seen.flatMap((r) => r.keys).slice(0, 5).join(" ") || "no finding");
+    const told = large.filter((r) => r.unsure.length === 0).length;
+    ok("read as a large exchange, with trading going on: nothing rings, and books and vault of one moment are had", large.every((r) => r.findings.length === 0) && told * 2 >= large.length && told > 0, `${told} of ${large.length} looks were of one slot`);
     const after = await books();
     ok("after the trades the books are within a few atoms of the vault", after.holds >= after.books && after.holds - after.books < 100n, `books ${after.books}, vault ${after.holds}`);
   }
@@ -124,6 +128,9 @@ try {
     second.mode.lie = forge(vault, (b) => b.writeBigUInt64LE(short, 64));
     let r = await pass();
     ok("one node shows the vault one atom short: it rings", r.keys.includes(`vault:short:${dex}`) && rung.some((a) => /LESS THAN THE BOOKS/.test(a.title)), r.text.slice(0, 200));
+    ok("and says: the first step, that only node 2 sees it, and that the exchange is ours", /^First: .*ONLY node 2 says so.*OUR exchange/s.test(rung.at(-1).text), rung.at(-1).text.slice(0, 420));
+    const big = await forced(second.url, {});
+    ok("read as a large exchange it rings too", big.findings.some((f) => f.key === `vault:short:${dex}`) && big.unsure.length === 0, big.findings.map((f) => f.key).join(" "));
     const n = rung.length; now += 120_000; await pass();
     ok("nobody answers: it rings again", rung.length > n);
     for (const a of Object.values(watcher.ringer.open)) writeJson(join(dir, "answers", `${a.id}.json`), { by: "test" });
@@ -171,6 +178,7 @@ try {
     await W.vote(chain, w.ms.upgrade, i, w.voters[0]); await W.vote(chain, w.ms.upgrade, i, w.voters[1]);
     r = await pass();
     ok("two have signed: it rings again, as signed and waiting", r.keys.includes(`proposal:upgrade:${i}:Approved`) && r.rang.some((a) => /SIGNED and waiting/.test(a.title)), r.keys.join(" "));
+    ok("and says until when it can be cancelled, by how many", /may run from 20\d\d-.*only CANCEL stops it now, by 2 signers/.test(r.text), r.text.slice(0, 300));
     await sleep(13_500); await W.execute(chain, w.ms.upgrade, i, w.voters[0]);
     r = await pass();
     ok("the upgrade runs: the program changed, and it rings", has(r, /^changed:program push_feed: code sha256:/) && has(r, /^changed:program push_feed: last changed in slot:/), r.keys.join(" "));

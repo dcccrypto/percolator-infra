@@ -79,6 +79,24 @@ test("more than 99 accounts and never two reads of one moment: it says it cannot
   assert.deepEqual(r.findings, []);
 });
 
+test("the watcher rings CANNOT TELL after three passes without one moment, and not before", async () => {
+  const program = K().toBase58(), dex = K().toBase58(), vault = K(), mint = K(), own = new Map();
+  const d = blank(C.core.DEX_SIZE, C.core.MAGIC.DEX); mint.toBuffer().copy(d, 8); vault.toBuffer().copy(d, 40); d[5] = 6; own.set(dex, d);
+  for (let i = 0; i < 100; i++) { const p = blank(C.core.PORTFOLIO_SIZE, C.core.MAGIC.PORTFOLIO); new PublicKey(dex).toBuffer().copy(p, 8); p.writeBigUInt64LE(100n, 104); own.set(K().toBase58(), p); }
+  const token = () => { const t = Buffer.alloc(165); mint.toBuffer().copy(t, 0); vault.toBuffer().copy(t, 32); t.writeBigUInt64LE(10_000n, 64); t[108] = 1; return t; };
+  let slot = 100;
+  const a = await fake({ program, own, vault: vault.toBase58(), token, slot: () => ++slot }), dir = tmp(), way = plug();
+  try {
+    writeJson(join(dir, "watch.json"), { genesis: "g", core: program, dexes: [dex] }); writeJson(join(dir, "expected.json"), {});
+    const watcher = await makeWatcher({ dir, urls: [a.url, a.url], plug: way, check: { vault: { waitMs: 1, gapMs: 0 } } });
+    await watcher.pass(1000); await watcher.pass(61_000);
+    assert.equal(way.rung.length, 0);
+    await watcher.pass(121_000);
+    assert.equal(way.rung.length, 1);
+    assert.match(way.rung[0].title, /CANNOT TELL/);
+  } finally { a.close(); }
+});
+
 // ---------- what a stranger can leave on the chain ----------
 test("a hundred uploads that a stranger leaves are one ring with a count, and a real change still rings at once", async () => {
   const bufs = Array.from({ length: 100 }, () => K().toBase58()), node = { host: "made-up", owned: async () => ({ slot: 1, list: bufs.map((pubkey) => ({ pubkey })) }), accounts: async () => ({ slot: 1, list: [] }) };
@@ -130,6 +148,21 @@ test("an answer to an earlier ring of the same thing counts", async () => {
   answered.add("1");
   await r.pass([wrong], { now: 240_000 });
   assert.equal(p.rung.length, 2);
+});
+
+test("an answer to an earlier ring does not answer what has come since", async () => {
+  const answered = new Set(), p = plug(), r = new Ringer({ dir: tmp(), plug: { ring: async (a) => `${p.rung.push(a)}`, answered: async (x) => (answered.has(x) ? "K" : null) } });
+  const one = { key: "changed:a:1", group: "role", title: "Changed: a", text: "a" }, two = { key: "changed:b:1", group: "role", title: "Changed: b", text: "b" };
+  await r.pass([one], { now: 0 });
+  await r.pass([one, two], { now: 1000 });
+  assert.equal(p.rung.length, 2, "something new in the same kind rings at once");
+  answered.add("1");
+  await r.pass([one, two], { now: 2000 });
+  assert.equal(p.rung.length, 3, "the second thing was not answered");
+  answered.add("3");
+  await r.pass([one, two], { now: 3000 });
+  await r.pass([one, two], { now: 200_000 });
+  assert.equal(p.rung.length, 3);
 });
 
 test("two ways to a phone: one that fails does not stop the other, and is reported", async () => {

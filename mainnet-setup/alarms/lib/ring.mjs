@@ -1,9 +1,14 @@
 /**
  * An alarm stays until a person has answered it, also when what caused it is over. Until then it rings again and again.
- * After an answer it is quiet for a while, and rings again if it still stands then, or at once if it got worse.
  *
- * A finding: { key, title, text, level?, once? }  `level` (a whole number as a string or bigint) says how bad, for "got worse".
- * `once`: after an answer it stays quiet for as long as it stands (for what a stranger can leave on the chain and we cannot remove at once).
+ * A finding: { key, title, text, step?, group?, slow?, level? }
+ *   `group`  findings of one kind are one alarm: one ring with a count, not one for each. Without it the finding is alone.
+ *   `step`   what to do first; it is told first.
+ *   `level`  (a whole number as a string or bigint) says how bad, for "got worse".
+ *   `slow`   anybody can cause it for a few cents (an upload in our name, a program made longer): at most one ring an hour, and
+ *            after an answer it stays quiet until there is a new one.
+ * An answer covers what the answered ring told. What is new or worse since then rings (at once; `slow` within the hour). What is
+ * answered and still stands rings again after `quietSeconds`.
  * A plug:    { ring(alarm) -> receipt, answered?(receipt) -> "who" | null }  how a phone rings; see plugs/.
  */
 import { createHash } from "node:crypto";
@@ -22,6 +27,20 @@ export function writeJson(file, value) {
   renameSync(`${file}.new`, file);
 }
 
+const HOUR = 3_600_000, RECEIPTS = 30;
+const levels = (items) => Object.fromEntries(Object.entries(items).map(([k, i]) => [k, i.level]));
+/** of what stands: what was not told by `told`, or has got worse since */
+const newer = (items, told) => Object.entries(items).filter(([k, i]) => told?.[k] === undefined || worse(i.level, told[k]));
+
+/** one message for a kind: the newest first, its step before everything, then how many and which */
+function message(a) {
+  const all = Object.values(a.items).sort((x, y) => y.at - x.at || (worse(y.level, x.level) ? 1 : -1)), [top, ...others] = all;
+  const fresh = a.covers ? newer(a.items, a.covers).length : 0;
+  const more = others.length ? ` ALSO ${others.slice(0, 3).map((i) => i.what ?? i.title).join("; ")}${others.length > 3 ? `; and ${others.length - 3} more` : ""}.` : "";
+  const count = all.length > 1 ? `${all.length} of this kind${fresh ? `, ${fresh} new since the answer` : ""}. ` : "";
+  return { title: all.length > 1 ? `${top.title} (${all.length})` : top.title, text: `${top.step ? `First: ${top.step}\n` : ""}${count}${top.text}${more}` };
+}
+
 export class Ringer {
   constructor({ dir, plug, repeatSeconds = 120, quietSeconds = 3600, name = "alarms" }) {
     Object.assign(this, { dir, plug, repeatMs: repeatSeconds * 1000, quietMs: quietSeconds * 1000 });
@@ -30,15 +49,18 @@ export class Ringer {
     this.open = readJson(this.file, {});
   }
 
-  /** an answer left by answer.mjs, or one that the plug knows of */
-  async answerOf(a, now) {
+  /** an answer left by answer.mjs, or one that the plug knows of for any ring so far: who, and what that ring had told */
+  async answerOf(a) {
     const file = join(this.dir, "answers", `${a.id}.json`);
     try {
       const left = readJson(file, null);
-      if (left) { rmSync(file); return left.by ?? "somebody"; }
+      if (left) { rmSync(file); return { by: left.by ?? "somebody", covers: a.told ?? levels(a.items) }; }
     } catch (e) { console.error(`the answer for ${a.id} cannot be read, it goes on ringing: ${e.code ?? e.name}`); } // never stops the other alarms
-    if (!a.receipt || !this.plug.answered) return null;
-    try { return await this.plug.answered(a.receipt); } catch { return null; } // not known: it goes on ringing
+    if (!this.plug.answered) return null;
+    for (const r of [...(a.receipts ?? [])].reverse()) {
+      try { const by = await this.plug.answered(r.receipt); if (by) return { by, covers: r.told }; } catch { /* not known: it goes on ringing */ }
+    }
+    return null;
   }
 
   /**
@@ -46,28 +68,41 @@ export class Ringer {
    * did not run is not over. Returns what rang and what could not be rung.
    */
   async pass(findings, { now = Date.now(), looked = () => true } = {}) {
-    const rang = [], failed = [], found = new Map(findings.map((f) => [f.key, f]));
+    const rang = [], failed = [], groups = new Map(), found = new Set();
     for (const a of Object.values(this.open)) {
-      const who = await this.answerOf(a, now);
-      if (who && !a.answeredAt) Object.assign(a, { answeredAt: now, answeredBy: who, answeredLevel: a.level ?? 0, receipt: null });
+      const got = await this.answerOf(a);
+      if (got) Object.assign(a, { answeredAt: a.answeredAt ?? now, answeredBy: got.by, covers: { ...a.covers, ...got.covers }, receipts: [] });
     }
-    for (const [key, f] of found) {
-      const level = String(f.level ?? 0);
-      let a = this.open[key];
+    for (const f of findings) { const g = f.group ?? f.key; found.add(f.key); (groups.get(g) ?? groups.set(g, []).get(g)).push(f); }
+    for (const [group, list] of groups) {
+      let a = this.open[group];
       if (!a) {
-        a = this.open[key] = { id: idOf(key), key, since: now, rings: 0, lastRung: null };
+        a = this.open[group] = { id: idOf(group), key: group, since: now, rings: 0, lastRung: null, items: {} };
         try { rmSync(join(this.dir, "answers", `${a.id}.json`), { force: true }); } catch {} // left over from the last time: not an answer to this
-      } else if (a.answeredAt && !f.once && (worse(level, a.answeredLevel) || now - a.answeredAt >= this.quietMs)) Object.assign(a, { answeredAt: null, answeredBy: null, lastRung: null });
-      else if (!a.answeredAt && worse(level, a.level)) a.lastRung = null;
-      Object.assign(a, { title: f.title, text: f.text, level, overAt: null });
+      }
+      for (const f of list) a.items[f.key] = { title: f.title, text: f.text, step: f.step, what: f.what, level: String(f.level ?? 0), at: a.items[f.key]?.at ?? now };
+      a.slow = list.every((f) => f.slow);
+      a.overAt = null;
     }
-    for (const [key, a] of Object.entries(this.open)) {
-      if (!found.has(key) && looked(key)) { if (a.answeredAt) { delete this.open[key]; continue; } a.overAt ??= now; }
-      if (a.answeredAt || (a.lastRung !== null && now - a.lastRung < this.repeatMs)) continue;
+    for (const [group, a] of Object.entries(this.open)) {
+      const gone = Object.keys(a.items).filter((k) => !found.has(k) && looked(k));
+      if (gone.length === Object.keys(a.items).length) { if (a.answeredAt) { delete this.open[group]; continue; } a.overAt ??= now; }
+      else for (const k of gone) delete a.items[k];
+      const hourPassed = a.lastRung === null || now - a.lastRung >= HOUR;
+      if (a.answeredAt) {
+        const fresh = newer(a.items, a.covers).length > 0;
+        if (!(a.slow ? fresh && hourPassed : fresh || now - a.answeredAt >= this.quietMs)) continue;
+        Object.assign(a, { answeredAt: null, answeredBy: null, lastRung: null });
+      } else if (a.lastRung !== null) {
+        const due = a.slow ? hourPassed : newer(a.items, a.told).length > 0 || now - a.lastRung >= this.repeatMs;
+        if (!due) continue;
+      }
+      const { title, text } = message(a), told = levels(a.items);
       const over = a.overAt ? ` It stopped by itself at ${new Date(a.overAt).toISOString()}; it still wants an answer.` : "";
       try {
-        a.receipt = (await this.plug.ring({ id: a.id, title: a.title, text: a.text + over, since: a.since, rings: a.rings + 1 })) ?? null;
-        a.rings++; a.lastRung = now; rang.push(a);
+        const receipt = (await this.plug.ring({ id: a.id, title, text: text + over, since: a.since, rings: a.rings + 1 })) ?? null;
+        if (receipt !== null) a.receipts = [...(a.receipts ?? []), { receipt, told }].slice(-RECEIPTS);
+        a.told = told; a.rings++; a.lastRung = now; rang.push({ ...a, title, text });
       } catch (e) { failed.push(`${a.id}: ${String(e.message).slice(0, 160)}`); } // tried again at the next pass
     }
     writeJson(this.file, this.open);

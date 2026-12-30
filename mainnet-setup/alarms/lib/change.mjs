@@ -33,6 +33,20 @@ export const KINDS = {
 };
 const programDataOf = (id) => PublicKey.findProgramAddressSync([new PublicKey(id).toBuffer()], LOADER)[0].toBase58();
 
+/** the code without the zeros after it: anybody can pay to make a program's account longer, and that is not a change of its code */
+const trimmed = (bytes) => { let n = bytes.length; while (n && !bytes[n - 1]) n--; return bytes.subarray(0, n); };
+
+const ASK = "ask the other signers whether they did this. If not: set every price cap to 0 (price program, lowerCap 0) and sign nothing.";
+/** how each kind of finding is grouped, and what to do first */
+const KIND = {
+  program: { group: "program", step: ASK },
+  role: { group: "role", step: ASK },
+  proposal: { group: "proposal", step: "ask the other signers whose proposal this is. Not ours: sign nothing and stop it as told below." },
+  touched: { group: "touched", slow: true, step: "nothing urgent. If the code did not ring by itself it is the same code: anybody can pay to make a program longer. Record again when you have looked." },
+  buffer: { group: "buffer", slow: true, step: "nothing urgent: an upload does nothing without a proposal, and a proposal rings by itself. Anybody can leave one in our name." },
+};
+const kindOf = (fact) => (/^program .*: last changed in slot$/.test(fact) ? KIND.touched : /^program /.test(fact) ? KIND.program : KIND.role);
+
 /** programs: upgrade key and the slot of the last change from the head of each; the code itself when the slot moved, and again every `rehash` passes */
 async function programFacts(node, cfg, memory, facts, rehash) {
   const names = Object.keys(cfg.programs ?? {});
@@ -54,7 +68,7 @@ async function programFacts(node, cfg, memory, facts, rehash) {
   for (const [n, slot] of due) {
     const [a] = (await node.accounts([programDataOf(cfg.programs[n])])).list, pd = parseProgramData(acc(a));
     if (!pd) throw new Error(`${node.host}: the program data of ${n} went away while it was read`);
-    const h = sha(pd.bytes); cache[n] = { slot, sha: h, left: rehash }; facts[`program ${n}: code sha256`] = h;
+    const h = sha(trimmed(pd.bytes)); cache[n] = { slot, sha: h, left: rehash }; facts[`program ${n}: code sha256`] = h;
   }
 }
 
@@ -73,14 +87,16 @@ async function roleFacts(node, cfg, facts) {
 }
 
 /** what a proposal would do, in a few words. It is told as it stands on the chain; nothing is taken from its memo. */
-function describe(data, cfg) {
+export function describe(data, cfg) {
   const disc = data.subarray(0, 8).toString("hex"), is = (d) => Buffer.from(d).toString("hex") === disc;
   const nameOf = (k) => Object.entries(cfg.programs ?? {}).find(([, id]) => id === k || programDataOf(id) === k)?.[0];
   if (is(S.generated.configTransactionDiscriminator)) return `changes the multisig itself: ${S.accounts.ConfigTransaction.fromAccountInfo({ data })[0].actions.map((a) => a.__kind).join(", ")}`;
   if (is(S.generated.vaultTransactionDiscriminator)) {
     const msg = S.accounts.VaultTransaction.fromAccountInfo({ data })[0].message, keys = msg.accountKeys.map((k) => k.toBase58());
     return msg.instructions.map((ix) => {
-      const program = keys[ix.programIdIndex], d = Buffer.from(ix.data), at = [...ix.accountIndexes].map((j) => keys[j]);
+      // an account named in a lookup table is not in the message itself
+      const key = (j) => keys[j] ?? "an account named in a lookup table", program = keys[ix.programIdIndex], d = Buffer.from(ix.data), at = [...ix.accountIndexes].map(key);
+      if (program === undefined) return "calls a program named in a lookup table (which one cannot be told here: treat it as not ours)";
       if (program !== LOADER.toBase58()) return `calls ${nameOf(program) ?? program}`;
       const what = { 3: "UPGRADES", 4: "moves the upgrade key of", 5: "closes a buffer of", 7: "moves the upgrade key of" }[d.length >= 4 ? d.readUInt32LE(0) : -1] ?? "does something with the loader to";
       return `${what} ${at.map(nameOf).find(Boolean) ?? at[0]}`;
@@ -109,15 +125,18 @@ async function multisigFacts(node, cfg, facts, findings) {
       ns.forEach((n, i) => {
         const tx = got[2 * i], p = got[2 * i + 1];
         if (!p) return; // made and not put up: nothing can be signed yet, and "proposals made" has rung
-        let status = "unreadable", votes = 0;
-        try { const v = S.accounts.Proposal.fromAccountInfo({ data: p.data })[0]; status = v.status.__kind; votes = v.approved.length; } catch { /* told as unreadable */ }
+        let status = "unreadable", votes = 0, v;
+        try { v = S.accounts.Proposal.fromAccountInfo({ data: p.data })[0]; status = v.status.__kind; votes = v.approved.length; } catch { /* told as unreadable */ }
         let what = "cannot be read", config = false;
         try { if (tx) { what = describe(tx.data, cfg); config = what.startsWith("changes the multisig"); } } catch { /* told as unreadable */ }
         // a change of the members makes older unsigned proposals dead; a signed CODE proposal stays runnable
         const open = status === "Approved" ? !(config && n <= stale) : ["Draft", "Active"].includes(status) ? n > stale : ["Executing", "unreadable"].includes(status);
         if (!open) return;
         const title = status === "Approved" ? `SIGNED and waiting to run in the ${name} multisig` : `A proposal is open in the ${name} multisig`;
-        findings.push({ key: `proposal:${name}:${n}:${status}`, title, text: `Proposal ${n} (${status}, ${votes} of ${ms.threshold}): ${what}. Not expected? Stop it: two signers reject (or cancel) it. Node ${node.host}.` });
+        const voters = ms.members.filter((m) => m.permissions.mask & 2).length;
+        const runs = status === "Approved" ? new Date((Number(v.status.timestamp) + Number(ms.timeLock)) * 1000) : null;
+        const stop = runs ? `It may run from ${runs.toISOString()}; only CANCEL stops it now, by ${ms.threshold} signers.` : `To stop it ${voters - ms.threshold + 1} signers REJECT it.`;
+        findings.push({ key: `proposal:${name}:${n}:${status}`, ...KIND.proposal, title, what: `proposal ${n} of ${name}`, text: `Proposal ${n} of the ${name} multisig (${status}, ${votes} of ${ms.threshold}): ${what}. ${stop} Node ${node.host}.` });
       });
     }
   }
@@ -129,7 +148,7 @@ export async function checkBuffers(node, cfg) {
   for (const owner of cfg.bufferAuthorities ?? []) {
     const filter = Buffer.concat([Buffer.from([1, 0, 0, 0, 1]), new PublicKey(owner).toBuffer()]);
     const got = await node.owned(LOADER.toBase58(), { filters: [{ memcmp: { offset: 0, bytes: bs58.encode(filter) } }], dataSlice: { offset: 0, length: 0 } });
-    for (const b of got.list) findings.push({ key: `buffer:${b.pubkey}`, once: true, title: "A program upload (buffer) is on the chain", text: `Buffer ${b.pubkey} belongs to ${owner}. Expected only while we upgrade; otherwise close it. Node ${node.host}.` });
+    for (const b of got.list) findings.push({ key: `buffer:${b.pubkey}`, ...KIND.buffer, title: "A program upload (buffer) is on the chain", what: b.pubkey, text: `Buffer ${b.pubkey} belongs to ${owner}. Expected only while we upgrade; otherwise close it by a multisig proposal. Node ${node.host}.` });
   }
   return { findings };
 }
@@ -149,7 +168,7 @@ export async function checkChange(node, cfg, memory, expected, opts) {
   for (const name of new Set([...Object.keys(expected), ...Object.keys(facts)])) {
     if (facts[name] === expected[name]) continue;
     const was = expected[name] ?? "(not recorded)", is = facts[name] ?? "(not there)";
-    findings.push({ key: `changed:${name}:${sha(Buffer.from(is)).slice(0, 16)}`, title: `Changed: ${name}`, text: `${name}\n  recorded: ${was.slice(0, 300)}\n  now:      ${is.slice(0, 300)}\n  Node ${node.host}. If this was us: record again.` });
+    findings.push({ key: `changed:${name}:${sha(Buffer.from(is)).slice(0, 16)}`, ...kindOf(name), title: `Changed: ${name}`, what: name, text: `${name}\n  recorded: ${was.slice(0, 300)}\n  now:      ${is.slice(0, 300)}\n  Ours. Node ${node.host}. If we did this: record again.` });
   }
   return { findings };
 }
