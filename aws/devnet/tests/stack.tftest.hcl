@@ -82,6 +82,10 @@ run "running" {
     error_message = "signs only with live = true; price pushers off; the second keeper has no websocket"
   }
   assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "LEAN_BACKFILL_PAGES"]) == "3000"
+    error_message = "the indexer reads back 3000 pages: at its own 300 a catch-up never ends once a program has 300,000 signatures"
+  }
+  assert {
     condition     = length(aws_cloudwatch_metric_alarm.down) == 1 && aws_cloudwatch_metric_alarm.down[0].treat_missing_data == "breaching"
     error_message = "a missing task raises an alarm"
   }

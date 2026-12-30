@@ -37,6 +37,8 @@ def want():
     out["stack"]["env"]["LITESTREAM_GZ_B64"] = copy.group(1) if copy else "lean-rewrite.sqlite"
     feeds = re.search(r'PFP_FIRST_FEEDS = "([^"]*)"', t)
     watch = re.search(r"(?m)^watch_pubkeys[ \t]*=[ \t]*\[([^\]]*)\]", t)
+    pages = re.search(r"(?m)^indexer_backfill_pages[ \t]*=[ \t]*(\d+)", t)
+    if pages: out["stack"]["env"]["LEAN_BACKFILL_PAGES"] = pages.group(1)
     if watch: out["stack"]["env"]["KEEPER_KEYS"] = ",".join(["own", *re.findall(r'"([^"]+)"', watch.group(1))])
     for k in ("a", "b"):
         line = re.search(rf"(?m)^[ \t]*{k} = \{{.*$", t).group(0)
@@ -438,6 +440,18 @@ class Steps(unittest.TestCase):
                 self.main_adds('watch_pubkeys = ["one", "two"]')
                 code, out = self.step(*args, FAKE_FILTER="words")
                 self.assertEqual((code, self.state()["stack"]["env"].get("KEEPER_KEYS"), self.filtered()), (0, "own,one,two", True), out)
+
+    def test_the_indexers_page_limit_rides_along_and_never_blocks_a_step_or_the_way_back(self):
+        self.assertEqual(self.step("keeper-live")[0], 0)
+        self.main_adds("indexer_backfill_pages = 3000")
+        code, out = self.step("back")
+        self.assertEqual((code, self.state()["stack"]["env"]["LIVE"], self.state()["stack"]["env"].get("LEAN_BACKFILL_PAGES")), (0, "off", "3000"), out)
+        self.setUp()
+        self.main_adds("indexer_backfill_pages = 3000")
+        code, out = self.step("indexer-new", NEW, "lean-0123abcd.sqlite", FAKE_COPY="lean-0123abcd.sqlite")
+        self.assertEqual((code, self.state()["stack"]["image"], self.state()["stack"]["env"].get("LEAN_BACKFILL_PAGES")), (0, IMG + NEW, "3000"), out)
+        code, out = self.step("back")
+        self.assertEqual((code, self.state()["stack"]["image"]), (0, IMG + OLD), out)
 
     def test_the_way_back_is_open_while_something_waits(self):
         self.assertEqual(self.step("keeper-live")[0], 0)

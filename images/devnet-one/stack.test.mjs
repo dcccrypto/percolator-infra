@@ -114,6 +114,14 @@ test("keyed RPC: the gateway asks it first at the plan's rate; the websockets us
   assert.equal("GW_UPSTREAM_FILE" in bare.spec("gateway").env, false);
 });
 
+test("the indexer gets LEAN_BACKFILL_PAGES when the task sets it, and its own default when it does not", (t) => {
+  const pages = (over) => build(t, least(over)).spec("indexer").env.LEAN_BACKFILL_PAGES;
+  assert.equal(pages({ LEAN_BACKFILL_PAGES: "3000" }), "3000");
+  assert.equal(pages({}), undefined);
+  assert.equal(pages({ LEAN_BACKFILL_PAGES: " " }), undefined, "an empty value would be read as 0 pages");
+  for (const bad of ["0", "-1", "3e3", "3000 pages"]) assert.throws(() => pages({ LEAN_BACKFILL_PAGES: bad }), /LEAN_BACKFILL_PAGES/);
+});
+
 test("env-from-file.mjs: the secret is in the process's env but not in the one it was started with", async (t) => {
   const { execFileSync } = await import("node:child_process");
   const dir = mkdtempSync(join(tmpdir(), "envf-")); t.after(() => rmSync(dir, { recursive: true, force: true }));
