@@ -1,6 +1,8 @@
 # What makes each check of the read-back red
+
 Made by `node test/sweep.mjs`; `npm test` makes it again and compares. On the accounts of a finished set-up every byte of every account was changed, one at a time; every number was set to 0; the set-up key was written into every account; every account was taken away, emptied and given to another program.
 A row is red on the first day and later at the changes named here. "Told": the row stays right and says that its number moved.
+
 | part | check | red on the first day | red later | only told later |
 |---|---|---|---|---|
 | programs | percolator: code | d:percolator: gone; one byte of the code; last byte gone | the same |  |
@@ -231,7 +233,9 @@ A row is red on the first day and later at the changes named here. "Told": the r
 | our seat | rcfg | seat: gone; owner; empty; the set-up key in it; bytes 0-3, 5-6, 48-79 | the same |  |
 | our seat | portfolio | seat: gone; owner; empty; bytes 0-3, 5-6, 80-111 | the same |  |
 | set-up key | stands in no account of the set-up | relayRoot: the set-up key in it / pushRoot: the set-up key in it / dex: the set-up key in it / dexVault: the set-up key in it / set: the set-up key in it / feed: the set-up key in it / launcherCfg: the set-up key in it / registry: the set-up key in it / record: the set-up key in it / market: the set-up key in it / receipt: the set-up key in it / relayCfg: the set-up key in it / pool: the set-up key in it / seatPortfolio: the set-up key in it / bufPool: the set-up key in it / riskCfg: the set-up key in it / seat: the set-up key in it / upgrade: the set-up key in it / admin: the set-up key in it / guardian: the set-up key in it / money: the set-up key in it / seatRecord: the set-up key in it / d:percolator: gone / d:risk_controller: gone / d:feed_relay: gone / d:launcher: gone / d:push_feed: gone / d:insurance_module: gone | the same |  |
+
 ## Bytes that no check reads
+
 | account | bytes in all | not read | what they are |
 |---|---|---|---|
 | relayRoot | 10048 | bytes 4-7, 176-9871, 9904-10047 | version and bump, free bytes, 55 free places for feeds (none is used while the count is 0) |
