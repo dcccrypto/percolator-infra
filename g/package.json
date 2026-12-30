@@ -1,0 +1,7 @@
+{
+  "name": "line-guard",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node --test --test-concurrency=4" },
+  "dependencies": { "ws": "8.18.3" }
+}
