@@ -33,6 +33,20 @@ export class Nodes {
       await sleep(1000);
     }
   }
+  /** accounts as each node shows them, final and not older than `since`. For what changes all the time (a price does, every second): two providers are never at the same slot, so each answer has to be right by itself. */
+  async each(keys, what, seconds = 90) {
+    const until = Date.now() + seconds * 1000, { since } = this;
+    for (;;) {
+      const two = await Promise.all([0, 1].map((i) => this.ask(i, what, (c) => c.getMultipleAccountsInfoAndContext(keys, "finalized")))), late = two.findIndex((r) => r.context.slot < since); if (late < 0) return two.map((r) => r.value);
+      if (Date.now() > until) refuse("node-behind", `${this.name(late)} is still behind slot ${since}`); await sleep(1000);
+    }
+  }
+  /** the accounts of `program` that begin with these bytes, as either node knows them. Not every provider answers this; one of the two has to. */
+  async owned(program, start, what) {
+    const filters = [{ memcmp: { offset: 0, bytes: bs58.encode(start) } }], two = await Promise.allSettled([0, 1].map((i) => this.ask(i, what, (c) => c.getProgramAccounts(program, { commitment: "finalized", dataSlice: { offset: 0, length: 0 }, filters }))));
+    need(two.some((r) => r.status === "fulfilled"), "node-cannot", () => `neither node answers getProgramAccounts (${what}). One of the two has to be a provider that does. ${two[0].reason.message}`);
+    return [...new Set(two.flatMap((r) => (r.status === "fulfilled" ? r.value.map((a) => a.pubkey.toBase58()) : [])))];
+  }
   /** the slot of the last transaction of `key` */
   async startAt(key) { const [l] = await this.ask(0, "its transactions", (c) => c.getSignaturesForAddress(key, { limit: 1 }, "confirmed")); this.since = Math.max(this.since, l?.slot ?? 0); return l?.signature ?? null; }
   get(k) { return this.ask(0, "an account", (c) => c.getAccountInfo(k, "confirmed")); }

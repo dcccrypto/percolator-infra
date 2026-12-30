@@ -18,6 +18,13 @@ test("two nodes that differ, and one that never catches up", async () => {
   await assert.rejects(two(node([[120, 1]]), node([[60, 1]])).both([owner], "accounts", 0), { code: "node-behind" });
 });
 
+test("what changes in every slot is read from each node by itself", async () => {
+  const x = two(node([[70, 1], [120, 7]]), node([[122, 9]])), [a, b] = await x.each([owner], "the price"); assert.deepEqual([a[0].data[0], b[0].data[0]], [7, 9]); await assert.rejects(two(node([[60, 1]]), node([[120, 1]])).each([owner], "the price", 0), { code: "node-behind" });
+});
+test("spending limits: what either node knows counts, and one of them has to answer", async () => {
+  const has = (...l) => ({ getProgramAccounts: async () => l.map((pubkey) => ({ pubkey })) }), cannot = { getProgramAccounts: async () => { throw new Error("method not found"); } }, k = Keypair.generate().publicKey, ask = (a, b) => two(a, b).owned(owner, Buffer.alloc(8), "spending limits");
+  const [one, other, half, none] = await Promise.allSettled([ask(has(), has(k)), ask(has(k), has(k)), ask(cannot, has(k)), ask(cannot, cannot)]); assert.deepEqual([one.value, other.value, half.value], [[k.toBase58()], [k.toBase58()], [k.toBase58()]]); assert.equal(none.reason.code, "node-cannot");
+});
 test("after the approved day nothing is even signed", () => {
   const key = Keypair.generate(), s = new Sender({ nodes: null, key, microLamports: 0 }), one = () => s.build([SystemProgram.transfer({ fromPubkey: key.publicKey, toPubkey: owner, lamports: 1 })], [], owner.toBase58(), 1_000);
   s.until = Date.now() + 60_000; one(); s.until = Date.now() - 1; assert.throws(one, { code: "approval-other-day" });

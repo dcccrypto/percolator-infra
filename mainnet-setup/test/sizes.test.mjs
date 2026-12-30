@@ -18,7 +18,7 @@ test("every transaction fits", async () => {
   const sizes = {}, sender = new Sender({ nodes: null, key: setup, microLamports: 20_000 }); sender.send = async (label, ixs, signers = []) => { sizes[label] = sender.size(ixs, signers); };
   // the programs stand and still belong to the set-up key; the price is there for the market's steps; nothing else is
   const pd = Buffer.alloc(L.DATA_HEAD + 8); pd.writeUInt32LE(3, 0); pd[12] = 1; setup.publicKey.toBuffer().copy(pd, 13);
-  const feed = Buffer.alloc(C.pushfeed.FEED_SIZE); feed.writeUInt32LE(0x32524650, 0); feed.writeUInt32LE(0x41444650, 32); feed.writeBigUInt64LE(60_300_000n, 8); feed.writeBigUInt64LE(60_300_000n, 512);
+  const feed = Buffer.alloc(C.pushfeed.FEED_SIZE); feed.writeUInt32LE(0x32524650, 0); feed.writeUInt32LE(0x41444650, 32); feed.writeBigUInt64LE(60_300_000n, 8); feed.writeBigUInt64LE(60_300_000n, 512); feed.writeBigUInt64LE(200_000_000n, 528);
   let withPrice = false; const data = Object.values(d.programData), get = async (a) => data.some((q) => q.equals(a)) ? { data: pd, owner: L.LOADER, lamports: 1 } : withPrice && a.equals(d.A.feed) ? { data: feed, owner: d.P.push_feed, lamports: 1 } : null;
   const nodes = { get, many: (as) => Promise.all(as.map(get)), ask: async () => 0 }, x = { nodes, sender, plan, d, keys, files: of(PROGRAMS, (n) => ({ length: PROG[n].bytes })), rents: { of: (n) => 330_000 + 2_575 * n }, log: () => {}, minutes: 0, again: [] }, steps = buildSteps(x), { desk } = x;
   desk.find = async () => []; desk.read = async () => ({ transactionIndex: 7, threshold: 2, members: [{ key: setup.publicKey }] }); desk.approved = async (name) => ({ index: name }); x.marketMatch = () => () => true; x.checks.alive = x.checks.allRight = async () => {};
@@ -35,5 +35,5 @@ test("every transaction fits", async () => {
 test("the read-back says what is missing, it does not fall over", async () => {
   const json = (f) => JSON.parse(readFileSync(new URL(`../${f}`, import.meta.url))), k = () => Keypair.generate().publicKey.toBase58(), of = (names, f) => Object.fromEntries(names.map((n) => [n, f(n)])), voters = [k(), k(), k()], s = { ...json("settings.mainnet.example.json"), setupKey: k() };
   s.feed.policyHash = "ab".repeat(32); for (const n of ["upgrade", "admin", "guardian"]) Object.assign(s.roles[n], { multisig: k(), voters }); s.roles.pausers = [k(), k()]; s.roles.pushers = [k(), k(), k()]; const plan = makePlan(s, of(FRESH, k), of(PROGRAMS, k), json("programs.json").programs);
-  const x = { plan, d: derive(plan), nodes: { both: async (ks) => ks.map(() => null) } }, rows = await verify(x); assert.ok(rows.length > 180, `${rows.length}`); assert.ok(rows.filter((r) => !r.ok).length > 150); assert.ok((await wrongIn("roots", x)).length > 60); assert.ok((await wrongIn("market", x)).length > 40);
+  const x = { plan, d: derive(plan), nodes: { each: async (ks) => [ks.map(() => null), ks.map(() => null)], owned: async () => [] } }, rows = await verify(x); assert.ok(rows.length > 180, `${rows.length}`); assert.ok(rows.filter((r) => !r.ok).length > 150); assert.ok((await wrongIn("roots", x)).length > 60); assert.ok((await wrongIn("market", x)).length > 40);
 });

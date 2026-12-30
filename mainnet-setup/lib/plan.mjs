@@ -61,6 +61,8 @@ export function checkSettings(s) {
   number(f.minUsd, 0.01, 1e6, "feed.minUsd"); number(f.maxUsd, f.minUsd, 1e6, "feed.maxUsd"); need(f.maxUsd <= f.minUsd * 3, "bad-settings", "feed.minUsd to feed.maxUsd is too wide to catch a wrong price");
   whole(f.capUsd, 1, 1_000_000, "feed.capUsd"); whole(f.capNowUsd, 0, f.capUsd, "feed.capNowUsd");
   const m = s.money ?? {}; whole(m.poolUsd, 100, 1_000_000, "money.poolUsd"); whole(m.bufferUsd, 50, 1_000_000, "money.bufferUsd"); whole(m.seatUsd, 0, 1_000_000, "money.seatUsd");
+  // with a seat its key has to sign, which only the set-up has; without one any signer could lower the cap before the market is there, and that market would never get a price
+  need(m.seatUsd > 0 || f.capNowUsd === f.capUsd, "bad-settings", "without a seat of our own (money.seatUsd 0) feed.capNowUsd must be feed.capUsd: lower the cap after the set-up");
   whole(s.spreadBps, 100, 300, "spreadBps"); whole(s.microLamports, 0, 5_000_000, "microLamports");
   return s;
 }

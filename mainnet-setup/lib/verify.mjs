@@ -2,8 +2,8 @@
 import * as C from "../clients/lean-clients.mjs";
 import { DATA_HEAD, hashOf, parseProgram, parseProgramData } from "./loader.mjs";
 import { BUFFER_WAITS, GENESIS, MIN_TRADE_FEE, PROGRAMS, TERMS, dialsOf, moneyOf, planHash, pushParams } from "./plan.mjs";
-import { readMultisig, usedBytes } from "./squads.mjs";
-import { usd } from "./words.mjs";
+import { readMultisig, spendingLimits, usedBytes } from "./squads.mjs";
+import { refuse, sleep, usd } from "./words.mjs";
 
 const U = 1_000_000n, show = (v) => (v === null || v === undefined ? "nothing" : typeof v?.toBase58 === "function" ? v.toBase58() : String(v));
 /** what trading and strangers' markets move: said, and never a reason to call the set-up wrong */
@@ -13,9 +13,18 @@ const PARTS = { roots: ["programs", "price relay", "price program", "exchange", 
 export async function wrongIn(part, x) {
   return (await verify(x)).filter((r) => !r.ok && PARTS[part].includes(r.group) && !(r.what === "risk controller" && r.group === "price relay" && r.got === "11111111111111111111111111111111") /* named with the price set */ && r.what !== "others in it" /* the set-up key, until the end */);
 }
-export async function verify({ nodes, plan, d }) {
-  const { P, A, vaults: V } = d, m = moneyOf(plan), names = { ...Object.fromEntries(PROGRAMS.flatMap((n) => [[`p:${n}`, P[n]], [`d:${n}`, d.programData[n]]])), relayRoot: d.relayRoot, pushRoot: d.pushRoot, dex: d.dex, dexVault: d.dexVault, ...A, bufPool: d.bufPool, riskCfg: d.riskCfg, seat: d.seat, upgrade: d.multisig.upgrade, admin: d.multisig.admin, guardian: d.multisig.guardian };
-  const list = Object.entries(names), all = await nodes.both(list.map(([, k]) => k), "accounts of the set-up"), at = Object.fromEntries(list.map(([n], i) => [n, all[i]])), rows = [];
+/** each node's answer is read by itself: both must be right in every row. Where one is and the other is not, the later one gets time to come after. */
+export async function verify({ nodes, plan, d }, seconds = 60) {
+  const until = Date.now() + seconds * 1000, limits = Object.fromEntries(await Promise.all(["upgrade", "admin", "guardian"].map(async (n) => [n, await spendingLimits(nodes, d.multisig[n])])));
+  for (;;) {
+    const list = accountsOf(d), two = (await nodes.each(list.map(([, k]) => k), "accounts of the set-up")).map((all) => rowsOf({ plan, d, list, all, limits })), i = two[0].findIndex((r, n) => r.ok !== two[1][n].ok);
+    if (i < 0) return two[0].map((r, n) => (r.moved ? r : two[1][n]));
+    if (Date.now() > until) refuse("nodes-differ", `the two nodes do not show the same: ${two[0][i].group}, ${two[0][i].what}: ${two[0][i].got} and ${two[1][i].got}. Stop and find out which one is wrong.`); await sleep(1500);
+  }
+}
+const accountsOf = (d) => Object.entries({ ...Object.fromEntries(PROGRAMS.flatMap((n) => [[`p:${n}`, d.P[n]], [`d:${n}`, d.programData[n]]])), relayRoot: d.relayRoot, pushRoot: d.pushRoot, dex: d.dex, dexVault: d.dexVault, ...d.A, bufPool: d.bufPool, riskCfg: d.riskCfg, seat: d.seat, upgrade: d.multisig.upgrade, admin: d.multisig.admin, guardian: d.multisig.guardian });
+function rowsOf({ plan, d, list, all, limits }) {
+  const { P, A, vaults: V } = d, m = moneyOf(plan), at = Object.fromEntries(list.map(([n], i) => [n, all[i]])), rows = [];
   const row = (group, what, got, want) => { let g; try { g = typeof got === "function" ? got() : got; } catch (e) { g = `unreadable (${e.message})`; } rows.push({ group, what, got: show(g), want: show(want), ok: show(g) === show(want) }); };
   const read = (n, f) => () => f(at[n].data);
   for (const n of PROGRAMS) { const pd = parseProgramData(at[`d:${n}`]); row("programs", `${n}: code`, () => hashOf(pd.bytes, plan.programs[n].bytes), plan.programs[n].sha256); row("programs", `${n}: length`, () => at[`d:${n}`].data.length - DATA_HEAD, plan.programs[n].bytes); row("programs", `${n}: runs from`, () => parseProgram(at[`p:${n}`]).programData, d.programData[n]); row("programs", `${n}: upgrade key`, () => pd.authority, V.upgrade); }
@@ -23,7 +32,7 @@ export async function verify({ nodes, plan, d }) {
   row("price relay", "program", () => at.relayRoot.owner, P.feed_relay); row("price relay", "registrar", rr("registrar"), V.admin); row("price relay", "price program", rr("pushProg"), P.push_feed); row("price relay", "price set", rr("pushSet"), A.set); row("price relay", "risk controller", rr("control"), P.risk_controller); row("price relay", "Pyth feeds let in", rr("count"), 0);
   row("price program", "program", () => at.pushRoot.owner, P.push_feed); row("price program", "admin", pr("admin"), V.admin); row("price program", "guardian", pr("guardian"), V.guardian); row("price program", "pauser 1", pr("pauser0"), plan.roles.pausers[0]); row("price program", "pauser 2", pr("pauser1"), plan.roles.pausers[1]); row("price program", "both pausers armed", read("pushRoot", (b) => { const r = C.pushfeed.parseRoot(b); return r.armed0 && r.armed1; }), true); row("price program", "wait for new keys, slots", pr("addDelaySlots"), plan.pushSet.addDelaySlots); row("price program", "price sets", pr("setCount"), 1); row("price program", "prices", pr("feedCount"), 1);
   const st = () => C.pushfeed.parseSet(at.set.data), fd = () => C.pushfeed.parseFeed(at.feed.data);
-  row("price set", "program", () => at.set.owner, P.push_feed); row("price set", "live keys", () => st().nLive, plan.roles.pushers.length); plan.roles.pushers.forEach((k, i) => row("price set", `key ${i + 1}`, () => st().keys[i].key, k)); for (const [k, v] of Object.entries(pushParams(plan))) row("price set", k, () => st().params[k], v); row("price set", "change waiting", () => st().pending.kind, 0);
+  row("price set", "program", () => at.set.owner, P.push_feed); row("price set", "live keys", () => st().nLive, plan.roles.pushers.length); plan.roles.pushers.forEach((k, i) => row("price set", `key ${i + 1}`, () => (st().keys[i].live ? st().keys[i].key : `${st().keys[i].key.toBase58()}, taken out`), k)); for (const [k, v] of Object.entries(pushParams(plan))) row("price set", k, () => st().params[k], v); row("price set", "change waiting", () => st().pending.kind, 0);
   row("SOL price", "program", () => at.feed.owner, P.push_feed); row("SOL price", "price set", () => fd().set, A.set); row("SOL price", "policy", () => fd().policyHash.toString("hex"), plan.feed.policyHash); row("SOL price", "unit", () => fd().unitExp, plan.feed.unitExp); row("SOL price", "open interest at most, USD a side", () => fd().capUsd / U, Math.min(plan.feed.capUsd, plan.feed.capNowUsd)); row("SOL price", "paused", () => fd().paused, false); row("SOL price", "change waiting", () => fd().pending.kind, 0);
   row("exchange", "program", () => at.dex.owner, P.percolator); row("exchange", "closed", read("dex", (b) => C.risk.dexIsClosed(b)), true); row("exchange", "money", read("dex", (b) => C.core.parseDex(b).quoteMint), d.mint); row("exchange", "markets", read("dex", (b) => C.core.parseDex(b).nextMarketId - 1n), 1);
   const lc = (k) => read("launcherCfg", (b) => C.launcher.parseLauncherCfg(b)[k]), FS = C.launcher.FEE_SPLIT;
@@ -38,7 +47,7 @@ export async function verify({ nodes, plan, d }) {
   if (m.seat > 0n) { row("our seat", "belongs to", read("seat", () => C.orders.seatFields(P.risk_controller, at.seat).wallet), V.admin); row("our seat", "money, USDC", read("seatPortfolio", (b) => usd(C.core.parsePortfolio(b).capital)), usd(m.seat)); row("our seat", "keys that may trade", () => C.orders.seatFields(P.risk_controller, at.seat).keys.length, 0); }
   row("exchange", "USDC in the vault = pool + buffer + seat", read("dexVault", (b) => usd(b.readBigUInt64LE(64))), usd(m.all));
   for (const n of ["upgrade", "admin", "guardian"]) { const w = plan.roles[n], ms = () => readMultisig(at[n], d.multisig[n], n); row(`${n} multisig`, "signatures", () => ms().threshold, w.threshold); row(`${n} multisig`, "waits, seconds", () => ms().timeLock, w.timeLockSeconds); row(`${n} multisig`, "nobody can change it alone", () => ms().configAuthority.toBase58(), "11111111111111111111111111111111");
-    row(`${n} multisig`, "members", () => ms().members.filter((x) => x.permissions.mask === 7).map((x) => x.key.toBase58()).sort().join(" "), [...w.voters].sort().join(" ")); row(`${n} multisig`, "others in it", () => ms().members.filter((x) => x.permissions.mask !== 7).length, 0); }
+    row(`${n} multisig`, "members", () => ms().members.filter((x) => x.permissions.mask === 7).map((x) => x.key.toBase58()).sort().join(" "), [...w.voters].sort().join(" ")); row(`${n} multisig`, "others in it", () => ms().members.filter((x) => x.permissions.mask !== 7).length, 0); row(`${n} multisig`, "spending limits (money out without the other signatures)", limits[n].length, 0); }
   // every other field that nobody can change later
   const rows_ = (group, get, want) => { for (const [k, v] of Object.entries(want)) row(group, k, () => { const g = get()[k]; return Array.isArray(g) ? g.join(" ") : Buffer.isBuffer(g) || g instanceof Uint8Array ? Buffer.from(g).toString("hex") : g; }, Array.isArray(v) ? v.join(" ") : Buffer.isBuffer(v) ? v.toString("hex") : v); };
   const none = "11111111111111111111111111111111", number = (() => { try { return mk().marketId; } catch { return 1; } })(), // a stranger may have made a market before ours

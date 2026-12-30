@@ -59,13 +59,13 @@ export function buildSteps(x) {
   async () => send("relay root", REL.initRootIxs(P.feed_relay, { authority: me.publicKey, registrar: V.admin, pythPushProg: d.K(plan.pyth.push), ownerPyth: d.K(plan.pyth.receiver), ownerChainlink: P.push_feed, ownerSwitchboard: A.set }, BigInt(await has(d.relayRoot)))), Number(REL.ROOT_RENT));
   add("price root", "price program: admin = admin multisig, guardian = guardian multisig, two pausers", async () => { const a = await get(d.pushRoot); if (!a || !eq(a.owner, P.push_feed)) return false; const r = PF.parseRoot(a.data);
     return eq(r.admin, V.admin) && eq(r.guardian, V.guardian) && r.pauser0.toBase58() === plan.roles.pausers[0] && r.pauser1.toBase58() === plan.roles.pausers[1] && r.addDelaySlots === BigInt(plan.pushSet.addDelaySlots) ? true : rootWrong("the price program's root"); },
-  async () => { const at = await has(d.pushRoot), rent = rents.of(PF.ROOT_SIZE), ix = PF.initRoot(P.push_feed, { authority: me.publicKey, admin: V.admin, guardian: V.guardian, pauser0: d.K(plan.roles.pausers[0]), pauser1: d.K(plan.roles.pausers[1]), addDelaySlots: BigInt(plan.pushSet.addDelaySlots) });
-    // somebody has sent lamports to the address: the program then wants two calls (allocate; assign and write)
-    await send("price root", at === 0 ? [ix] : [...(at < rent ? [SystemProgram.transfer({ fromPubkey: me.publicKey, toPubkey: d.pushRoot, lamports: rent - at })] : []), ix, ix]); }, rents.of(PF.ROOT_SIZE));
-  add("exchange", "the closed exchange for USDC", async () => { const a = await get(d.dex); if (!a || !eq(a.owner, P.percolator)) return false; const x_ = C.core.parseDex(a.data); return C.risk.dexIsClosed(a.data) && eq(x_.quoteMint, d.mint) ? true : used("the exchange", d.dex); },
+  async () => { const a = await get(d.pushRoot), at = a?.lamports ?? 0, rent = rents.of(PF.ROOT_SIZE), ix = PF.initRoot(P.push_feed, { authority: me.publicKey, admin: V.admin, guardian: V.guardian, pauser0: d.K(plan.roles.pausers[0]), pauser1: d.K(plan.roles.pausers[1]), addDelaySlots: BigInt(plan.pushSet.addDelaySlots) });
+    // somebody has sent lamports to the address: the program then wants two calls (allocate; assign and write). If they came while our one call was on its way, that call has allocated already
+    await send("price root", at === 0 || a.data.length > 0 ? [ix] : [...(at < rent ? [SystemProgram.transfer({ fromPubkey: me.publicKey, toPubkey: d.pushRoot, lamports: rent - at })] : []), ix, ix]); }, rents.of(PF.ROOT_SIZE));
+  add("exchange", "the closed exchange for USDC", async () => { const a = await get(d.dex); if (!a || !eq(a.owner, P.percolator) || a.data.readUInt32LE(0) === 0) return false; const x_ = C.core.parseDex(a.data); return C.risk.dexIsClosed(a.data) && eq(x_.quoteMint, d.mint) ? true : used("the exchange", d.dex); },
     async () => { const a = await get(d.dex), rent = rents.of(C.core.DEX_SIZE), ixs = C.risk.makeDexIxs(P.risk_controller, { percolator: P.percolator, mint: d.mint, payer: me.publicKey, tokenProgram: TOKEN_PROGRAM_ID, lamports: Math.max(1, rent - (a?.lamports ?? 0)) });
-      // anybody may take the first two of the three steps before us; one too many is refused
-      const did = a && a.data.length > 0 ? (eq(a.owner, P.risk_controller) ? 2 : 1) : 0; await send("exchange", [...((a?.lamports ?? 0) < rent ? [ixs[0]] : []), ...ixs.slice(1 + did)]); }, rents.of(C.core.DEX_SIZE) + rents.of(165), 1);
+      // anybody may take the first two of the three steps before us (the account gets its size; it is given to Core); one too many is refused
+      const did = a && a.data.length > 0 ? (eq(a.owner, P.percolator) ? 2 : 1) : 0; await send("exchange", [...((a?.lamports ?? 0) < rent ? [ixs[0]] : []), ...ixs.slice(1 + did)]); }, rents.of(C.core.DEX_SIZE) + rents.of(165), 1);
   const FS = C.launcher.FEE_SPLIT;
   add("launcher", "launcher: owner = admin multisig", async () => { const a = await get(A.launcherCfg); if (emptyOr(a, P.launcher, C.launcher.LAUNCHER_CFG_SIZE, "the launcher's settings", A.launcherCfg) === "missing" || a.data.readUInt32LE(0) === 0) return false; const c = C.launcher.parseLauncherCfg(a.data);
     return eq(c.protocolOwner, V.admin) && eq(c.percolator, P.percolator) && eq(c.dex, d.dex) && eq(c.quoteMint, d.mint) && eq(c.insuranceModule, P.insurance_module) && eq(c.feedRelay, P.feed_relay) && eq(c.riskController, P.risk_controller) && eq(c.oracleAdapter, d.adapter)
@@ -132,11 +132,12 @@ export function buildSteps(x) {
   // A market that has a price and then hears none for TERMS.maxStaleness slots (about an hour) may be ended by anybody, for good. So all signatures come first, and from the market on nobody is waited for.
   const leaveP = async () => { await desk.propose(PROPOSALS.leave, leaveMatch, desk.removeMember(me.publicKey)); };
   add("market", "SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled", async () => { const k = await isMarket(); if (!k) return false; need(eq(k.rec.cfg, A.launcherCfg) && eq(k.rec.creator, V.admin) && eq(k.rec.market, A.market) && eq(k.mkt.dex, d.dex), "used-name", "the market's address holds another market"); return (await inReceipt()) > 0n; }, async () => {
-    const now = await goodPrice(), match = x.marketMatch(now.f.limPrice);
+    const cap = ({ f }) => need(f.capUsd >= BigInt(plan.feed.capUsd) * U, "cap-lowered", `the price's cap is ${usd(f.capUsd)} USD and not ${plan.feed.capUsd} any more: a market made now could never get a price. The admin multisig can raise it again (that waits).`);
+    const now = await goodPrice(); cap(now); const match = x.marketMatch(now.f.limPrice);
     await desk.propose(PROPOSALS.market, match, desk.vaultTx(marketIxs(maxOiFor(plan.feed.capUsd, now.f.limPrice)))); await poolP.propose(); if (seatP) await seatP.propose(); await leaveP();
     const p = await desk.approved(PROPOSALS.market, match); await poolP.approved(); if (seatP) await seatP.approved(); await desk.approved(PROPOSALS.leave, leaveMatch);
     // the signers may have taken hours: the price of now decides whether the cap still fits
-    if (!x.marketMatch((await goodPrice()).f.limPrice)(p.account)) { log("the price has moved since the market was proposed, its cap does not fit any more: a new proposal"); return; }
+    const then = await goodPrice(); cap(then); if (!x.marketMatch(then.f.limPrice)(p.account)) { log("the price has moved since the market was proposed, its cap does not fit any more: a new proposal"); return; }
     need(!sender.until || sender.until - Date.now() > 20 * 60_000, "approval-other-day", "less than 20 minutes are left of the approved day. The market is not begun now: run again with an approval for tomorrow; what is signed stays signed.");
     await send(`execute ${PROPOSALS.market}`, [await desk.executeIx(p.index)], [keys.record, keys.market, keys.receipt]); }, rents.of(C.core.INS_POOL_SIZE) + PROPOSAL_RENT * (seatP ? 3 : 2), 5);
   checks.alive = async () => { const k = await isMarket(); need(k?.mkt.statusName === "Active", "market-ended", "the market heard no price for about an hour and was ended. The buffer's USDC comes back through the admin multisig; for a new market make a new plan."); return k; };
@@ -162,8 +163,12 @@ export function buildSteps(x) {
   /** for the signers' own computer: what a proposal on the chain is, by this plan */
   steps.lookAt = async () => {
     // the computer that sends may be in wrong hands: code, upgrade key and the roles that stay for ever come first; and once the market has a relay, that too
-    await checks.allRight("roots", "code and roles"); if (((r) => r?.data.length >= 4 && r.data.readUInt32LE(0) !== 0)(await get(A.relayCfg))) await checks.allRight("market", "the market"); log("code, upgrade key and every role that stays for ever are the plan's, on both nodes");
-    const feed = await get(A.feed), lim = attempt(() => PF.parseFeed(feed.data).limPrice) ?? 0n; return [[PROPOSALS.set, (a) => Desk.vaultMessage(a) === messageOf(V.admin, setIxs())], [PROPOSALS.market, x.marketMatch(lim)], [PROPOSALS.pool, (a) => Desk.vaultMessage(a) === messageOf(V.admin, poolIxs())],
-    ...(seatP ? [[PROPOSALS.seat, (a) => Desk.vaultMessage(a) === messageOf(V.admin, seatIxs())]] : []), [PROPOSALS.leave, leaveMatch]]; };
+    const two = (await nodes.each([A.relayCfg, A.feed], "the relay and the price"));
+    await checks.allRight("roots", "code and roles"); if (two.some(([r]) => r?.data.length >= 4 && r.data.readUInt32LE(0) !== 0)) await checks.allRight("market", "the market"); log("code, upgrade key and every role that stays for ever are the plan's, on both nodes");
+    const lims = two.map(([, f]) => attempt(() => PF.parseFeed(f.data).limPrice) ?? 0n); return names((a) => lims.every((l) => x.marketMatch(l)(a))); };
+  const names = (isMarket_) => [[PROPOSALS.set, (a) => Desk.vaultMessage(a) === messageOf(V.admin, setIxs())], [PROPOSALS.market, isMarket_], [PROPOSALS.pool, (a) => Desk.vaultMessage(a) === messageOf(V.admin, poolIxs())],
+    ...(seatP ? [[PROPOSALS.seat, (a) => Desk.vaultMessage(a) === messageOf(V.admin, seatIxs())]] : []), [PROPOSALS.leave, leaveMatch]];
+  /** is this proposal one of the plan's, whatever the price is now? */
+  steps.ours = (a) => names((q) => oiIn(q) !== null).some(([, f]) => f(a));
   return steps;
 }

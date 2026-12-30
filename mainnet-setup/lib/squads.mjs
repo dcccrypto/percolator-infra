@@ -28,13 +28,30 @@ export function checkMultisig(ms, want, what, helper) {
 }
 const txAt = (ms, i) => S.getTransactionPda({ multisigPda: ms, index: BigInt(i) })[0], proposalAt = (ms, i) => S.getProposalPda({ multisigPda: ms, transactionIndex: BigInt(i) })[0];
 
-/** Has this vault ever signed? A role that can never be changed is not given to one that nobody has tried. */
-export async function hasSigned(nodes, multisig, ms) {
-  const last = num(ms.transactionIndex), idx = []; for (let i = last; i > 0 && idx.length < 40; i--) idx.push(i);
-  if (idx.length === 0) return false;
-  const [props, txs] = await Promise.all([nodes.many(idx.map((i) => proposalAt(multisig, i))), nodes.many(idx.map((i) => txAt(multisig, i)))]);
-  return idx.some((_, n) => { try { const p = S.accounts.Proposal.fromAccountInfo(props[n])[0]; S.accounts.VaultTransaction.fromAccountInfo(txs[n]); return p.status.__kind === "Executed"; } catch { return false; } });
+/** every proposal the multisig ever had, newest first, as `read` shows them */
+async function history(read, multisig, ms) {
+  const last = num(ms.transactionIndex), old = num(ms.staleTransactionIndex ?? 0), out = [];
+  for (let top = last; top > 0; top -= 45) {
+    const idx = []; for (let i = top; i > 0 && i > top - 45; i--) idx.push(i); const all = await read([...idx.map((i) => txAt(multisig, i)), ...idx.map((i) => proposalAt(multisig, i))]);
+    idx.forEach((index, n) => { const account = all[n]; let p = null; try { p = S.accounts.Proposal.fromAccountInfo(all[idx.length + n])[0]; } catch { /* not made yet */ } const state = p?.status.__kind ?? "None";
+      // After a change of the multisig's members Squads still executes an older transaction of a vault that was signed before; an older change of the multisig itself it does not (StaleProposal).
+      out.push({ index, account, state, yes: p?.approved.length ?? 0, no: p?.rejected.length ?? 0, since: p?.status.timestamp ? num(p.status.timestamp) : 0, stale: index <= old && !(state === "Executed" || (state === "Approved" && !Desk.configActions(account))) }); });
+  }
+  return out;
 }
+const signedOnce = (all) => all.some((p) => p.state === "Executed" && inOurVault(p.account));
+/** Has this vault ever signed? A role that can never be changed is not given to one that nobody has tried. */
+export const hasSigned = async (nodes, multisig, ms) => signedOnce(await history((ks) => nodes.both(ks, "old proposals"), multisig, ms));
+/** What a multisig has done and left lying, on both nodes. `ours`: is this signed proposal one of the plan's? */
+export async function checkPast(nodes, multisig, ms, what, ours) {
+  const all = await history((ks) => nodes.both(ks, "old proposals"), multisig, ms);
+  need(signedOnce(all), "never-signed", `the ${what} multisig has never signed anything from its first vault. Roles that can never be changed are not given to a multisig that nobody has tried: let its signers send one small transaction from that vault first.`);
+  const open = all.filter((p) => p.state === "Approved" && !p.stale && !ours(p.account)).map((p) => p.index); need(open.length === 0, "signed-waiting", `${what}: proposal ${open.join(", ")} is signed and not executed; any one member can execute it at any time, also after the set-up. Execute or cancel it first.`);
+  const limits = await spendingLimits(nodes, multisig); need(limits.length === 0, "spending-limit", `${what}: spending limit ${limits.join(", ")} lets somebody take money out of this multisig without the other signatures. Remove it first.`);
+}
+/** Squads' spending limits: a list of people who may each take an amount out alone. They stand in accounts of their own, the multisig does not mention them. */
+export const spendingLimits = (nodes, multisig) => nodes.owned(SQUADS, Buffer.concat([Buffer.from(S.generated.spendingLimitDiscriminator), multisig.toBuffer()]), "spending limits");
+const inOurVault = (account) => { try { const t = S.accounts.VaultTransaction.fromAccountInfo(account)[0]; return t.vaultIndex === 0 && t.ephemeralSignerBumps.length === 0; } catch { return false; } };
 
 /** the message of a proposal as Squads keeps it, in one string that can be compared */
 const plain = (m) => JSON.stringify([m.numSigners, m.numWritableSigners, m.numWritableNonSigners, m.accountKeys.map((k) => k.toBase58()), m.instructions.map((i) => [i.programIdIndex, [...i.accountIndexes], Buffer.from(i.data).toString("hex")]), m.addressTableLookups.length]);
@@ -52,16 +69,9 @@ export class Desk {
   async read() { return readMultisig((await this.many([this.multisig]))[0], this.multisig, "admin"); }
   /** all proposals that are exactly `match`, newest first */
   async find(match) {
-    const ms = await this.read(), last = num(ms.transactionIndex), out = [];
-    for (let top = last; top > 0; top -= 45) {
-      const idx = []; for (let i = top; i > 0 && i > top - 45; i--) idx.push(i);
-      const all = await this.many([...idx.map((i) => txAt(this.multisig, i)), ...idx.map((i) => proposalAt(this.multisig, i))]);
-      idx.forEach((index, n) => { const account = all[n]; if (!account || !match(account)) return; let p = null; try { p = S.accounts.Proposal.fromAccountInfo(all[idx.length + n])[0]; } catch { /* not made yet */ }
-        out.push({ index, account, state: p?.status.__kind ?? "None", yes: p?.approved.length ?? 0, no: p?.rejected.length ?? 0, since: p?.status.timestamp ? num(p.status.timestamp) : 0, stale: index <= num(ms.staleTransactionIndex) && !["Approved", "Executed"].includes(p?.status.__kind) }); });
-    }
-    return out;
+    return (await history((ks) => this.many(ks), this.multisig, await this.read())).filter((p) => p.account && match(p.account));
   }
-  static vaultMessage(account) { try { return plain(S.accounts.VaultTransaction.fromAccountInfo(account)[0].message); } catch { return null; } }
+  static vaultMessage(account) { if (!inOurVault(account)) return null; try { return plain(S.accounts.VaultTransaction.fromAccountInfo(account)[0].message); } catch { return null; } }
   static configActions(account) { try { return S.accounts.ConfigTransaction.fromAccountInfo(account)[0].actions; } catch { return null; } }
   /** makes the proposal if it is not there. Killed between: the number of a proposal can be used once, so there is never a second one of the same. */
   async propose(name, match, make) {

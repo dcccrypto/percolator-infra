@@ -12,7 +12,7 @@ import { MintLayout, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { Nodes, Rents, Sender, TrialFailed, point } from "./lib/chain.mjs";
 import { gate, isPractice } from "./lib/gate.mjs";
 import { FRESH, PROGRAMS, checkPlan, checkSettings, derive, makePlan, moneyOf, planHash, readPrograms } from "./lib/plan.mjs";
-import { MAY, checkMultisig, hasSigned, readMultisig } from "./lib/squads.mjs";
+import { MAY, checkMultisig, checkPast, readMultisig } from "./lib/squads.mjs";
 import { buildSteps } from "./lib/steps.mjs";
 import { addresses, sheet, verify } from "./lib/verify.mjs";
 import { Refused, Waiting, need, refuse, sol } from "./lib/words.mjs";
@@ -49,14 +49,14 @@ const readPlan = (dir) => { let p; try { p = JSON.parse(readFileSync(join(dir, "
   checkPlan(p); for (const n of PROGRAMS) need(p.programs[n].sha256 === PROG[n].sha256 && p.programs[n].bytes === PROG[n].bytes, "plan-changed", `the plan's ${n} is not the reviewed file of programs.json`); return p; };
 const readKeys = (dir, plan) => { const out = {}; for (const [n, want] of [...PROGRAMS.map((n) => [`program_${n}`, plan.programs[n].id]), ...FRESH.map((n) => [n, plan.accounts[n]]), ...PROGRAMS.map((n) => [`buffer_${n}`, null])]) { out[n] = keyFile(join(dir, "keys", `${n}.json`), n); need(!want || out[n].publicKey.toBase58() === want, "wrong-key", `the key file ${n}.json is not the plan's ${n}`); } return out; };
 
-/** all that must be true before anything is sent, on every start */
-async function look1({ nodes, plan, d, genesis }) {
+/** all that must be true before anything is sent, on every start. `naming`: `look` names a stranger's signed proposal in the admin multisig itself */
+async function look1({ nodes, plan, d, genesis, steps }, naming = false) {
   need(genesis === plan.genesis, "wrong-chain", `the plan is for chain ${plan.genesis}, the nodes are on ${genesis}`);
   const mint = await nodes.get(d.mint); need(mint && mint.owner.equals(TOKEN_PROGRAM_ID) && mint.data.length === MintLayout.span, "wrong-mint", `${plan.mint} is not a token of the classic token program`); need(mint.data[44] === 6, "wrong-mint", `${plan.mint} has ${mint.data[44]} decimals, USDC has 6`);
   const ad = await nodes.get(d.adapter); need(ad?.executable, "wrong-adapter", `the stand-in for the oracle adapter, ${plan.adapterStandIn}, is no program on this chain`);
   const three = await nodes.both([d.multisig.upgrade, d.multisig.admin, d.multisig.guardian], "multisigs"), all = {};
   for (const [i, n] of ["upgrade", "admin", "guardian"].entries()) { const ms = readMultisig(three[i], d.multisig[n], n); checkMultisig(ms, plan.roles[n], n, n === "admin" ? d.setupKey : null); all[n] = ms; }
-  for (const n of ["upgrade", "admin", "guardian"]) need(await hasSigned(nodes, d.multisig[n], all[n]), "never-signed", `the ${n} multisig has never signed anything. Roles that can never be changed are not given to a multisig that nobody has tried: let its signers send one small transaction from its vault first.`);
+  for (const n of ["upgrade", "admin", "guardian"]) await checkPast(nodes, d.multisig[n], all[n], n, n === "admin" ? naming ? () => true : steps.ours : () => false);
   return all;
 }
 /** the most that can still be spent: rent of what is missing, and the fees */
@@ -88,7 +88,7 @@ async function cmdRun(o) {
   const have = await nodes.balance(d.setupKey);
   const c = await costs(x), spent = BigInt(start.spent);
   const ok = gate({ ...asked, costLamports: spent + c.lamports });
-  if (c.left.some((l) => l.id !== "set-up key leaves")) { const me = (await x.desk.read()).members.find((k) => k.key.equals(d.setupKey)); need(me && me.permissions.mask === (MAY.initiate | MAY.execute), "no-helper", `the set-up key ${d.setupKey.toBase58()} must stand in the admin multisig with the rights to propose and to execute, and without a vote`); }
+  if (c.left.some((l) => l.id !== "set-up key leaves")) { const me = (await x.desk.read()).members.find((k) => k.key.equals(d.setupKey)); need(me && me.permissions.mask === (MAY.initiate | MAY.execute), "no-helper", `the set-up key ${d.setupKey.toBase58()} must stand in the admin multisig with the rights to propose and to execute, and without a vote. If a signer has executed "set-up-key-leaves" before its time: let the admin multisig add the key again with those two rights, run again, and sign that one proposal once more.`); }
   say(ok.practice ? "practice chain on this computer" : `approved by ${ok.by} for ${ok.date}: at most ${sol(ok.most)}`);
   say(`plan ${hash.slice(0, 16)}; ${c.left.length} steps left, up to ${sol(c.lamports)} (${sol(c.rent)} of it rent); the set-up key has ${sol(have)}`);
   need(have >= c.lamports, "too-little-sol", () => `the set-up key ${d.setupKey.toBase58()} has ${sol(have)}, the rest of the set-up needs up to ${sol(c.lamports)}: send ${sol(c.lamports - have)} more. Nothing was sent.`);
@@ -111,10 +111,10 @@ async function cmdRun(o) {
 async function cmdCost(o) { const x = await open(o, { withKey: false }), c = await costs(x); for (const s of c.left) say(`${sol(s.rent)}  ${s.title}`); say(`up to ${sol(c.lamports)}, ${sol(c.rent)} of it rent. For the approval: costSol ${(Math.ceil(Number(c.lamports) / 1e7 * 1.1) / 100).toFixed(2)} (a tenth more, for restarts), costUsdc ${Number(moneyOf(x.plan).all) / 1e6}. The set-up key has ${sol(await x.nodes.balance(x.d.setupKey))}. Plan ${planHash(x.plan)}`); }
 async function cmdLook(o) {
   const want = need2(o.plan, "--plan (the hash in the approval)"), x = await open(o, { withKey: false }), hash = planHash(x.plan); need(want === hash, "approval-other-plan", `this folder's plan is ${hash}, you were told ${want}. Sign nothing.`);
-  await look1(x); x.desk.both = true; const names = await x.steps.lookAt(), ms = await x.desk.read(); let count = 0, odd = 0;
+  await look1(x, true); x.desk.both = true; const names = await x.steps.lookAt(), ms = await x.desk.read(); let count = 0, odd = 0;
   for (const p of (await x.desk.find(() => true)).reverse()) { if (!["Active", "Draft", "Approved"].includes(p.state) || p.stale) continue; count++; const hit = names.find(([, f]) => f(p.account)); if (!hit) odd++;
-    say(hit ? `proposal ${p.index}: IS "${hit[0]}", ${p.yes} of ${ms.threshold} signatures` : `proposal ${p.index}: NOT FROM THIS PLAN. Do not sign it.`); }
-  say(`${count} open, ${odd} not from this plan`); if (odd) process.exitCode = 1;
+    say(hit ? `proposal ${p.index}: IS "${hit[0]}", ${p.yes} of ${ms.threshold} signatures` : `proposal ${p.index}: NOT FROM THIS PLAN. ${p.state === "Approved" ? "It is signed already, and any member can execute it: cancel it." : "Do not sign it."}`); }
+  say(`${count} open, ${odd} not from this plan`); if (count && !odd) say("Approve them, and do not press execute: the set-up does that itself, in the right order."); if (odd) process.exitCode = 1;
 }
 async function cmdVerify(o) { const x = await open(o, { withKey: false }), rows = await verify(x), bad = rows.filter((r) => !r.ok); if (o.sheet) writeFileSync(resolve(o.sheet), sheet({ plan: x.plan, d: x.d, rows, chain: x.genesis })); tell(rows); need(bad.length === 0, "check-failed", `${bad.length} of ${rows.length} checks are wrong`); say(`${rows.length} checks right on both nodes`); }
 
