@@ -28,7 +28,7 @@ test("one node alone cannot say that a multisig has signed", async () => {
 test("a price key that was taken out, and a stranger's key in its stead, are seen", async () => {
   const b = Buffer.alloc(C.pushfeed.SET_SIZE), at = (keys) => { b.fill(0); b.writeUInt32LE(0x54455350, 0); b[4] = 1; b[5] = 3; Object.values(pushParams(plan)).forEach((v, i) => b.writeBigUInt64LE(v, 8 + i * 8)); keys.forEach(([key, live], i) => { new PublicKey(key).toBuffer().copy(b, 200 + i * 48); b[200 + i * 48 + 44] = live; }); return acc(Buffer.from(b), d.P.push_feed); };
   const [x, y, z] = plan.roles.pushers, wrong = async (set) => { const f = async (ks) => ks.map((q) => (q.equals(d.A.set) ? set : null)); return (await verify({ plan, d, nodes: { both: f, each: async (ks) => [await f(ks), await f(ks)], owned: async () => [] } })).filter((r) => r.group === "price set" && /^(key |live)/.test(r.what) && !r.ok).map((r) => r.what); };
-  assert.deepEqual(await wrong(at([[x, 1], [y, 1], [z, 1]])), []); assert.deepEqual(await wrong(at([[x, 0], [y, 1], [z, 1], [s(), 1]])), ["key 1"]);
+  assert.deepEqual(await wrong(at([[x, 1], [y, 1], [z, 1]])), []); assert.deepEqual(await wrong(at([[x, 0], [y, 1], [z, 1], [s(), 1]])), ["key 1", "live keys in the other places"]);
 });
 test("settings: a cap that is lowered without a seat could be lowered before the market is there", () => {
   const x = settings(); x.money.seatUsd = 0; assert.throws(() => checkSettings(x), { code: "bad-settings" }); x.feed.capNowUsd = x.feed.capUsd; checkSettings(x);
