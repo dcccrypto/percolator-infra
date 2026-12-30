@@ -35,3 +35,10 @@ test("what was spent is what the key's own transactions took, whoever sends mone
   x.conns = [{ getSignaturesForAddress: async (_, { until }) => ["c", "b", "a"].slice(0, until === "a" ? 2 : 3).map((signature) => ({ signature })), getTransactions: async (l) => l.map((k) => all[k]) }]; const s = new Sender({ nodes: x, key, microLamports: 0 });
   assert.deepEqual(await s.spentSince(null), { spent: 210n, cursor: "c" }); assert.deepEqual(await s.spentSince("a"), { spent: 200n, cursor: "c" });
 });
+test("a node that keeps no old transactions: the other one is asked, and nothing is counted by guess", async () => {
+  const key = Keypair.generate(), k = key.publicKey, tx = (pre, post) => ({ transaction: { message: { staticAccountKeys: [k] } }, meta: { preBalances: [pre], postBalances: [post] } }), txs = { c: tx(900, 700), b: tx(1_000, 900), a: tx(2_000, 1_000) };
+  const keeps = (...l) => ({ getSignaturesForAddress: async (_, { until }) => { if (until && !l.includes(until)) throw new Error(`Transaction ${until} not found`); return l.slice(0, until ? l.indexOf(until) : l.length).map((signature) => ({ signature })); }, getTransactions: async (q) => q.map((n) => txs[n]) });
+  const spent = async (...n) => { const x = new Nodes(["http://a.example", "http://b.example"]); x.conns = n; return new Sender({ nodes: x, key, microLamports: 0 }).spentSince("a"); };
+  const [full, short, none] = await Promise.allSettled([spent(keeps("c", "b", "a"), keeps()), spent(keeps("c"), keeps("c", "b", "a")), spent(keeps("c"), keeps("c"))]);
+  assert.deepEqual(full.value, { spent: 300n, cursor: "c" }); assert.deepEqual(short.value, { spent: 300n, cursor: "c" }); assert.equal(none.reason.code, "no-history");
+});

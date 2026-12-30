@@ -55,6 +55,7 @@ A file by the owner of the project, for one plan, one chain and **one day** (UTC
 | `REFUSED (signed-waiting)`, `(spending-limit)` | something in a multisig lets one person act alone. The signers take it out, then run again |
 | `REFUSED (no-helper)` | the set-up key is not in the admin multisig, for example because a signer executed its leaving too early. The signers add it again (propose and execute, no vote), run again, sign that one proposal once more |
 | `REFUSED (cap-lowered)` | somebody lowered the price's cap before the market was made. The admin multisig raises it again, which waits a day |
+| `REFUSED (no-history)` | neither node keeps the set-up key's old transactions. Take one that does |
 | `REFUSED (node-cannot)` | neither node answers `getProgramAccounts`. Take another provider for one of them |
 | `REFUSED (market-ended)` | the market heard no price for an hour. The buffer comes back through the admin multisig; new plan |
 | `REFUSED (signers-said-no)` | find out why; `--again NAME` asks once more |

@@ -71,14 +71,19 @@ export class Sender {
     const tx = new VersionedTransaction(new TransactionMessage({ payerKey: this.key.publicKey, recentBlockhash: blockhash, instructions: [...budget, ...ixs] }).compileToV0Message());
     const all = new Map([this.key, ...signers].map((k) => [k.publicKey.toBase58(), k])); tx.sign([...all.values()]); return tx;
   }
-  /** what left the key since `cursor`, from the chain's own record of every transaction it paid for. Money that others send to it does not hide anything. */
+  /** what left the key since `cursor`, from the chain's own record of every transaction it paid for. Money that others send to it does not hide anything.
+   * A node may keep only the last days: the list has to reach back to the cursor, on the first node or on the second, or nothing is counted. */
   async spentSince(cursor) {
-    const key = this.key.publicKey, sigs = []; let before, spent = 0n;
-    for (;;) { const l = await this.nodes.ask(0, "its transactions", (c) => c.getSignaturesForAddress(key, { before, until: cursor ?? undefined, limit: 1000 }, "confirmed")); sigs.push(...l.map((x) => x.signature)); if (l.length < 1000) break; before = l.at(-1).signature; }
-    for (let i = 0; i < sigs.length; i += 50) await this.nodes.ask(0, "its transactions", async (c) => {
-      const part = await c.getTransactions(sigs.slice(i, i + 50), { maxSupportedTransactionVersion: 0, commitment: "confirmed" }); if (part.some((t) => !t?.meta)) throw new Error("a transaction is not there yet"); let sum = 0n;
-      for (const t of part) if (t.transaction.message.staticAccountKeys[0].equals(key)) sum += BigInt(t.meta.preBalances[0]) - BigInt(t.meta.postBalances[0]); spent += sum; });
-    return { spent, cursor: sigs[0] ?? cursor ?? null };
+    const from = async (i) => {
+      const key = this.key.publicKey, sigs = []; let before, end = false, spent = 0n;
+      while (!end) { const l = (await this.nodes.ask(i, "its transactions", (c) => c.getSignaturesForAddress(key, { before, limit: 1000 }, "confirmed"))).map((x) => x.signature), at = cursor ? l.indexOf(cursor) : -1; sigs.push(...(at < 0 ? l : l.slice(0, at))); end = at >= 0 || l.length < 1000;
+        if (end && cursor && at < 0) refuse("no-history", `${this.nodes.name(i)} does not know the set-up key's transactions back to ${cursor} any more, so what was spent cannot be counted. Take a node that keeps old transactions for one of the two, and run again.`); before = l.at(-1); }
+      for (let n = 0; n < sigs.length; n += 50) await this.nodes.ask(i, "its transactions", async (c) => {
+        const part = await c.getTransactions(sigs.slice(n, n + 50), { maxSupportedTransactionVersion: 0, commitment: "confirmed" }); if (part.some((t) => !t?.meta)) throw new Error("a transaction is not there yet"); let sum = 0n;
+        for (const t of part) if (t.transaction.message.staticAccountKeys[0].equals(key)) sum += BigInt(t.meta.preBalances[0]) - BigInt(t.meta.postBalances[0]); spent += sum; });
+      return { spent, cursor: sigs[0] ?? cursor ?? null };
+    };
+    try { return await from(0); } catch (e) { if (!(e instanceof Refused)) throw e; return await from(1); }
   }
   size(ixs, signers) { try { return this.build(ixs, signers, PublicKey.default.toBase58(), 1_400_000).serialize().length; } catch (e) { if (/overrun|too large/i.test(e.message)) return Infinity; throw e; } }
   /** Tries it on the node first (a refusal costs nothing), then sends it until it is in or can no longer land. Every step can be run twice: what it makes can be made only once. */
