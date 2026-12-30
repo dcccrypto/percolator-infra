@@ -55,6 +55,7 @@ Stopped for good before the hand-over: the programs still belong to the set-up k
 - **The launcher wants an oracle adapter program**, although our market has none. The plan names SPL Memo there: a program that owns nothing and signs for nobody, so no market can ever get a price through it.
 - **The relay takes our price only if its guardian is the registrar**, so halting the market's relay takes two signatures. One signature (guardian) or one pause key pauses the price itself, which stops new positions as well.
 - The market's own cap (about 180 USD a side) can never be changed; the price's cap can: down at once, up after a day. It starts at 40.
+- A longer file later: put it into an upload account that belongs to the upgrade multisig's vault, propose, sign, wait 24 h, execute. The program's room grows by itself; its rent comes out of the upload account.
 - Pyth's program is named in the roots, and no Pyth feed is let in. Left out, it could never be added.
 - `clients/lean-clients.mjs` is built from percolator-lean at the commit in `clients/SOURCE.json` (`clients/build.sh`).
 

@@ -16,9 +16,6 @@ export const setAuthority = (programData, now, next) => ix([w(programData), r(no
 export const upgrade = ({ programData, program, buffer, spill, authority }) => ix([w(programData), w(program), w(buffer), w(spill), r(SYSVAR_RENT_PUBKEY), r(SYSVAR_CLOCK_PUBKEY), r(authority, true)], u32(3));
 export const setBufferAuthority = (buffer, now, next) => ix([w(buffer), r(now, true), r(next)], u32(4));
 export const closeBuffer = (buffer, to, authority) => ix([w(buffer), w(to), r(authority, true)], u32(5));
-/** more room for a longer program; the program's owner signs (the older form without a signature is closed on newer clusters) */
-export const extendChecked = ({ programData, program, authority, payer, more }) => ix([w(programData), w(program), r(authority, true), r(SystemProgram.programId), w(payer, true)], u32(9), u32(more));
-export const extend = ({ programData, program, payer, more }) => ix([w(programData), w(program), r(SystemProgram.programId), w(payer, true)], u32(6), u32(more));
 
 const keyAt = (b, o) => (b[o] === 1 ? new PublicKey(b.subarray(o + 1, o + 33)) : null);
 export const parseBuffer = (a) => (a && a.owner.equals(LOADER) && a.data.length >= BUFFER_HEAD && a.data.readUInt32LE(0) === 1 ? { authority: keyAt(a.data, 4), bytes: a.data.subarray(BUFFER_HEAD) } : null);
