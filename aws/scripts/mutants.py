@@ -20,7 +20,7 @@ MUTANTS = [
     ("a helper signs as soon as it is there", S, 'HELPER_LIVE        = var.helper_live ? "on" : "off"', 'HELPER_LIVE        = "on"'),
     ("a quiet keeper raises no alarm", S, 'pattern        = "\\"KEEPER-QUIET ${each.key} \\""', 'pattern        = "\\"NOTHING\\""'),
     ("the saver may take another keeper's key", S, "concat(var.watch_pubkeys, var.push_admin_pubkeys),", "var.push_admin_pubkeys,"),
-    ("a helper without the keyed node", S, "condition     = var.saver_keyed_node\n", "condition     = true\n"),
+    ("a helper without the keyed node", S, "condition     = var.saver_keyed_node\n", "condition     = var.saver_keyed_node || true\n"),
     ("a helper reads through the gateway, which gives it no lists from AWS", T, "LEAN_RPC_URL_SECRET_FILE: url, LEAN_RPC_FALLBACKS", 'LEAN_RPC_URL: gw("helper"), LEAN_RPC_FALLBACKS'),
     ("keeper and pusher share a key", S, "var.keeper_pubkey != var.pusher_pubkey", "true"),
     ("a Mac key allowed for the pusher", S, "!(var.pyth_pusher && contains(var.mac_pubkeys, var.pusher_pubkey))", "true"),
