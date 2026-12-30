@@ -11,6 +11,7 @@ jobs:
   rehearse:
     strategy:
       fail-fast: false
+      max-parallel: 3 # the runners are shared with every other repository
       matrix: { part: [clean roles trade fix names, gate keys nodes sol, people price stranger, clean kill-before, clean kill-sent, clean kill-in, clean kill-piece kill-step, clean kill-random] }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
