@@ -25,7 +25,8 @@ export async function verify({ nodes, plan, d }, { first = false, past = true, s
   }
 }
 export const accountsOf = (d) => Object.entries({ ...Object.fromEntries(PROGRAMS.flatMap((n) => [[`p:${n}`, d.P[n]], [`d:${n}`, d.programData[n]]])), relayRoot: d.relayRoot, pushRoot: d.pushRoot, dex: d.dex, dexVault: d.dexVault, ...d.A, bufPool: d.bufPool, riskCfg: d.riskCfg, seat: d.seat, upgrade: d.multisig.upgrade, admin: d.multisig.admin, guardian: d.multisig.guardian, money: d.money, seatRecord: d.seatRecord });
-function rowsOf({ plan, d, list, all, limits, waits, first }) {
+/** one node's answer: `all` in the order of `list` */
+export function rowsOf({ plan, d, list, all, limits, waits, first }) {
   const { P, A, vaults: V } = d, m = moneyOf(plan), at = Object.fromEntries(list.map(([n], i) => [n, all[i]])), rows = [];
   /** right: it reads as the plan says. `may(value)`: a number that others move, or time does; then the row is right, and says that it moved. Without `may` nothing but the plan's value is right.
    * What cannot be read, a field that is not there and a plan without the number are never right. */

@@ -8,13 +8,15 @@ export { S as squads };
 
 export const MAY = { initiate: 1, vote: 2, execute: 4 };
 const Z = PublicKey.default, num = (x) => Number(x.toString());
+/** Squads' own reader believes the number of members that the account names, and fills the memory when it is wrong: that number is looked at first */
+function parsed(a) { const at = 94 + (a.data[94] ? 33 : 1) + 1; if (a.data.length < at + 4 || at + 4 + a.data.readUInt32LE(at) * 33 > a.data.length) throw new Error("more members than fit"); return S.accounts.Multisig.fromAccountInfo(a); }
 export function readMultisig(a, at, what) {
   // the usual mistake: the vault's address, or a wallet, in the place of the multisig's
   need(a && a.owner.equals(SQUADS), "not-a-multisig", `${what}: ${at.toBase58()} is not a Squads multisig. (A vault's address does not do either: give the multisig, the vault is worked out from it.)`);
-  try { return S.accounts.Multisig.fromAccountInfo(a)[0]; } catch { return refuse("not-a-multisig", `${what}: ${at.toBase58()} belongs to Squads and is no multisig`); }
+  try { return parsed(a)[0]; } catch { return refuse("not-a-multisig", `${what}: ${at.toBase58()} belongs to Squads and is no multisig`); }
 }
 /** the bytes in use: a key that was taken out stays in the unused rest of the account */
-export const usedBytes = (a) => a.data.subarray(0, S.accounts.Multisig.fromAccountInfo(a)[1]);
+export const usedBytes = (a) => a.data.subarray(0, parsed(a)[1]);
 /** `helper`: the set-up key, which may stand in the admin multisig to propose and execute, never to vote */
 export function checkMultisig(ms, want, what, helper) {
   need(ms.configAuthority.equals(Z), "wrong-multisig", `${what}: one key (${ms.configAuthority.toBase58()}) can change this multisig alone`);

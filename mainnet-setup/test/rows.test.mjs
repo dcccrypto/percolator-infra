@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Keypair } from "@solana/web3.js";
 import { verify, wrongIn } from "../lib/verify.mjs";
-import { account, bytes, names, plan, show, u64 } from "./finished.mjs";
+import { readMultisig } from "../lib/squads.mjs";
+import { account, bytes, d, names, plan, show, u64 } from "./finished.mjs";
 
 const U = 1_000_000n, ALL = names.filter((n) => !/ (tx|proposal) /.test(n)), red = (rows) => rows.filter((r) => !r.ok).map((r) => `${r.group}/${r.what}`), first = { first: true, seconds: 0 }, later = { seconds: 0 };
 const has = (rows, ...want) => { const got = red(rows); for (const w of want) assert.ok(got.some((g) => g.startsWith(w)), `${w} should be red; red are: ${got.join("; ") || "none"}`); }, not = (rows, ...no) => { const got = red(rows); for (const w of no) assert.ok(!got.some((g) => g.startsWith(w)), `${w} should not be red`); };
@@ -35,3 +36,7 @@ test("before the pool's money goes in: the market without price, cap or buffer i
   const f = (r) => `${r.group}/${r.what}`, bad = (await wrongIn("market", show({ market: null, bufPool: null }))).map(f); for (const w of ["market/loss buffer, USDC", "loss buffer/shares of others", "market/price", "market/cap in contracts", "market/that cap"]) assert.ok(bad.some((b) => b.startsWith(w)), `${w}: ${bad.join("; ")}`);
 });
 test("two nodes that show other money do not agree", async () => { await assert.rejects(verify(show({}, { dexVault: token("dexVault", 0n) }), { seconds: 0.01 }), { code: "nodes-differ" }); });
+test("a multisig that names more members than fit is no multisig, and is not read into the memory", () => {
+  const key = d.multisig.guardian, a = account("guardian"), at = 94 + (a.data[94] ? 33 : 1) + 1, data = Buffer.from(a.data); assert.equal(data.readUInt32LE(at), plan.roles.guardian.voters.length); data.writeUInt32LE(0x7fffffff, at);
+  assert.throws(() => readMultisig({ ...a, data }, key, "guardian"), { code: "not-a-multisig" }); assert.equal(readMultisig(a, key, "guardian").threshold, plan.roles.guardian.threshold);
+});

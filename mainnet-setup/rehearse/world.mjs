@@ -54,6 +54,14 @@ export const execute = async (chain, ms, i, by, signers = []) => send(chain, [(a
 /** a change of the multisig itself: propose and sign; `run: false` leaves it signed and waiting */
 export async function configure(chain, ms, voters, threshold, actions, { run = true } = {}) { const i = await nextIndex(chain, ms), by = voters[0]; await send(chain, [S.instructions.configTransactionCreate({ multisigPda: ms, transactionIndex: i, creator: by.publicKey, rentPayer: chain.bank.publicKey, actions }), S.instructions.proposalCreate({ multisigPda: ms, creator: by.publicKey, rentPayer: chain.bank.publicKey, transactionIndex: i })], [by]); for (const k of voters.slice(0, threshold)) await vote(chain, ms, i, k); if (run) await runConfig(chain, ms, i, by, actions); return i; }
 export const runConfig = (chain, ms, i, by, actions = []) => send(chain, [S.instructions.configTransactionExecute({ multisigPda: ms, transactionIndex: BigInt(i), member: by.publicKey, rentPayer: by.publicKey, spendingLimits: actions.filter((a) => a.createKey).map((a) => S.getSpendingLimitPda({ multisigPda: ms, createKey: a.createKey })[0]) })], [by]);
+/** some payments under one number, signed by `threshold`; the first `run` of them are done */
+export async function batch(chain, ms, voters, threshold, ixs, run) {
+  const i = await nextIndex(chain, ms), [by] = voters, at = { multisigPda: ms, batchIndex: i, vaultIndex: 0, rentPayer: chain.bank.publicKey }; await send(chain, [S.instructions.batchCreate({ ...at, creator: by.publicKey }), S.instructions.proposalCreate({ multisigPda: ms, creator: by.publicKey, rentPayer: chain.bank.publicKey, transactionIndex: i, isDraft: true })], [by]);
+  for (const [n, one] of ixs.entries()) await send(chain, [S.instructions.batchAddTransaction({ ...at, member: by.publicKey, transactionIndex: n + 1, ephemeralSigners: 0, transactionMessage: new TransactionMessage({ payerKey: vaultOf(ms), recentBlockhash: PublicKey.default.toBase58(), instructions: [one] }) })], [by]);
+  await send(chain, [S.instructions.proposalActivate({ multisigPda: ms, transactionIndex: i, member: by.publicKey })], [by]); for (const k of voters.slice(0, threshold)) await vote(chain, ms, i, k);
+  for (let n = 1; n <= run; n++) await send(chain, [(await S.instructions.batchExecuteTransaction({ connection: chain.conn, multisigPda: ms, member: by.publicKey, batchIndex: i, transactionIndex: n })).instruction], [by]); return i;
+}
+export const proposalOf = async (chain, ms, i) => { const p = S.accounts.Proposal.fromAccountInfo(await chain.conn.getAccountInfo(S.getProposalPda({ multisigPda: ms, transactionIndex: BigInt(i) })[0], "confirmed"))[0]; return `${p.status.__kind}, ${p.approved.length} signed`; };
 /** all of it by the multisig: propose, sign, wait, do */
 export async function through(chain, ms, voters, threshold, ixs, { wait = 0, signers = [] } = {}) { const i = await proposeIxs(chain, ms, voters[0], ixs); for (const k of voters.slice(0, threshold)) await vote(chain, ms, i, k); if (wait) await sleep(wait * 1000 + 1500); await execute(chain, ms, i, voters[0], signers); }
 
@@ -94,7 +102,7 @@ export function signers(w, { yes = () => true, hold = () => false } = {}) {
     const ok = yes(i); for (const k of w.voters.slice(0, 2)) await vote(w.chain, w.ms.admin, i, k, ok); seen.add(i); } } catch (e) { w.signerError = e.message; } await sleep(700); } })();
   return async () => { on = false; await done; };
 }
-/** a node of its own port that hands everything on, and can lie: `mode.now` = pass | mainnet | code | behind | ahead | forge | busy | down. `mode.sends` counts transactions that came through it. */
+/** a node of its own port that hands everything on, and can lie: `mode.now` = pass | mainnet | code | behind | ahead | forge | busy | few (no getProgramAccounts) | down. `mode.sends` counts transactions that came through it. */
 export async function secondNode(chain, port) {
   const mode = { now: "pass", sends: 0, program: null, forge: {}, refused: 0 }, srv = createServer((q, r) => { let b = ""; q.on("data", (x) => { b += x; }); q.on("end", async () => { try {
     if (mode.now === "down") { q.socket.destroy(); return; } const j = JSON.parse(b), one = Array.isArray(j) ? j : [j]; mode.sends += one.filter((x) => x.method === "sendTransaction").length;
@@ -102,7 +110,7 @@ export async function secondNode(chain, port) {
     if (mode.now === "ahead" && one.some((x) => x.method === "getMultipleAccounts" && x.params[1]?.commitment === "finalized")) await sleep(2000);
     if (mode.now === "busy" && one.some((x) => x.method === "sendTransaction") && mode.sends % 2) { mode.refused++; r.statusCode = 429; r.end("Too many requests"); return; }
     const res = await (await fetch(chain.url, { method: "POST", headers: { "content-type": "application/json" }, body: b })).json(), list = Array.isArray(res) ? res : [res];
-    for (const x of one) { const y = list.find((z) => z.id === x.id); if (!y?.result) continue; if (mode.now === "mainnet" && x.method === "getGenesisHash") y.result = GENESIS.mainnet; if (mode.now === "behind" && x.method === "getSlot") y.result -= 1000;
+    for (const x of one) { const y = list.find((z) => z.id === x.id); if (!y?.result) continue; if (mode.now === "mainnet" && x.method === "getGenesisHash") y.result = GENESIS.mainnet; if (mode.now === "few" && x.method === "getProgramAccounts") { delete y.result; y.error = { code: -32010, message: "excluded from account secondary indexes" }; continue; } if (mode.now === "behind" && x.method === "getSlot") y.result -= 1000;
       if (mode.now === "forge") { const put = (k, v) => { if (v && mode.forge[k]) v.data[0] = mode.forge[k].toString("base64"); }; if (x.method === "getAccountInfo") put(x.params[0], y.result.value); if (x.method === "getMultipleAccounts") x.params[0].forEach((k, i) => put(k, y.result.value[i])); }
       if (mode.now === "code" && x.method === "getMultipleAccounts") x.params[0].forEach((k, i) => { const v = y.result.value[i]; if (k === mode.program && v) { const d = Buffer.from(v.data[0], "base64"); d[5000] ^= 1; v.data[0] = d.toString("base64"); } }); }
     r.setHeader("content-type", "application/json"); r.end(JSON.stringify(res)); } catch (e) { r.statusCode = 502; r.end(e.message); } }); });
