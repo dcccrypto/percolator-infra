@@ -59,6 +59,16 @@ variable "indexer_own_key" {
   default  = false
   nullable = false # true: the parameter indexer-ws-url holds the indexer's own keyed websocket url; false: it uses the gateway's key
 }
+variable "indexer_backfill_pages" {
+  type        = number
+  default     = 300
+  nullable    = false
+  description = "pages of 1000 signatures the indexer may read back per program after a gap (300 is its own default)"
+  validation {
+    condition     = var.indexer_backfill_pages >= 300 && var.indexer_backfill_pages <= 20000 && floor(var.indexer_backfill_pages) == var.indexer_backfill_pages
+    error_message = "indexer_backfill_pages is a whole number from 300 to 20000"
+  }
+}
 variable "indexer_copy" {
   type     = string
   default  = "lean-rewrite.sqlite"

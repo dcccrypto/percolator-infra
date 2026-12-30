@@ -272,14 +272,15 @@ def guard(plan, rules):
     return changed, problems
 
 
-# Merged, waiting for an apply, and no step of its own: the words the seats' alarm filter looks for, and the keys the outsider watches. step.py
+# Merged, waiting for an apply, and no step of its own: the words the seats' alarm filter looks for, the keys the outsider watches, and how far back
+# the indexer reads (an image from before that setting ignores it). step.py
 # plans the whole module, so either would stop every step and the way back. Every step carries them; `plan` alone applies nothing.
 def with_waiting(rules):
     out = dict(rules)
     for k in SEAT_IDX:
         out.setdefault(f'aws_cloudwatch_log_metric_filter.seat["{k}"]', {"kind": "filter"})
     task = out.get("aws_ecs_task_definition.stack") or {"kind": "task"}
-    out["aws_ecs_task_definition.stack"] = {**task, "env": {**task.get("env", {}), "KEEPER_KEYS": None}}
+    out["aws_ecs_task_definition.stack"] = {**task, "env": {**task.get("env", {}), "KEEPER_KEYS": None, "LEAN_BACKFILL_PAGES": None}}
     out.setdefault("aws_ecs_service.stack", {"kind": "service"})
     return out
 

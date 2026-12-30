@@ -18,6 +18,9 @@ gw_upstreams = "https://api.devnet.solana.com;rate=1.9"
 keeper       = "saver" # saver and outsider, dry while live = false
 limits_store = true    # the site's shared limits, in place of Upstash
 
+# the risk controller passes 300,000 signatures on 30/31 Dec: with the indexer's own 300 pages a catch-up after 30 min away would never end
+indexer_backfill_pages = 3000
+
 # price seats, DRY (live is not set): robot, orders feed and price server each. The public names stay on the Mac until step W7
 seats = {
   a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, tunnel = true, run = true, image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:866de7a0e5f35271141fb0e6d2734dd9244f3b7a60f15297a29a829a1f50ae91" }

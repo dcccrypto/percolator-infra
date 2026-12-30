@@ -49,6 +49,8 @@ locals {
       GW_RATE           = "1.9"
       LEAN_RPC_PER_MIN  = tostring(var.keeper_rpc_per_min)
       KEEPER_WS_URL     = var.keeper_ws_url
+
+      LEAN_BACKFILL_PAGES = tostring(var.indexer_backfill_pages)
     },
     var.pyth_pusher ? { PUSHER_PUBKEY = var.pusher_pubkey, PUSH_FEEDS = "BTC,SOL,ETH", PUSH_EVERY_MS = "30000" } : {},
     var.longtail_pushers ? merge({ PUSHFEED_PUBKEY = var.pushfeed_pubkey }, var.pushfeed_env) : {},
