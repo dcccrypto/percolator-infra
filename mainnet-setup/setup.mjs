@@ -110,10 +110,11 @@ async function cmdRun(o) {
 }
 async function cmdCost(o) { const x = await open(o, { withKey: false }), c = await costs(x); for (const s of c.left) say(`${sol(s.rent)}  ${s.title}`); say(`up to ${sol(c.lamports)}, ${sol(c.rent)} of it rent. The set-up key has ${sol(await x.nodes.balance(x.d.setupKey))}. Plan ${planHash(x.plan)}`); }
 async function cmdLook(o) {
-  const x = await open(o, { withKey: false }), names = await x.steps.lookAt(), ms = await x.desk.read(), last = Number(ms.transactionIndex); let open_ = 0, odd = 0;
-  for (let i = Math.max(1, last - 60); i <= last; i++) { const [p] = (await x.desk.find(() => true)).filter((q) => q.index === i); if (!p || !["Active", "Draft", "Approved"].includes(p.state) || p.stale) continue; open_++; const hit = names.find(([, f]) => f(p.account)); if (!hit) odd++;
-    say(hit ? `proposal ${i}: IS "${hit[0]}" of plan ${planHash(x.plan).slice(0, 16)}, ${p.yes} of ${ms.threshold} signatures` : `proposal ${i}: NOT FROM THIS PLAN. Do not sign it.`); }
-  say(`${open_} open, ${odd} not from this plan`); if (odd) process.exitCode = 1;
+  const x = await open(o, { withKey: false }); say(`plan ${planHash(x.plan)}: this must be the plan of the approval`);
+  const names = await x.steps.lookAt(), ms = await x.desk.read(); say("code, upgrade key and the roles that stay for ever are the plan's"); let count = 0, odd = 0;
+  for (const p of (await x.desk.find(() => true)).reverse()) { if (!["Active", "Draft", "Approved"].includes(p.state) || p.stale) continue; count++; const hit = names.find(([, f]) => f(p.account)); if (!hit) odd++;
+    say(hit ? `proposal ${p.index}: IS "${hit[0]}", ${p.yes} of ${ms.threshold} signatures` : `proposal ${p.index}: NOT FROM THIS PLAN. Do not sign it.`); }
+  say(`${count} open, ${odd} not from this plan`); if (odd) process.exitCode = 1;
 }
 async function cmdVerify(o) { const x = await open(o, { withKey: false }), rows = await verify(x, { later: true }), bad = rows.filter((r) => !r.ok); if (o.sheet) writeFileSync(resolve(o.sheet), sheet({ plan: x.plan, d: x.d, rows, chain: x.genesis })); for (const r of bad) say(`WRONG: ${r.group}, ${r.what}: ${r.got}, wanted ${r.want}`); need(bad.length === 0, "check-failed", `${bad.length} of ${rows.length} checks are wrong`); say(`${rows.length} checks right on both nodes`); }
 

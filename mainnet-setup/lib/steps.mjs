@@ -146,7 +146,10 @@ export function buildSteps(x) {
   // ---------------------------------------------------------------- 6. the set-up key leaves
   add("set-up key leaves", "SIGNERS: the set-up key leaves the admin multisig", async () => !(await member()), async () => { await desk.propose(PROPOSALS.leave, leaveMatch, desk.removeMember(me.publicKey)); const i = await desk.approved(PROPOSALS.leave, leaveMatch); await send(`execute ${PROPOSALS.leave}`, [desk.executeConfigIx(i)]); }, rents.of(300) + rents.of(420) - rents.of(0), 2);
   /** for the signers' own computer: what a proposal on the chain is, by this plan */
-  steps.lookAt = async () => { const f = PF.parseFeed((await get(A.feed)).data); return [[PROPOSALS.set, (a) => Desk.vaultMessage(a) === messageOf(V.admin, setIxs())], [PROPOSALS.market, x.marketMatch(f.limPrice)], [PROPOSALS.pool, (a) => Desk.vaultMessage(a) === messageOf(V.admin, poolIxs())],
+  steps.lookAt = async () => {
+    // the computer that sends may be in wrong hands: code, upgrade key and the roles that stay for ever come first, from both nodes
+    await codeOnBoth([V.upgrade]); for (const st of steps) if (["relay root", "price root", "exchange", "launcher", "hand over"].includes(st.id)) need(await st.done(), "not-ready", `"${st.title}" is not there yet. There is nothing to sign before it.`);
+    const feed = await get(A.feed), lim = attempt(() => PF.parseFeed(feed.data).limPrice) ?? 0n; return [[PROPOSALS.set, (a) => Desk.vaultMessage(a) === messageOf(V.admin, setIxs())], [PROPOSALS.market, x.marketMatch(lim)], [PROPOSALS.pool, (a) => Desk.vaultMessage(a) === messageOf(V.admin, poolIxs())],
     ...(seatP ? [[PROPOSALS.seat, (a) => Desk.vaultMessage(a) === messageOf(V.admin, seatIxs())]] : []), [PROPOSALS.leave, leaveMatch]]; };
   return steps;
 }
