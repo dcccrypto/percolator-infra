@@ -13,10 +13,11 @@ One command makes all of it, and can be stopped anywhere and started again. **It
 
 ## Before the day
 - Three Squads multisigs with the same three signers: **upgrade** 2 of 3, waits 24 h; **admin** 2 of 3, no wait; **guardian** 1 of 3, no wait. Every signer may propose, vote and execute; nobody can change them alone (no config authority).
-- **Each has signed one small transaction from its vault.** The script refuses a multisig that has never signed. For the upgrade multisig that takes a day.
+- **Each has signed one small transaction from its first vault.** The script refuses a multisig that has never signed. For the upgrade multisig that takes a day.
+- No spending limit in any of the three, and nothing signed that still waits to be executed. Both let one person act alone later; the script refuses either.
 - A new key for the set-up. It stands in the admin multisig with the rights to propose and to execute, **without a vote**. It belongs in nothing else.
 - The robots that bring the price to the market (keeper) ready to start with the addresses of `sheet.json`. **A market that hears no price for about an hour can be ended by anybody, for good.**
-- Two node providers. Three price keys and two pause keys, in their own homes; only their addresses come here.
+- Two node providers. At least one has to answer `getProgramAccounts` for Squads (that is where spending limits are seen); some free ones do not. Three price keys and two pause keys, in their own homes; only their addresses come here.
 - `settings.json` from `settings.mainnet.example.json`.
 
 ```
@@ -29,7 +30,7 @@ node setup.mjs verify --state ~/setup --node URL1 --node URL2      # any time af
 ```
 `~/setup` holds the keys of the fresh addresses. Keep it private until the programs are deployed: whoever knows an address before can pay to it and spoil it (then: `new` again; what is already deployed can be closed for its rent).
 
-**For a signer:** a copy of this folder and of `plan.json`, your own two nodes, and the plan's hash **from the approval, not from the computer that runs the set-up**. `look` first checks code, upgrade key, multisigs and permanent roles, then names each open proposal. Sign only what it calls `IS`. Approve only: the script executes.
+**For a signer:** a copy of this folder and of `plan.json`, your own two nodes, and the plan's hash **from the approval, not from the computer that runs the set-up**. `look` first checks code, upgrade key, multisigs and permanent roles, then names each open proposal. Sign only what it calls `IS`. **Approve only, never press execute:** the script does that, in the right order.
 
 ## The approval
 A file by the owner of the project, for one plan, one chain and **one day** (UTC), looked at before every transaction. Another day needs a new one; what was signed stays signed. The script counts what it spent from the chain, over all runs together, and stops before it would go over `costSol`. `cost` prints a number to use, with a tenth more for restarts.
@@ -51,6 +52,10 @@ A file by the owner of the project, for one plan, one chain and **one day** (UTC
 | `REFUSED (too-little-sol)` | it names what is missing. Send it, run again |
 | `REFUSED (nodes-differ)` | one node is wrong. **Do not go on** before you know which |
 | `REFUSED (wrong-root)` | a role or a number that stays for ever is not the plan's. Send nothing more, sign nothing more |
+| `REFUSED (signed-waiting)`, `(spending-limit)` | something in a multisig lets one person act alone. The signers take it out, then run again |
+| `REFUSED (no-helper)` | the set-up key is not in the admin multisig, for example because a signer executed its leaving too early. The signers add it again (propose and execute, no vote), run again, sign that one proposal once more |
+| `REFUSED (cap-lowered)` | somebody lowered the price's cap before the market was made. The admin multisig raises it again, which waits a day |
+| `REFUSED (node-cannot)` | neither node answers `getProgramAccounts`. Take another provider for one of them |
 | `REFUSED (market-ended)` | the market heard no price for an hour. The buffer comes back through the admin multisig; new plan |
 | `REFUSED (signers-said-no)` | find out why; `--again NAME` asks once more |
 | `STOPPED`, killed, crashed, lost the network | run the same command again |
