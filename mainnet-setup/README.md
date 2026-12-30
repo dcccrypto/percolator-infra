@@ -17,7 +17,7 @@ One command makes all of it, and can be stopped anywhere and started again. **It
 - No spending limit in any of the three, and nothing signed that still waits to be executed. Both let one person act alone later; the script refuses either.
 - A new key for the set-up. It stands in the admin multisig with the rights to propose and to execute, **without a vote**. It belongs in nothing else.
 - The robots that bring the price to the market (keeper) ready to start with the addresses of `sheet.json`. **A market that hears no price for about an hour can be ended by anybody, for good.**
-- Two node providers. At least one has to answer `getProgramAccounts` for Squads (that is where spending limits are seen); some free ones do not. Three price keys and two pause keys, in their own homes; only their addresses come here.
+- Two node providers. At least one has to answer `getProgramAccounts` for Squads (that is where spending limits are seen), and both have to give 100 accounts at a time; some free ones do neither. Three price keys and two pause keys, in their own homes; only their addresses come here.
 - `settings.json` from `settings.mainnet.example.json`.
 
 ```
