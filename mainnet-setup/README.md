@@ -20,7 +20,7 @@ One command makes all of it, and can be stopped anywhere and started again. **It
 - Two node providers. Both have to answer `getProgramAccounts` for Squads (that is where spending limits are seen) and to give 100 accounts at a time; some free ones do neither. Three price keys and two pause keys, in their own homes; only their addresses come here.
 - `settings.json` from `settings.mainnet.example.json`.
 - **The price robots** (percolator-oracle-keeper, `src/lean/solprice`): unit and rule of the price are not typed here. `new` takes them out of the robots' own settings file, asks the robots' own program (`clients/sol-robot.mjs`, built from the commit in `clients/ROBOT.json`) whether they would run on this price set, and writes `robots.settings.json`. All three robots get that file as it is. Another file than their example: `--robots FILE`.
-- **The spread** of the pool can never be changed, and how large it has to be hangs on how late our price is. So first let the robots run dry for at least 24 hours (48 are planned), measure how many seconds their price is behind the exchanges, and write it into `priceLag`. Up to 4 s: `spreadBps` 100 or more. Above 4 s: 200 or more. Above 10 s: the script refuses. No number, no plan.
+- **The spread** of the pool can never be changed, and how large it has to be hangs on how late our price is. So first measure for at least 24 hours (48 are planned) how many seconds the robots' price runs behind the exchanges, and write it into `priceLag`. Up to 4 s: `spreadBps` 100 or more. Above 4 s: 200 or more. Above 10 s: the script refuses. No number, no plan. Where: the three robots on a **local chain** with the real exchanges (a set-up as in the rehearsal, no `hosts` in the robots' `home.json`). Not on mainnet, not even dry: the robots start only when the price set is on the chain, and that is made by this set-up. Not on devnet: the robot refuses it.
 
 ```
 npm ci
@@ -73,7 +73,7 @@ Stopped for good before the hand-over: the programs still belong to the set-up k
 - The market's own cap (about 180 USD a side) can never be changed; the price's cap can: down at once, up after a day. It starts at 40.
 - A fix later: put the file into an upload account that belongs to the upgrade multisig's vault, propose, sign, wait 24 h, execute. **More than 10,240 bytes longer does not fit through a multisig:** first anybody sends `ExtendProgram` for the missing bytes in a transaction of its own, then the upgrade.
 - Pyth's program is named in the roots, and no Pyth feed is let in. Left out, it could never be added.
-- The SOL robot refuses devnet by its own rule, so this set-up gets no price there: try it on a local chain.
+- The SOL robot knows only mainnet and a local chain (`solprice/settings.ts`, `cluster`), so `new` refuses a plan for devnet until the robot learns it.
 - `clients/sol-robot.mjs`, its example settings and `rehearse/sol-robot-*.mjs` are built from percolator-oracle-keeper at the commit in `clients/ROBOT.json` (`clients/build-robot.sh`); GitHub builds them again and compares.
 - `clients/lean-clients.mjs` is built from percolator-lean at the commit in `clients/SOURCE.json` (`clients/build.sh`).
 
