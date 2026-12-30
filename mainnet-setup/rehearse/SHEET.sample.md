@@ -1,7 +1,7 @@
 # Set-up sheet: PRACTICE CHAIN
 
-Chain AzScSYgHT8SVeu99vKZeR5LUkpdAjaHU5eYjAnMyTAZC. Plan dfccd42cea74f1d085c3581f6a980cacca7fbb4b71ee984eaf4404839819e364. Written 2026-12-30T08:26:48.051Z from the chain, final on both nodes.
-**All 197 checks are right.** Spent by the set-up key: 1.891524 SOL.
+Chain AzScSYgHT8SVeu99vKZeR5LUkpdAjaHU5eYjAnMyTAZC. Plan dfccd42cea74f1d085c3581f6a980cacca7fbb4b71ee984eaf4404839819e364. Written 2026-12-30T09:20:00.612Z from the chain, final on both nodes.
+**All 228 checks are right.** Spent by the set-up key: 1.891524 SOL.
 
 ## Roles
 | role | address | who | what it can do | can it be given to another later? |
@@ -112,6 +112,7 @@ Money and roles belong to the **vault**. Never send money to the multisig's own 
 | ok | price set | maxFutureSecs | 10 | 10 |
 | ok | price set | bandBps | 50 | 50 |
 | ok | price set | confCapBps | 50 | 50 |
+| ok | price set | live keys in the other places | 0 | 0 |
 | ok | price set | change waiting | 0 | 0 |
 | ok | SOL price | program | 7XHW3ot67pPhhxeg8mi6Vh5izkLXJvu2EbVwhxxPKR4u | 7XHW3ot67pPhhxeg8mi6Vh5izkLXJvu2EbVwhxxPKR4u |
 | ok | SOL price | price set | RXSB8NMphU9QCx7rHKMfQT3soDQYKmBqqccjp7em5aG | RXSB8NMphU9QCx7rHKMfQT3soDQYKmBqqccjp7em5aG |
@@ -150,10 +151,11 @@ Money and roles belong to the **vault**. Never send money to the multisig's own 
 | ok | market | maxStaleness | 9000 | 9000 |
 | ok | market | minMm | 1000 | 1000 |
 | ok | market | fundingCfg | 1013309937633198080 | 1013309937633198080 |
-| ok | market | cap in contracts fits the price's cap | true | true |
-| ok | market | price inside the plan | true | true |
+| ok | market | cap in contracts, for good | 2985074 | 2000000 to 4500000 |
+| ok | market | that cap at today's price, USD | 180.002947274 | 66.66666666666667 to 260 |
+| ok | market | price, USD | 60.301 | 40 to 90 |
 | ok | market | loss buffer belongs to | EvUjyjt23EQhHibEoGVnoaxywASuJk5EqCx66rTvdvSp | EvUjyjt23EQhHibEoGVnoaxywASuJk5EqCx66rTvdvSp |
-| ok | market | loss buffer, USDC | 50.00 | 50.00 |
+| ok | market | loss buffer, USDC | 50.000000 | 50.000000 |
 | ok | market | rent goes back to | 61RLAMbvMEQg3fBA5kpXrotARq3AbJoF9mGa8BLydPVn | 61RLAMbvMEQg3fBA5kpXrotARq3AbJoF9mGa8BLydPVn |
 | ok | market | creator | 61RLAMbvMEQg3fBA5kpXrotARq3AbJoF9mGa8BLydPVn | 61RLAMbvMEQg3fBA5kpXrotARq3AbJoF9mGa8BLydPVn |
 | ok | market | launcher | HbB3irgHxpdGvepwRYNjo73n9bxvsfjKpvec1JFKdV6R | HbB3irgHxpdGvepwRYNjo73n9bxvsfjKpvec1JFKdV6R |
@@ -169,34 +171,57 @@ Money and roles belong to the **vault**. Never send money to the multisig's own 
 | ok | pool | spreadBps | 100 | 100 |
 | ok | pool | lLaunch | 200 | 200 |
 | ok | pool | nFloorAtoms | 200000000 | 200000000 |
-| ok | pool | money, USDC | 130.00 | 130.00 |
+| ok | pool | money, USDC | 130.000000 | 130.000000 |
 | ok | pool | account | EKHtANUNd8Z9CyiQqWEXDVkjNxz91Tt6csFBr9fEJBDa | EKHtANUNd8Z9CyiQqWEXDVkjNxz91Tt6csFBr9fEJBDa |
 | ok | loss buffer | receipt belongs to | 61RLAMbvMEQg3fBA5kpXrotARq3AbJoF9mGa8BLydPVn | 61RLAMbvMEQg3fBA5kpXrotARq3AbJoF9mGa8BLydPVn |
 | ok | loss buffer | receipt is for | EvUjyjt23EQhHibEoGVnoaxywASuJk5EqCx66rTvdvSp | EvUjyjt23EQhHibEoGVnoaxywASuJk5EqCx66rTvdvSp |
 | ok | loss buffer | right buffer | true | true |
-| ok | loss buffer | nobody else is in it | 1000 | 1000 |
+| ok | loss buffer | our shares of it | 49999000 | 49999000 |
+| ok | loss buffer | of these on their way out | 0 | 0 |
+| ok | loss buffer | shares of others (1000 belong to nobody) | 1000 | 1000 |
 | ok | our seat | belongs to | 61RLAMbvMEQg3fBA5kpXrotARq3AbJoF9mGa8BLydPVn | 61RLAMbvMEQg3fBA5kpXrotARq3AbJoF9mGa8BLydPVn |
-| ok | our seat | money, USDC | 20.00 | 20.00 |
-| ok | our seat | keys that may trade | 0 | 0 |
-| ok | exchange | USDC in the vault = pool + buffer + seat | 200.00 | 200.00 |
+| ok | our seat | money, USDC | 20.000000 | 20.000000 |
+| ok | our seat | keys that may trade | none | none |
+| ok | exchange | USDC in the vault = pool + buffer + seat | 200.000000 | 200.000000 |
+| ok | exchange | the vault: money | EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v | EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v |
+| ok | exchange | the vault: belongs to | D89eHdfzPQLikMGv8WdQw8UxumVAfz2sS2eBxFeQYbgs | D89eHdfzPQLikMGv8WdQw8UxumVAfz2sS2eBxFeQYbgs |
+| ok | exchange | the vault: others who may take from it or close it | 0 | 0 |
+| ok | admin multisig's USDC | account: money | EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v | EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v |
+| ok | admin multisig's USDC | account: belongs to | 61RLAMbvMEQg3fBA5kpXrotARq3AbJoF9mGa8BLydPVn | 61RLAMbvMEQg3fBA5kpXrotARq3AbJoF9mGa8BLydPVn |
+| ok | admin multisig's USDC | account: others who may take from it or close it | 0 | 0 |
+| ok | admin multisig's USDC | left in it, USDC | 0.000000 | 0.000000 |
+| ok | launcher | settings: program | 3uNvC1ZRvMuQJgFAEysZSRrR9qFqnQ7M1ZRV9TRB5R3W | 3uNvC1ZRvMuQJgFAEysZSRrR9qFqnQ7M1ZRV9TRB5R3W |
+| ok | launcher | feed list: program | 3uNvC1ZRvMuQJgFAEysZSRrR9qFqnQ7M1ZRV9TRB5R3W | 3uNvC1ZRvMuQJgFAEysZSRrR9qFqnQ7M1ZRV9TRB5R3W |
+| ok | market's record | program | 3uNvC1ZRvMuQJgFAEysZSRrR9qFqnQ7M1ZRV9TRB5R3W | 3uNvC1ZRvMuQJgFAEysZSRrR9qFqnQ7M1ZRV9TRB5R3W |
+| ok | market's relay | program | 22hTKHrEp7a42MjKdcndFGk4xPybznjvRQ7nPgmQ6zfT | 22hTKHrEp7a42MjKdcndFGk4xPybznjvRQ7nPgmQ6zfT |
+| ok | loss buffer | program | 9X6mpXwuCSDQSUj6NxMpeVhThxNB7NAwbAmce6Cr5sUy | 9X6mpXwuCSDQSUj6NxMpeVhThxNB7NAwbAmce6Cr5sUy |
+| ok | loss buffer | receipt: program | 9X6mpXwuCSDQSUj6NxMpeVhThxNB7NAwbAmce6Cr5sUy | 9X6mpXwuCSDQSUj6NxMpeVhThxNB7NAwbAmce6Cr5sUy |
+| ok | pool | account: program | FuvCGBR5GLXJ7iBibMuzLCTN3MGX5q9Q5ihGH8uTgjyW | FuvCGBR5GLXJ7iBibMuzLCTN3MGX5q9Q5ihGH8uTgjyW |
+| ok | our seat | program | 3Bxf5W9QJ3S3ccXwyJtohjUr17MdduK3LQ3BfvWcWdm4 | 3Bxf5W9QJ3S3ccXwyJtohjUr17MdduK3LQ3BfvWcWdm4 |
+| ok | our seat | account: program | FuvCGBR5GLXJ7iBibMuzLCTN3MGX5q9Q5ihGH8uTgjyW | FuvCGBR5GLXJ7iBibMuzLCTN3MGX5q9Q5ihGH8uTgjyW |
+| ok | our seat | record: program | 3Bxf5W9QJ3S3ccXwyJtohjUr17MdduK3LQ3BfvWcWdm4 | 3Bxf5W9QJ3S3ccXwyJtohjUr17MdduK3LQ3BfvWcWdm4 |
+| ok | launcher | feeds in the list (none is needed) | 0 | 0 |
 | ok | upgrade multisig | signatures | 2 | 2 |
 | ok | upgrade multisig | waits, seconds | 12 | 12 |
 | ok | upgrade multisig | nobody can change it alone | 11111111111111111111111111111111 | 11111111111111111111111111111111 |
 | ok | upgrade multisig | members | 8X7bZCiepzJ4ndanFV9QM25sgZs4Vn6Ke4UhWrm7aUtr 8YBaMBN1BKVSb2qVxU77HNW6Rrro6NFxfvdGse9staJT FEaae218VfWd83hUv45j2YtLFddW6xXEX7yyw7LSpZaC | 8X7bZCiepzJ4ndanFV9QM25sgZs4Vn6Ke4UhWrm7aUtr 8YBaMBN1BKVSb2qVxU77HNW6Rrro6NFxfvdGse9staJT FEaae218VfWd83hUv45j2YtLFddW6xXEX7yyw7LSpZaC |
 | ok | upgrade multisig | others in it | 0 | 0 |
-| ok | upgrade multisig | spending limits (money out without the other signatures) | 0 | 0 |
+| ok | upgrade multisig | spending limits (money out without the other signatures) | none | none |
+| ok | upgrade multisig | signed by somebody and not executed | nothing | nothing |
 | ok | admin multisig | signatures | 2 | 2 |
 | ok | admin multisig | waits, seconds | 0 | 0 |
 | ok | admin multisig | nobody can change it alone | 11111111111111111111111111111111 | 11111111111111111111111111111111 |
 | ok | admin multisig | members | 8X7bZCiepzJ4ndanFV9QM25sgZs4Vn6Ke4UhWrm7aUtr 8YBaMBN1BKVSb2qVxU77HNW6Rrro6NFxfvdGse9staJT FEaae218VfWd83hUv45j2YtLFddW6xXEX7yyw7LSpZaC | 8X7bZCiepzJ4ndanFV9QM25sgZs4Vn6Ke4UhWrm7aUtr 8YBaMBN1BKVSb2qVxU77HNW6Rrro6NFxfvdGse9staJT FEaae218VfWd83hUv45j2YtLFddW6xXEX7yyw7LSpZaC |
 | ok | admin multisig | others in it | 0 | 0 |
-| ok | admin multisig | spending limits (money out without the other signatures) | 0 | 0 |
+| ok | admin multisig | spending limits (money out without the other signatures) | none | none |
+| ok | admin multisig | signed by somebody and not executed | nothing | nothing |
 | ok | guardian multisig | signatures | 1 | 1 |
 | ok | guardian multisig | waits, seconds | 0 | 0 |
 | ok | guardian multisig | nobody can change it alone | 11111111111111111111111111111111 | 11111111111111111111111111111111 |
 | ok | guardian multisig | members | 8X7bZCiepzJ4ndanFV9QM25sgZs4Vn6Ke4UhWrm7aUtr 8YBaMBN1BKVSb2qVxU77HNW6Rrro6NFxfvdGse9staJT FEaae218VfWd83hUv45j2YtLFddW6xXEX7yyw7LSpZaC | 8X7bZCiepzJ4ndanFV9QM25sgZs4Vn6Ke4UhWrm7aUtr 8YBaMBN1BKVSb2qVxU77HNW6Rrro6NFxfvdGse9staJT FEaae218VfWd83hUv45j2YtLFddW6xXEX7yyw7LSpZaC |
 | ok | guardian multisig | others in it | 0 | 0 |
-| ok | guardian multisig | spending limits (money out without the other signatures) | 0 | 0 |
+| ok | guardian multisig | spending limits (money out without the other signatures) | none | none |
+| ok | guardian multisig | signed by somebody and not executed | nothing | nothing |
 | ok | price relay | pythPushProg | pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT | pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT |
 | ok | price relay | ownerPyth | rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ | rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ |
 | ok | launcher | minTradeFeeBps | 5 | 5 |
@@ -246,8 +271,14 @@ Money and roles belong to the **vault**. Never send money to the multisig's own 
 | ok | pool | minAgeSlots | 0 | 0 |
 | ok | pool | reportTtl | 216000 | 216000 |
 | ok | pool | padBps | 2000 | 2000 |
-| ok | pool | dex | EkQTLd23htNkx68nfRe561QrpgNUe7iVZ8KQVJDTESvd | EkQTLd23htNkx68nfRe561QrpgNUe7iVZ8KQVJDTESvd |
-| ok | pool | owner | Bg1xiPRzC7itDCexRfmETXC5VC7C9YJwi8wAjN19ZTcW | Bg1xiPRzC7itDCexRfmETXC5VC7C9YJwi8wAjN19ZTcW |
+| ok | pool | account: dex | EkQTLd23htNkx68nfRe561QrpgNUe7iVZ8KQVJDTESvd | EkQTLd23htNkx68nfRe561QrpgNUe7iVZ8KQVJDTESvd |
+| ok | pool | account: owner | Bg1xiPRzC7itDCexRfmETXC5VC7C9YJwi8wAjN19ZTcW | Bg1xiPRzC7itDCexRfmETXC5VC7C9YJwi8wAjN19ZTcW |
+| ok | pool | a program that may trade for it | 11111111111111111111111111111111 | 11111111111111111111111111111111 |
+| ok | our seat | dex | EkQTLd23htNkx68nfRe561QrpgNUe7iVZ8KQVJDTESvd | EkQTLd23htNkx68nfRe561QrpgNUe7iVZ8KQVJDTESvd |
+| ok | our seat | owner | HKNr86TJkUfUerUec92La7oEih3PAmiry94xaALJ6qSU | HKNr86TJkUfUerUec92La7oEih3PAmiry94xaALJ6qSU |
+| ok | our seat | a program that may trade for it | 11111111111111111111111111111111 | 11111111111111111111111111111111 |
+| ok | our seat | record: of | 4xk1CyVRUC77VYc1pKaANf6NAjEXe6KnBtbVHhC5kwSf | 4xk1CyVRUC77VYc1pKaANf6NAjEXe6KnBtbVHhC5kwSf |
+| ok | our seat | record: at | 2gxWd1UZQcR3LK9RE1XWGheJzXFo33JdpVQ5b8579Qsr | 2gxWd1UZQcR3LK9RE1XWGheJzXFo33JdpVQ5b8579Qsr |
 | ok | loss buffer | poolKind | 1 | 1 |
 | ok | loss buffer | cooldownSlots | 150 | 150 |
 | ok | loss buffer | withdrawDelaySlots | 4500 | 4500 |
