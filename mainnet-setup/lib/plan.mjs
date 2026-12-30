@@ -77,15 +77,15 @@ export function makePlan(settings, freshKeys, programKeys, programs, robots = EX
   const plan = { ...structuredClone(checkSettings(settings)), programs: {}, accounts: {} };
   for (const n of PROGRAMS) plan.programs[n] = { id: programKeys[n], bytes: programs[n].bytes, sha256: programs[n].sha256 };
   for (const n of FRESH) plan.accounts[n] = freshKeys[n];
-  plan.robots = fillRobots(robots, { genesis: plan.genesis, mainnet: plan.genesis === GENESIS.mainnet, pushers: plan.roles.pushers, program: plan.programs.push_feed.id, set: plan.accounts.set, feed: plan.accounts.feed }); Object.assign(plan.feed, ruleOf(plan.robots));
+  apart(plan); plan.robots = fillRobots(robots, { genesis: plan.genesis, mainnet: plan.genesis === GENESIS.mainnet, pushers: plan.roles.pushers, program: plan.programs.push_feed.id, set: plan.accounts.set, feed: plan.accounts.feed }); Object.assign(plan.feed, ruleOf(plan.robots));
   return checkPlan(plan);
 }
+const apart = (plan) => { const all = [...PROGRAMS.map((n) => plan.programs[n].id), ...FRESH.map((n) => plan.accounts[n])]; need(new Set(all).size === all.length, "bad-plan", "one address stands in two places"); };
 export function checkPlan(plan) {
   checkSettings(plan);
   for (const n of PROGRAMS) { const p = plan.programs?.[n]; need(p, "bad-plan", `the plan has no program ${n}`); key(p.id, `programs.${n}.id`); need(/^[0-9a-f]{64}$/.test(p.sha256) && Number.isInteger(p.bytes), "bad-plan", `programs.${n}`); }
   for (const n of FRESH) key(plan.accounts?.[n], `accounts.${n}`);
-  const all = [...PROGRAMS.map((n) => plan.programs[n].id), ...FRESH.map((n) => plan.accounts[n])]; need(new Set(all).size === all.length, "bad-plan", "one address stands in two places");
-  checkRobots(plan, pushParams(plan), powerOf(plan)); return plan;
+  apart(plan); checkRobots(plan, pushParams(plan), powerOf(plan)); return plan;
 }
 
 export const vaultOf = (multisig, index = 0) => PublicKey.findProgramAddressSync([Buffer.from("multisig"), new PublicKey(multisig).toBuffer(), Buffer.from("vault"), Buffer.from([index])], SQUADS)[0];
