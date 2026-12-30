@@ -1,6 +1,7 @@
 /**
  * The rehearsal: node rehearse/rehearse.mjs DIR [part ...]. Needs MAINNET (folder made by fetch-mainnet.mjs) and VALIDATOR (a solana-test-validator of mainnet's version).
  * One practice chain, a new set-up with new keys for every case. Parts that do not need each other run at the same time, at most ATONCE (2) of them.
+ * PORT (18899) for a second rehearsal beside the first.
  * A line per check; the last line counts them.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -21,7 +22,7 @@ const ok = (what, yes, why = "") => { if (yes) good++; else bad.push(what); out(
 const said = (r) => r.last.replace(/^\S+\s+/, "").slice(0, 330);
 const no = (what, r, code) => ok(what, r.code === 1 && r.text.includes(`REFUSED (${code})`), said(r));
 const SOL = 1e9, sol = (x) => (Number(x) / SOL).toFixed(6);
-mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "rehearsal.txt"), ""); const chain = await W.startChain(join(dir, "chain")), node2 = new Proxy({}, { get: (_, k) => here.getStore().node2[k] }), balance = (k) => chain.conn.getBalance(k, "confirmed");
+mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "rehearsal.txt"), ""); const base = Number(process.env.PORT ?? 18899), chain = await W.startChain(join(dir, "chain"), { port: base }), node2 = new Proxy({}, { get: (_, k) => here.getStore().node2[k] }), balance = (k) => chain.conn.getBalance(k, "confirmed");
 const world = async (name, o) => { const w = await W.makeWorld(chain, join(dir, name), o); w.nodeB = node2.url; const r = await W.newPlan(w); if (r.code !== 0) throw new Error(r.text); w.d = derive(W.planOf(w)); return w; };
 const full = async (w, o = {}) => { const r = [W.robots(w), W.signers(w, o)]; w.stop = async () => { await Promise.all(r.map((f) => f())); }; if (o.pay !== false) await W.payUsdcAt(w, 200); };
 const lookArgs = (w, hash, first = chain.url, second = node2.url) => ["look", "--state", w.state, "--node", first, "--node", second, "--plan", hash ?? planHash(W.planOf(w))];
@@ -169,6 +170,10 @@ part("stranger", "a stranger makes a market on our launcher first", async () => 
     const mk = async (k, space, programId) => C.core.createProgramAccount({ payer: chain.bank.publicKey, account: k.publicKey, programId, space, lamports: await rent(space) });
     return W.tries(async () => W.send(chain, [await mk(rec, C.launcher.MARKET_RECORD_SIZE, d.P.launcher), await mk(mkt, C.core.MARKET_SIZE, d.P.percolator), C.launcher.launchMarket(d.P.launcher, { cfg: d.A.launcherCfg, record: rec.publicKey, creator: chain.bank.publicKey, percolator: d.P.percolator, dex: d.dex, market: mkt.publicKey, mint: d.mint, oracleAuth: auth, splitPda: split, bump, bufBump, params: { ...TERMS, maxOi: 1_000_000n, bufferAuth: buf }, oracleCfg: cfg.publicKey, oracleBump, oracleClass: C.launcher.ORACLE_CLASS.feedRelay })], [rec, mkt])); };
   const [r, his] = await Promise.all([W.cli(w, W.runArgs(w)), other()]); await w.stop(); ok("his market is number 1, ours comes after it and the set-up ends READY", his === "LANDED" && r.code === 0 && /moved since the first day: launcher, markets: 2/.test(r.text), `his: ${his}; ${said(r)}`);
+  // once the market stands it has an hour to get its price: what the signers sign for themselves meanwhile stops nothing
+  const l = await world("late"), f = join(l.dir, "go"); await full(l); const first = W.cli(l, W.runArgs(l), { kill: true, env: { PAUSE_AT: "in execute market", PAUSE_FILE: f } }); while (!existsSync(`${f}.at`) && l.child.exitCode === null) await sleep(100); l.child.kill("SIGKILL"); await first;
+  const i = await W.proposeIxs(chain, l.ms.admin, l.voters[2], [SystemProgram.transfer({ fromPubkey: l.d.vaults.admin, toPubkey: chain.bank.publicKey, lamports: 1 })]), state = async () => squads.accounts.Proposal.fromAccountInfo(await chain.conn.getAccountInfo(squads.getProposalPda({ multisigPda: l.ms.admin, transactionIndex: i })[0], "confirmed"))[0].status.__kind; for (let n = 0; n < 60 && (await state()) !== "Approved"; n++) await sleep(500);
+  const z = await W.cli(l, W.runArgs(l)); await l.stop(); ok("killed right after the market was made, and the signers signed something of their own: it goes on to the end", z.code === 0, `theirs: ${await state()}; ${said(z)}`);
 });
 
 part("live", "two providers some slots apart, a price that never stands still, strangers who pay in", async () => {
@@ -202,7 +207,7 @@ part("kill-random", "killed at random moments", async () => {
   await w.stop(); ok("killed at random moments: the set-up ends READY", r.code === 0 && killed > 5, `${killed} kills; ${said(r)}`);
 });
 
-const todo = parts.filter((p) => !only.length || only.includes(p.id)), done = new Map(), most = Number(process.env.ATONCE ?? 2); let busy = 0, port = 18990; const queue = [], turn = () => new Promise((r) => { queue.push(r); next(); }), next = () => { while (busy < most && queue.length) { busy++; queue.shift()(); } };
+const todo = parts.filter((p) => !only.length || only.includes(p.id)), done = new Map(), most = Number(process.env.ATONCE ?? 2); let busy = 0, port = base + 91; const queue = [], turn = () => new Promise((r) => { queue.push(r); next(); }), next = () => { while (busy < most && queue.length) { busy++; queue.shift()(); } };
 for (const p of todo) done.set(p.id, (async () => {
   await Promise.all(p.after.map((id) => done.get(id))); await turn(); const started = clock(), store = { lines: [], node2: await W.secondNode(chain, port++) };
   await here.run(store, async () => { try { await p.f(); } catch (e) { ok(`${p.id} ran to its end`, false, String(e.stack ?? e).slice(0, 700)); } });
