@@ -50,7 +50,7 @@ const askAccount = (l, key) => ask(l, "accountSubscribe", [key, { encoding: "bas
 const drop = (l, name) => { l.out.delete(name); const sub = l.subs.get(name); if (sub === undefined) return; l.subs.delete(name); l.ids.delete(sub); if (l.up) l.w.send(JSON.stringify({ jsonrpc: "2.0", id: nextId++, method: name[0] === "a" ? "accountUnsubscribe" : "logsUnsubscribe", params: [sub] })); };
 const wanted = (l, name) => l.programs || name === "slot" || (name[0] === "a" ? accounts : logs).has(name.slice(2));
 function onSlot(l, r) {
-  if (r.slot === l.slot) return; /* it was silent or stood still: what it said before may not be its last word */ if (r.slot > l.slot + NEAR) l.words.clear(); l.slot = r.slot; l.r = r; if (r.slot !== l.past) { l.slotAt = l.heardAt = now(); l.wait = 200; }
+  if (r.slot === l.slot) return; /* it was silent or stood still: what it said before may not be its last word */ if (l.slot && r.slot > l.slot + NEAR) l.words.clear(); l.slot = r.slot; l.r = r; if (r.slot !== l.past) { l.slotAt = l.heardAt = now(); l.wait = 200; }
   const best = lines.reduce((x, y) => (y.slot > x.slot ? y : x)); if (best.slot !== said) { said = best.slot; from = best; for (const s of slots) put(s, "slotNotification", best.r); }
   for (const [key, x] of l.words) { const t = told.get(key); if (t?.is !== x.is && r.slot > (t?.slot ?? accounts.get(key).since) + NEAR) tell(l, key, x.r, x.is); }
 }
