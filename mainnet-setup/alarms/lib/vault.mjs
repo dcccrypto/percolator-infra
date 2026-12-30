@@ -65,23 +65,32 @@ async function look(node, cfg, seen, { oneCall = 99, tries = 8, gapMs = 50 } = {
     for (const [pubkey, r] of rest) dexes.get(r.v.dex.toBase58())?.members.push([pubkey, r]);
     for (const d of dexes.values()) seen.get(d.key).wide = d.members.length > oneCall;
     // the vault of a large exchange as it was at the slot of the list, or undefined
-    const atList = (d) => { const i = wide.indexOf(d.vault); return i >= 0 && paired.slot === snap.slot ? paired.list[i] : undefined; };
+    const atList = (d) => { const i = wide.indexOf(d.vault); return i >= 0 && paired.slot === snap.slot && (paired.latest ?? paired.slot) === snap.slot ? paired.list[i] : undefined; };
     if (n + 1 < tries && [...dexes.values()].some((d) => d.members.length > oneCall && atList(d) === undefined)) continue;
 
-    for (const d of dexes.values()) {
-      let v;
+    const vault = (d, v) => { d.account = v && v.owner === TOKEN ? token(v.data) : null; d.holds = d.account?.amount ?? 0n; };
+    // each small exchange whole within one question, as many to a question as fit, ours first: anybody can make exchanges by the hundred
+    const questions = [];
+    for (const d of [...dexes.values()].sort((a, b) => (cfg.dexes ?? []).includes(b.key) - (cfg.dexes ?? []).includes(a.key))) {
       if (d.members.length > oneCall) {
         // books of the list's slot: what was made after it and read by name is not part of them
         for (const [k, r] of d.members) if (listed.has(k) || leftOut.includes(k)) count(d, k, r);
-        v = atList(d);
+        const v = atList(d);
         d.unsure = v === undefined;
-      } else {
-        const keys = d.members.map(([k]) => k), { list: [first, ...held] } = await node.accounts([d.vault, ...keys], { minContextSlot: snap.slot });
-        held.forEach((a, i) => { const r = a && a.owner === cfg.core ? read(a.data) : null; if (r && r.kind !== "dex" && r.v.dex.toBase58() === d.key) count(d, keys[i], r); });
-        v = first;
+        if (!d.unsure) vault(d, v);
+        continue;
       }
-      if (v === undefined) continue;
-      d.account = v && v.owner === TOKEN ? token(v.data) : null; d.holds = d.account?.amount ?? 0n;
+      if (!questions.length || questions.at(-1).keys.length + 1 + d.members.length > 100) questions.push({ keys: [], held: [] });
+      const q = questions.at(-1);
+      q.held.push([d, q.keys.length]);
+      q.keys.push(d.vault, ...d.members.map(([k]) => k));
+    }
+    for (const q of questions) {
+      const { list } = await node.accounts(q.keys, { minContextSlot: snap.slot });
+      for (const [d, at] of q.held) {
+        d.members.forEach(([k], i) => { const a = list[at + 1 + i], r = a && a.owner === cfg.core ? read(a.data) : null; if (r && r.kind !== "dex" && r.v.dex.toBase58() === d.key) count(d, k, r); });
+        vault(d, list[at]);
+      }
     }
     return { dexes, slot: snap.slot, leftOut, unread };
   }
@@ -102,23 +111,24 @@ export async function checkVault(node, cfg, memory, { again = 2, waitMs = 2000, 
   const unsure = [...now.dexes.values()].filter((d) => d.unsure).map((d) => d.key);
   const findings = [];
   const sight = { group: "vault-sight", step: STEP.sight };
-  for (const key of cfg.dexes ?? []) if (!now.dexes.has(key)) findings.push({ key: `vault:gone:${key}`, ...sight, title: "An exchange is not there", text: `${node.host} does not show the exchange ${key}: its vault is not being checked.` });
+  for (const key of cfg.dexes ?? []) if (!now.dexes.has(key)) findings.push({ key: `vault:gone:${key}`, ...sight, ours: true, what: `OUR exchange ${key.slice(0, 8)} is not there`, title: "An exchange is not there", text: `${node.host} does not show the exchange ${key}: its vault is not being checked.` });
   // anybody can make an exchange with money of their own and freeze its vault: what is wrong with a vault's account is told for ours, and for our money
   const ours = new Set((cfg.dexes ?? []).map((k) => now.dexes.get(k)?.mint).filter(Boolean));
   const mine = new Set(cfg.dexes ?? []), named = new Map((cfg.accounts ?? []).filter((a) => a.kind === "market").map((a) => [a.address, a.name]));
   const whose = (d) => (mine.has(d.key) ? "OUR exchange" : ours.has(d.mint) ? "an exchange that somebody else made, in our money" : "an exchange that somebody else made, in money of its own");
   const market = (k, m) => (named.has(k) || cfg.known?.includes(k) ? `OUR ${named.get(k) ?? "market"} ${k.slice(0, 6)}` : `${k.slice(0, 6)} made by ${m.by?.slice(0, 6) ?? "?"}`);
+  const about = (d, wrong) => ({ ours: mine.has(d.key), what: `${mine.has(d.key) ? "OUR " : ""}exchange ${d.key.slice(0, 8)} ${wrong}` });
   for (const found of now.dexes.values()) {
     const d = standing.get(found.key) ?? found, sum = (x) => `${money(x, d.decimals)}`;
     if (standing.has(d.key)) {
       const top = [...d.markets].sort((a, b) => (b[1].owed > a[1].owed ? 1 : -1)).slice(0, 3).map(([k, m]) => `${market(k, m)}: ${sum(m.owed)}`).join(", ");
-      findings.push({ key: `vault:short:${d.key}`, group: "vault-short", step: STEP.short, level: d.books - d.holds, title: "THE VAULT HOLDS LESS THAN THE BOOKS SAY", text: `${whose(d)}: books ${sum(d.books)}, vault ${sum(d.holds)}, missing ${sum(d.books - d.holds)}. Exchange ${d.key}, vault ${d.vault}. ${d.markets.size} markets (${top || "none"}), ${d.portfolios} portfolios. Slot ${d.slot}, node ${node.host}.` });
+      findings.push({ key: `vault:short:${d.key}`, ...about(d, `short ${sum(d.books - d.holds)}`), group: "vault-short", step: STEP.short, level: d.books - d.holds, title: "THE VAULT HOLDS LESS THAN THE BOOKS SAY", text: `${whose(d)}: books ${sum(d.books)}, vault ${sum(d.holds)}, missing ${sum(d.books - d.holds)}. Exchange ${d.key}, vault ${d.vault}. ${d.markets.size} markets (${top || "none"}), ${d.portfolios} portfolios. Slot ${d.slot}, node ${node.host}.` });
     }
     if (found.account === undefined || (!mine.has(d.key) && !ours.has(d.mint))) continue;
     const t = found.account, wrong = !t ? ["is not a token account"] : [
       t.mint !== d.mint && "holds another token", t.owner !== d.authority && "belongs to another address",
       t.delegate && "somebody else may take from it", t.closer && "somebody else may close it", t.state === 2 && "IS FROZEN: nothing can be paid out", t.native && "is a wrapped SOL account"].filter(Boolean);
-    for (const w of wrong) findings.push({ key: `vault:account:${d.key}:${w}`, group: "vault-account", step: STEP.account, title: "The vault's account is not as it must be", text: `${whose(d)} ${d.key}: the vault ${d.vault} ${w}. Node ${node.host}.` });
+    for (const w of wrong) findings.push({ key: `vault:account:${d.key}:${w}`, ...about(d, w), group: "vault-account", step: STEP.account, title: "The vault's account is not as it must be", text: `${whose(d)} ${d.key}: the vault ${d.vault} ${w}. Node ${node.host}.` });
   }
   if (now.unread.length) findings.push({ key: `vault:unread:${cfg.core}`, ...sight, title: "Accounts that alarm 1 cannot read", text: `${now.unread.length} account(s) of the program have our marker and another size (first ${now.unread[0]}): the books are not counted whole. Has the program's layout changed? Node ${node.host}.` });
   if (now.leftOut.length) findings.push({ key: `vault:list:${node.host}`, ...sight, title: "A node's list leaves accounts out", text: `${node.host} left ${now.leftOut.length} account(s) out of the program's list (first ${now.leftOut[0]}). They were read by name. The check needs a node whose list is whole.` });

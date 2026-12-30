@@ -34,9 +34,9 @@ const newer = (items, told) => Object.entries(items).filter(([k, i]) => told?.[k
 
 /** one message for a kind: the newest first, its step before everything, then how many and which */
 function message(a) {
-  const all = Object.values(a.items).sort((x, y) => y.at - x.at || (worse(y.level, x.level) ? 1 : -1)), [top, ...others] = all;
+  const all = Object.values(a.items).sort((x, y) => Number(!!y.ours) - Number(!!x.ours) || y.at - x.at || (worse(y.level, x.level) ? 1 : -1)), [top, ...others] = all;
   const fresh = a.covers ? newer(a.items, a.covers).length : 0;
-  const more = others.length ? ` ALSO ${others.slice(0, 3).map((i) => i.what ?? i.title).join("; ")}${others.length > 3 ? `; and ${others.length - 3} more` : ""}.` : "";
+  const more = others.length ? ` ALSO ${others.slice(0, 8).map((i) => i.what ?? i.title).join("; ")}${others.length > 8 ? `; and ${others.length - 8} more` : ""}.` : "";
   const count = all.length > 1 ? `${all.length} of this kind${fresh ? `, ${fresh} new since the answer` : ""}. ` : "";
   return { title: all.length > 1 ? `${top.title} (${all.length})` : top.title, text: `${top.step ? `First: ${top.step}\n` : ""}${count}${top.text}${more}` };
 }
@@ -80,14 +80,14 @@ export class Ringer {
         a = this.open[group] = { id: idOf(group), key: group, since: now, rings: 0, lastRung: null, items: {} };
         try { rmSync(join(this.dir, "answers", `${a.id}.json`), { force: true }); } catch {} // left over from the last time: not an answer to this
       }
-      for (const f of list) a.items[f.key] = { title: f.title, text: f.text, step: f.step, what: f.what, level: String(f.level ?? 0), at: a.items[f.key]?.at ?? now };
+      for (const f of list) a.items[f.key] = { title: f.title, text: f.text, step: f.step, what: f.what, ours: f.ours, level: String(f.level ?? 0), at: a.items[f.key]?.at ?? now };
       a.slow = list.every((f) => f.slow);
       a.overAt = null;
     }
     for (const [group, a] of Object.entries(this.open)) {
       const gone = Object.keys(a.items).filter((k) => !found.has(k) && looked(k));
       if (gone.length === Object.keys(a.items).length) { if (a.answeredAt) { delete this.open[group]; continue; } a.overAt ??= now; }
-      else for (const k of gone) delete a.items[k];
+      else for (const k of gone) { delete a.items[k]; for (const told of [a.covers, a.told, ...(a.receipts ?? []).map((r) => r.told)]) delete told?.[k]; } // what comes back is new
       const hourPassed = a.lastRung === null || now - a.lastRung >= HOUR;
       if (a.answeredAt) {
         const fresh = newer(a.items, a.covers).length > 0;

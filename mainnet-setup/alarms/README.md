@@ -33,11 +33,11 @@ For another chain, write `watch.json` by hand: `genesis`, `core`, `dexes` (at le
 ## What rings, and how often
 One alarm for each kind, with a count: vault short, vault account, what the watcher cannot see of the vault, program, role, proposal, upload, program made longer, cannot see, broken way. Each message starts with what to do first, then says whether both nodes or only one see it, and whose exchange or market it is.
 
-- Something new or worse in a kind rings at once. An answer covers what the answered ring told, nothing that came after.
+- Something new or worse in a kind rings at once, also what had gone and is back. An answer from a phone covers what that ring told, nothing that came after; `answer.mjs` covers everything rung so far.
 - Two kinds can be caused by anybody for a few cents: an upload in our name, and a program's account made longer (its "last changed" slot moves, its code does not; the code hash leaves out trailing zeros). Each rings at most once an hour, and after an answer stays quiet until there is a new one. A real change is another kind and rings at once.
 
 ## The plug
-A file like `plugs/none.mjs`: `ring(alarm)` returns a receipt, `answered(receipt)` says who answered. Name it as `"plug"` in `watch.json`. Name **two or more** (`"plug": ["a.mjs", "b.mjs"]`) so that one service being away silences nothing: all are rung, an answer on any counts, and a way that fails twice is told through the others. A plug's error messages must not hold its keys: they are logged.
+A file like `plugs/none.mjs`: `ring(alarm)` returns a receipt, `answered(receipt)` says who answered. Name it as `"plug"` in `watch.json`. Name **two or more** (`"plug": ["a.mjs", "b.mjs"]`) so that one service being away silences nothing: all are rung, an answer on any counts, and a way that fails to ring twice, or to say three times whether it was answered, is told through the others. A plug's error messages must not hold its keys: they are logged.
 
 ## What it does not see
 - On an exchange with more than 99 accounts, the vault must be read at the same slot as the program's list. A node (or a balancer in front of several) that never answers both at one slot makes it ring CANNOT TELL after three passes; it does not guess. How often a given provider does this on a large exchange is not measured.

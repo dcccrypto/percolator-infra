@@ -26,15 +26,15 @@ export class Node {
   genesis() { return this.call("getGenesisHash", []); }
   slot() { return this.call("getSlot", [{ commitment: "confirmed" }]); }
 
-  /** accounts in the order of `keys` (null where there is none), and the oldest slot that an answer was read at */
+  /** accounts in the order of `keys` (null where there is none), and the oldest and newest slot that an answer was read at */
   async accounts(keys, { dataSlice, minContextSlot } = {}) {
-    const out = []; let slot = Infinity;
+    const out = []; let slot = Infinity, latest = 0;
     for (let i = 0; i < keys.length; i += 100) {
       const r = await this.call("getMultipleAccounts", [keys.slice(i, i + 100), { commitment: "confirmed", encoding: "base64", ...(dataSlice ? { dataSlice } : {}), ...(minContextSlot ? { minContextSlot } : {}) }], 6);
       if (!Array.isArray(r.value)) throw new Error(`${this.host}: no list of accounts`);
-      slot = Math.min(slot, r.context.slot); out.push(...r.value.map(account));
+      slot = Math.min(slot, r.context.slot); latest = Math.max(latest, r.context.slot); out.push(...r.value.map(account));
     }
-    return { slot: keys.length ? slot : 0, list: out };
+    return { slot: keys.length ? slot : 0, latest, list: out };
   }
 
   /** every account of `program` that passes the filters, and the slot of the answer */

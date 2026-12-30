@@ -25,7 +25,7 @@ export async function loadPlug(cfg, dir, { waitMs = 30_000 } = {}) {
   const names = [cfg.plug ?? []].flat();
   const ways = await Promise.all((names.length ? names : [null]).map(async (name) => {
     const module = await import(name ? pathToFileURL(resolve(dir, name)).href : new URL("./plugs/none.mjs", import.meta.url).href);
-    return { name: name ? basename(name) : "none", plug: module.default({ dir, cfg }), fails: 0 };
+    return { name: name ? basename(name) : "none", plug: module.default({ dir, cfg }), fails: 0, deaf: 0, askAfter: 0 };
   }));
   return {
     async ring(a) {
@@ -35,17 +35,22 @@ export async function loadPlug(cfg, dir, { waitMs = 30_000 } = {}) {
       return got.map((g) => (g.status === "fulfilled" ? (g.value ?? null) : null));
     },
     async answered(receipts) {
-      for (const [i, w] of ways.entries()) {
-        if (receipts[i] === null || receipts[i] === undefined || !w.plug.answered) continue;
-        try { const by = await within(waitMs, w.plug.answered(receipts[i])); if (by) return `${by} (${w.name})`; } catch { /* not known */ }
-      }
-      return null;
+      const said = await Promise.all(ways.map(async (w, i) => {
+        // a service that does not answer is left alone for a minute: it is asked for every ring of every alarm, and would hold up all of them
+        if (receipts[i] === null || receipts[i] === undefined || !w.plug.answered || Date.now() < w.askAfter) return null;
+        try { const by = await within(Math.min(waitMs, 10_000), w.plug.answered(receipts[i])); w.deaf = 0; return by ? `${by} (${w.name})` : null; } catch (e) {
+          w.deaf++; w.askAfter = Date.now() + 60_000;
+          console.error(`the way ${w.name} did not say whether it was answered: ${String(e.message).slice(0, 160)}`);
+          return null;
+        }
+      }));
+      return said.find(Boolean) ?? null;
     },
-    /** ways that did not ring twice in a row, while there is another to tell it by */
-    broken: () => (ways.length > 1 ? ways.filter((w) => w.fails >= 2) : []),
+    /** ways that did not ring twice, or did not say three times, while there is another to tell it by */
+    broken: () => (ways.length > 1 ? ways.filter((w) => w.fails >= 2 || w.deaf >= 3) : []),
   };
 }
-export const brokenWays = (way) => (way.broken?.() ?? []).map((w) => ({ key: `way:${w.name}`, group: "way", title: "One way to a phone is broken", what: w.name, step: "try that service; until it works only the other way rings.", text: `${w.name} did not ring ${w.fails} times in a row. The watcher's log says why.` }));
+export const brokenWays = (way) => (way.broken?.() ?? []).map((w) => ({ key: `way:${w.name}`, group: "way", title: "One way to a phone is broken", what: w.name, step: "try that service; until it works only the other way rings.", text: `${w.name} did not ${w.fails >= 2 ? `ring ${w.fails} times` : `say whether it was answered, ${w.deaf} times`} in a row. The watcher's log says why.` }));
 
 /** the heartbeat: a file always, and the addresses of dead-man's switches when some are set (their keys are in them, so they are never printed) */
 export async function beat(dir, now, urls = process.env.ALARM_BEAT_URL) {
@@ -90,7 +95,7 @@ export async function makeWatcher({ dir, urls, plug, check = {}, blindAfter = 3,
           for (const key of Object.keys(fails)) if (key.startsWith("unsure:") && key.endsWith(`:${nodes[i].name}`) && !r.unsure.includes(key.split(":")[1])) fails[key] = 0;
           for (const dex of r.unsure) {
             const key = `unsure:${dex}:${nodes[i].name}`;
-            if (counted(key, true)) add({ key: `vault:unsure:${dex}`, group: "vault-sight", step: "compare that vault with its books by hand. It could be short and this alarm cannot see it.", title: "CANNOT TELL whether a vault holds its money", what: dex, text: `Exchange ${dex}: ${fails[key]} times in a row ${nodes[i].name} gave no books and vault of one moment.` });
+            if (counted(key, true)) add({ key: `vault:unsure:${dex}`, group: "vault-sight", ours: cfg.dexes.includes(dex), step: "compare that vault with its books by hand. It could be short and this alarm cannot see it.", title: "CANNOT TELL whether a vault holds its money", what: dex, text: `Exchange ${dex}: ${fails[key]} times in a row ${nodes[i].name} gave no books and vault of one moment.` });
           }
         });
       }
