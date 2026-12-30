@@ -38,6 +38,10 @@ test("before the pool's money goes in: the market without price, cap or buffer i
 test("a live key in a spare place of the price set, a program that may trade for the pool or our seat: red on every day", async () => {
   for (const o of [first, later]) { has(await verify(show({ set: bytes("set", 200 + 48 * 5 + 44, [1]) }), o), "price set/live keys in the other places"); for (const [n, g] of [["pool", "pool"], ["seatPortfolio", "our seat"]]) has(await verify(show({ [n]: bytes(n, 72, Buffer.alloc(32, 9)) }), o), `${g}/a program that may trade for it`); }
 });
+test("a price set on the chain that the robots would not run on is red, and no market is made on it", async () => {
+  for (const [n, put] of [["bandBps", () => bytes("set", 40, u64(50))], ["confCapBps", () => bytes("set", 48, u64(50))], ["maxAgeSlots", () => bytes("set", 16, u64(100))]]) { const rows = await verify(show({ set: put() }), later); has(rows, `price set/${n}`, "price set/would the robots run"); assert.match(rows.find((r) => /would the robots/.test(r.what)).got, /the set/); assert.ok((await wrongIn("price", show({ set: put() }))).some((r) => /would the robots/.test(r.what))); }
+  has(await verify(show({ feed: bytes("feed", 38, [0]) }), later), "SOL price/unit");
+});
 test("two nodes that show other money do not agree", async () => { await assert.rejects(verify(show({}, { dexVault: token("dexVault", 0n) }), { seconds: 0.01 }), { code: "nodes-differ" }); });
 test("a multisig that names more members than fit is no multisig, and is not read into the memory", () => {
   const key = d.multisig.guardian, a = account("guardian"), at = 94 + (a.data[94] ? 33 : 1) + 1, data = Buffer.from(a.data); assert.equal(data.readUInt32LE(at), plan.roles.guardian.voters.length); data.writeUInt32LE(0x7fffffff, at);
