@@ -1,7 +1,7 @@
 /** Reads the finished set-up back, final and on both nodes, without any of the steps' own checks, and says for every role and number what stands there. */
 import * as C from "../clients/lean-clients.mjs";
 import { DATA_HEAD, hashOf, parseProgram, parseProgramData } from "./loader.mjs";
-import { BUFFER_WAITS, GENESIS, PROGRAMS, TERMS, dialsOf, moneyOf, planHash, pushParams } from "./plan.mjs";
+import { BUFFER_WAITS, GENESIS, MIN_TRADE_FEE, PROGRAMS, TERMS, dialsOf, moneyOf, planHash, pushParams } from "./plan.mjs";
 import { readMultisig, usedBytes } from "./squads.mjs";
 import { usd } from "./words.mjs";
 

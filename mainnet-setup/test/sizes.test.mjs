@@ -8,6 +8,7 @@ import { Sender } from "../lib/chain.mjs";
 import * as L from "../lib/loader.mjs";
 import { FRESH, PROGRAMS, derive, makePlan } from "../lib/plan.mjs";
 import { buildSteps } from "../lib/steps.mjs";
+import { verify, wrongIn } from "../lib/verify.mjs";
 
 test("every transaction fits", async () => {
   const json = (f) => JSON.parse(readFileSync(new URL(`../${f}`, import.meta.url))), key = () => Keypair.generate(), k = () => key().publicKey.toBase58(), PROG = json("programs.json").programs, setup = key(), voters = [k(), k(), k()];
@@ -30,4 +31,9 @@ test("every transaction fits", async () => {
   for (const want of ["hand over", "propose market", "execute market", "execute pool", "execute seat-and-cap", "launcher"]) assert.ok(sizes[want], `${want} was not built`);
   for (const [label, n] of Object.entries(sizes)) assert.ok(n <= 1232, `${label}: ${n} bytes`);
   console.log(Object.entries(sizes).map(([l, n]) => `${l} ${n}`).join(", "));
+});
+test("the read-back says what is missing, it does not fall over", async () => {
+  const json = (f) => JSON.parse(readFileSync(new URL(`../${f}`, import.meta.url))), k = () => Keypair.generate().publicKey.toBase58(), of = (names, f) => Object.fromEntries(names.map((n) => [n, f(n)])), voters = [k(), k(), k()], s = { ...json("settings.mainnet.example.json"), setupKey: k() };
+  s.feed.policyHash = "ab".repeat(32); for (const n of ["upgrade", "admin", "guardian"]) Object.assign(s.roles[n], { multisig: k(), voters }); s.roles.pausers = [k(), k()]; s.roles.pushers = [k(), k(), k()]; const plan = makePlan(s, of(FRESH, k), of(PROGRAMS, k), json("programs.json").programs);
+  const x = { plan, d: derive(plan), nodes: { both: async (ks) => ks.map(() => null) } }, rows = await verify(x); assert.ok(rows.length > 180, `${rows.length}`); assert.ok(rows.filter((r) => !r.ok).length > 150); assert.ok((await wrongIn("roots", x)).length > 60); assert.ok((await wrongIn("market", x)).length > 40);
 });
