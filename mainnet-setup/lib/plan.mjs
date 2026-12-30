@@ -99,7 +99,7 @@ export const maxOiFor = (capUsd, price) => (((BigInt(capUsd) * U * 9_000n) / 10_
 export function dialsOf(plan, who) {
   const l3 = 500n; // 1 / initial margin of 20 %
   return { lambdaBps: 10_000n, kinkBps: 5_000n, utilMaxBps: 200n, spreadBps: BigInt(plan.spreadBps), lLaunch: 200n, thr: [5_000n * U, 20_000n * U, 100_000n * U], lev: [300n, l3, l3],
-    epochSlots: 12n, minAgeSlots: 0n, reportTtl: 216_000n, nFloorAtoms: 200n * U, venueMode: 0, attMaxTier: 1, riskAuth: who, lpAuth: who, riskKey: who };
+    epochSlots: 12n, minAgeSlots: 0n, reportTtl: 216_000n, nFloorAtoms: 200n * U, venueMode: 0, attMaxTier: 1, padBps: 2_000n, riskAuth: who, lpAuth: who, riskKey: PublicKey.default /* the program gives a user's pool no report key */ };
 }
 /** the six files, each with the hash and length of the plan */
 export function readPrograms(dir, programs) {
