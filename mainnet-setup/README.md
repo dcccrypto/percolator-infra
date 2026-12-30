@@ -7,13 +7,15 @@ One command makes all of it, and can be stopped anywhere and started again. **It
 2. **The roots.** Relay, price program, closed USDC exchange, launcher. Registrar, price admin, guardian and owner can never be changed later, so their first transaction already names the multisigs.
 3. **The programs' own upgrade key goes to the upgrade multisig**, before any money comes in. The roots have to be signed with this key, so it can not go earlier.
 4. **The price.** The signers approve the three price keys and the SOL price. The robots start; it goes on when all three post, two agree, and the price is inside the plan's limits.
-5. **The market.** The signers approve the market with its loss buffer (50 USDC), the pool (130) and our own seat (20), and the cap for now. They come once for all of these.
-6. **The set-up key leaves** the admin multisig (signers again), everything is read back from both nodes, and `SHEET.md` lists every address, role and check (`sheet.json`: the same for the settings of app and robots).
+5. **All that is left to sign, at once:** the market with its loss buffer (50 USDC), the pool (130), our own seat (20) with the cap for now, and the set-up key's leaving. The signers come once for these four.
+6. **The market.** Only when all four are signed and the cap still fits the price. From here nobody is waited for: it takes about a minute.
+7. **Everything is read back** from both nodes, also every field that can never be changed. `SHEET.md` lists every address, role and check (`sheet.json`: the same for the settings of app and robots).
 
 ## Before the day
-- Three Squads multisigs with the same three signers: **upgrade** 2 of 3, waits 24 h; **admin** 2 of 3, no wait; **guardian** 1 of 3, no wait. Nobody may be able to change them alone (no config authority).
+- Three Squads multisigs with the same three signers: **upgrade** 2 of 3, waits 24 h; **admin** 2 of 3, no wait; **guardian** 1 of 3, no wait. Every signer may propose, vote and execute; nobody can change them alone (no config authority).
 - **Each has signed one small transaction from its vault.** The script refuses a multisig that has never signed. For the upgrade multisig that takes a day.
 - A new key for the set-up. It stands in the admin multisig with the rights to propose and to execute, **without a vote**. It belongs in nothing else.
+- The robots that bring the price to the market (keeper) ready to start with the addresses of `sheet.json`. **A market that hears no price for about an hour can be ended by anybody, for good.**
 - Two node providers. Three price keys and two pause keys, in their own homes; only their addresses come here.
 - `settings.json` from `settings.mainnet.example.json`.
 
@@ -22,13 +24,15 @@ npm ci
 node setup.mjs new  --settings settings.json --state ~/setup       # fresh keys and the plan. Prints the plan's hash
 node setup.mjs cost --state ~/setup --node URL1 --node URL2        # what it costs
 node setup.mjs run  --state ~/setup --node URL1 --node URL2 --key setup-key.json --programs DIR --approval approval.json
-node setup.mjs look --state ~/setup --node URL1 --node URL2        # each signer, on their own computer, before signing
+node setup.mjs look --state ~/setup --node URL1 --node URL2 --plan HASH    # each signer, on their own computer, before signing
 node setup.mjs verify --state ~/setup --node URL1 --node URL2      # any time after: are code, keys and limits still so? (balances are only shown)
 ```
-`~/setup` holds the keys of the fresh addresses. Keep it private until the programs are deployed: whoever knows an address before can pay to it and spoil it (then: `new` again, nothing lost). For a signer, copy only `plan.json`. The plan's hash that `look` prints must be the one in the approval: a signer compares them, and signs only what `look` calls "IS".
+`~/setup` holds the keys of the fresh addresses. Keep it private until the programs are deployed: whoever knows an address before can pay to it and spoil it (then: `new` again, nothing lost). 
+
+**For a signer:** a copy of this folder and of `plan.json`, your own two nodes, and the plan's hash **from the approval, not from the computer that runs the set-up**. `look` first checks code, upgrade key, multisigs and permanent roles, then names each open proposal. Sign only what it calls `IS`. Approve only: the script executes.
 
 ## The approval
-A file by the owner of the project, for one plan, one chain and **one day** (UTC), looked at whenever a run starts. A start on another day needs a new one. The script stops before it would spend more than `costSol`.
+A file by the owner of the project, for one plan, one chain and **one day** (UTC), looked at before every transaction. Another day needs a new one; what was signed stays signed. The script counts what it spent from the chain, over all runs together, and stops before it would go over `costSol`. `cost` prints a number to use, with a tenth more for restarts.
 
 | field | what |
 |---|---|
@@ -46,6 +50,8 @@ A file by the owner of the project, for one plan, one chain and **one day** (UTC
 | `REFUSED (used-name)` | an address is taken. New state folder, `new`, a new approval |
 | `REFUSED (too-little-sol)` | it names what is missing. Send it, run again |
 | `REFUSED (nodes-differ)` | one node is wrong. **Do not go on** before you know which |
+| `REFUSED (wrong-root)` | a role or a number that stays for ever is not the plan's. Send nothing more, sign nothing more |
+| `REFUSED (market-ended)` | the market heard no price for an hour. The buffer comes back through the admin multisig; new plan |
 | `REFUSED (signers-said-no)` | find out why; `--again NAME` asks once more |
 | `STOPPED`, killed, crashed, lost the network | run the same command again |
 

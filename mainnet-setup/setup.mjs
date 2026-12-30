@@ -22,7 +22,7 @@ const HELP = `node setup.mjs COMMAND
   new    --settings FILE --state DIR                             fresh keys and the plan; sends nothing
   cost   --state DIR --node URL --node URL                       what is left to do and what it costs; sends nothing
   run    --state DIR --node URL --node URL --key FILE --programs DIR [--approval FILE] [--minutes N] [--again PROPOSAL]
-  look   --state DIR --node URL --node URL                       for signers: is each open proposal what the plan says? sends nothing
+  look   --state DIR --node URL --node URL --plan HASH           for signers: is each open proposal what the plan says? sends nothing
   verify --state DIR --node URL --node URL [--sheet FILE]        reads all of it back on both nodes; sends nothing
 Exit: 0 done, 1 refused, 75 waiting for a person or a robot (run the same command again), 2 a mistake in the command.`;
 const say = (s) => console.log(`${new Date().toISOString().slice(11, 19)}  ${s}`);
@@ -61,7 +61,7 @@ async function look1({ nodes, plan, d, genesis }) {
 }
 /** the most that can still be spent: rent of what is missing, and the fees */
 async function costs({ steps, plan }) {
-  let rent = 0, txs = 0, left = []; for (const s of steps) { let done; try { done = await s.done(); } catch (e) { if (e instanceof Refused && e.code !== "not-a-multisig") throw e; done = false; /* `cost` may be asked before the multisigs are made; `run` has looked at them before */ } if (!done) { rent += s.rent; txs += s.txs; if (s.rent || s.txs) left.push(s); } }
+  let rent = 0, txs = 0, left = []; for (const s of steps) { let done; try { done = await s.done(); } catch (e) { if (e instanceof Refused && e.code !== "not-a-multisig") throw e; done = false; /* `cost` may be asked before the multisigs are made; `run` has looked at them before */ } if (!done) { const more = await s.left(); rent += more; txs += s.txs; if (s.rent || s.txs) left.push({ ...s, rent: more }); } }
   const priority = (plan.microLamports * 400_000) / 1e6, writes = left.reduce((a, s) => a + (s.txs > 20 ? s.txs : 0), 0), other = txs - writes; // a write asks for 6,000 units, any other transaction for 400,000 at most
   return { lamports: BigInt(Math.ceil(rent + writes * (5_000 + (plan.microLamports * 6_000) / 1e6) * 1.1 + other * (30_000 + priority))), rent, left };
 }
@@ -75,52 +75,52 @@ async function open(o, { withKey }) {
   const x = { nodes, sender, plan, d, keys, files, rents, log: say, minutes, again: o.again ?? [], gapMs: isPractice(genesis, o.node) ? 4 : 50 }; x.steps = buildSteps(x); return { ...x, dir, genesis, key };
 }
 
+const tell = (rows) => { for (const r of rows) if (!r.ok || r.moved) say(`${r.ok ? "moved since the first day" : "WRONG"}: ${r.group}, ${r.what}: ${r.got}, ${r.ok ? "planned" : "wanted"} ${r.want}`); };
 async function cmdRun(o) {
   const dir = resolve(need2(o.state, "--state")); readPlan(dir); lock(dir);
   const x = await open(o, { withKey: true }), { nodes, plan, d, steps } = x, hash = planHash(plan), money = moneyOf(plan);
   // before the multisigs: a run without an approval learns nothing more than that
   const asked = { genesis: x.genesis, urls: o.node, approvalPath: o.approval, hash, costUsdc: money.all, alwaysAsk: !!o["ask-anyway"] }; gate({ ...asked, costLamports: 0n });
   await look1(x);
-  const spentFile = join(dir, "start.json"), have = await nodes.balance(d.setupKey); let start = existsSync(spentFile) ? JSON.parse(readFileSync(spentFile, "utf8")) : null;
-  // killed in the middle of a step: what left the key since the last note is spent as well
-  if (start && have < BigInt(start.left)) start = { spent: String(BigInt(start.spent) + BigInt(start.left) - have), left: String(have) };
-  const c = await costs(x), spent = BigInt(start?.spent ?? 0);
+  // what was spent is counted from the chain, over all runs together, before anything can refuse: the approval's limit holds however often this is started
+  const spentFile = join(dir, "start.json"), { sender } = x; let start = existsSync(spentFile) ? JSON.parse(readFileSync(spentFile, "utf8")) : { spent: "0", cursor: (await sender.spentSince(null, 1)).cursor };
+  const book = async () => { const r = await sender.spentSince(start.cursor); start = { spent: String(BigInt(start.spent) + r.spent), cursor: r.cursor }; put(spentFile, JSON.stringify(start)); }; await book();
+  const have = await nodes.balance(d.setupKey);
+  const c = await costs(x), spent = BigInt(start.spent);
   const ok = gate({ ...asked, costLamports: spent + c.lamports });
   if (c.left.some((l) => l.id !== "set-up key leaves")) { const me = (await x.desk.read()).members.find((k) => k.key.equals(d.setupKey)); need(me && me.permissions.mask === (MAY.initiate | MAY.execute), "no-helper", `the set-up key ${d.setupKey.toBase58()} must stand in the admin multisig with the rights to propose and to execute, and without a vote`); }
   say(ok.practice ? "practice chain on this computer" : `approved by ${ok.by} for ${ok.date}: at most ${sol(ok.most)}`);
   say(`plan ${hash.slice(0, 16)}; ${c.left.length} steps left, up to ${sol(c.lamports)} (${sol(c.rent)} of it rent); the set-up key has ${sol(have)}`);
   need(have >= c.lamports, "too-little-sol", () => `the set-up key ${d.setupKey.toBase58()} has ${sol(have)}, the rest of the set-up needs up to ${sol(c.lamports)}: send ${sol(c.lamports - have)} more. Nothing was sent.`);
-  // what was spent is kept over restarts, so that the approval's limit holds for all runs together
-  let last = have; const book = async () => { const now = await nodes.balance(d.setupKey); start = { spent: String(BigInt(start?.spent ?? 0) + (now < last ? last - now : 0n)), left: String(now) }; last = now; put(spentFile, JSON.stringify(start)); };
-  await book();
+  if (!ok.practice) sender.until = Date.parse(`${ok.date}T00:00:00Z`) + 86_400_000; // asked before every transaction
   for (const s of steps) {
     for (let n = 0; ; n++) {
       if (await s.done()) { if (n > 0) say(`   done: ${s.title}`); break; }
       if (n === 0) say(`-> ${s.title}`);
       if (n >= 4) refuse("step-stuck", `"${s.title}" was sent ${n} times and is still not there`);
-      if (!ok.practice) { const now = await nodes.balance(d.setupKey), gone = BigInt(start?.spent ?? 0) + (last > now ? last - now : 0n); need(gone + BigInt(s.rent) <= ok.most, "approval-used-up", `${sol(gone)} are spent; the next step would go over the approved ${sol(ok.most)}`); }
+      if (!ok.practice) { const more = BigInt(await s.left()); need(BigInt(start.spent) + more <= ok.most, "approval-used-up", () => `${sol(start.spent)} are spent; the next step would go over the approved ${sol(ok.most)}`); }
       try { await s.todo(); } catch (e) { if (!(e instanceof TrialFailed)) throw e; say(`   ${e.message}`); if (n >= 3) throw e; }
       await book(); point(`step ${s.id}`);
     }
   }
   const rows = await verify(x), bad = rows.filter((r) => !r.ok), cost = `Spent by the set-up key: ${sol(start.spent)}.`;
   put(join(dir, "SHEET.md"), sheet({ plan, d, rows, cost, chain: x.genesis }), 0o644); put(join(dir, "sheet.json"), JSON.stringify({ chain: x.genesis, plan: hash, spentLamports: start.spent, addresses: addresses(d), rows }, null, 1), 0o644);
-  for (const r of bad) say(`WRONG: ${r.group}, ${r.what}: ${r.got}, wanted ${r.want}`); need(bad.length === 0, "check-failed", `${bad.length} of ${rows.length} checks are wrong; see ${join(dir, "SHEET.md")}`);
+  tell(rows); need(bad.length === 0, "check-failed", `${bad.length} of ${rows.length} checks are wrong; see ${join(dir, "SHEET.md")}`);
   say(`READY. ${rows.length} checks right on both nodes. ${cost} Sheet: ${join(dir, "SHEET.md")}`);
 }
-async function cmdCost(o) { const x = await open(o, { withKey: false }), c = await costs(x); for (const s of c.left) say(`${sol(s.rent)}  ${s.title}`); say(`up to ${sol(c.lamports)}, ${sol(c.rent)} of it rent. The set-up key has ${sol(await x.nodes.balance(x.d.setupKey))}. Plan ${planHash(x.plan)}`); }
+async function cmdCost(o) { const x = await open(o, { withKey: false }), c = await costs(x); for (const s of c.left) say(`${sol(s.rent)}  ${s.title}`); say(`up to ${sol(c.lamports)}, ${sol(c.rent)} of it rent. For the approval: costSol ${(Math.ceil(Number(c.lamports) / 1e7 * 1.1) / 100).toFixed(2)} (a tenth more, for restarts), costUsdc ${Number(moneyOf(x.plan).all) / 1e6}. The set-up key has ${sol(await x.nodes.balance(x.d.setupKey))}. Plan ${planHash(x.plan)}`); }
 async function cmdLook(o) {
-  const x = await open(o, { withKey: false }); say(`plan ${planHash(x.plan)}: this must be the plan of the approval`);
-  const names = await x.steps.lookAt(), ms = await x.desk.read(); say("code, upgrade key and the roles that stay for ever are the plan's"); let count = 0, odd = 0;
+  const want = need2(o.plan, "--plan (the hash in the approval)"), x = await open(o, { withKey: false }), hash = planHash(x.plan); need(want === hash, "approval-other-plan", `this folder's plan is ${hash}, you were told ${want}. Sign nothing.`);
+  await look1(x); x.desk.both = true; const names = await x.steps.lookAt(), ms = await x.desk.read(); let count = 0, odd = 0;
   for (const p of (await x.desk.find(() => true)).reverse()) { if (!["Active", "Draft", "Approved"].includes(p.state) || p.stale) continue; count++; const hit = names.find(([, f]) => f(p.account)); if (!hit) odd++;
     say(hit ? `proposal ${p.index}: IS "${hit[0]}", ${p.yes} of ${ms.threshold} signatures` : `proposal ${p.index}: NOT FROM THIS PLAN. Do not sign it.`); }
   say(`${count} open, ${odd} not from this plan`); if (odd) process.exitCode = 1;
 }
-async function cmdVerify(o) { const x = await open(o, { withKey: false }), rows = await verify(x, { later: true }), bad = rows.filter((r) => !r.ok); if (o.sheet) writeFileSync(resolve(o.sheet), sheet({ plan: x.plan, d: x.d, rows, chain: x.genesis })); for (const r of bad) say(`WRONG: ${r.group}, ${r.what}: ${r.got}, wanted ${r.want}`); need(bad.length === 0, "check-failed", `${bad.length} of ${rows.length} checks are wrong`); say(`${rows.length} checks right on both nodes`); }
+async function cmdVerify(o) { const x = await open(o, { withKey: false }), rows = await verify(x), bad = rows.filter((r) => !r.ok); if (o.sheet) writeFileSync(resolve(o.sheet), sheet({ plan: x.plan, d: x.d, rows, chain: x.genesis })); tell(rows); need(bad.length === 0, "check-failed", `${bad.length} of ${rows.length} checks are wrong`); say(`${rows.length} checks right on both nodes`); }
 
 const cmd = process.argv[2], CMDS = { new: cmdNew, cost: cmdCost, run: cmdRun, look: cmdLook, verify: cmdVerify };
 if (!CMDS[cmd]) { console.log(HELP); process.exit(cmd ? 2 : 0); }
-let o; try { o = parseArgs({ args: process.argv.slice(3), options: { settings: { type: "string" }, state: { type: "string" }, node: { type: "string", multiple: true }, key: { type: "string" }, programs: { type: "string" }, approval: { type: "string" }, minutes: { type: "string" }, sheet: { type: "string" }, again: { type: "string", multiple: true }, "ask-anyway": { type: "boolean" } } }).values; } catch (e) { console.error(`${e.message}\n\n${HELP}`); process.exit(2); }
+let o; try { o = parseArgs({ args: process.argv.slice(3), options: { settings: { type: "string" }, state: { type: "string" }, node: { type: "string", multiple: true }, key: { type: "string" }, programs: { type: "string" }, approval: { type: "string" }, minutes: { type: "string" }, sheet: { type: "string" }, plan: { type: "string" }, again: { type: "string", multiple: true }, "ask-anyway": { type: "boolean" } } }).values; } catch (e) { console.error(`${e.message}\n\n${HELP}`); process.exit(2); }
 try { await CMDS[cmd](o); } catch (e) {
   if (e instanceof Waiting) { say(`WAITING (${e.code}): ${e.message}`); process.exit(75); }
   if (e instanceof Refused) { say(`REFUSED (${e.code}): ${e.message}`); process.exit(1); }

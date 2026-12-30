@@ -37,9 +37,9 @@ export async function send(chain, ixs, signers, { payer = chain.bank, cu = 1_000
 }
 export const tries = async (f) => { try { await f(); return "LANDED"; } catch (e) { const l = (e.logs ?? e.transactionLogs ?? []).join(" "), t = `${e.message} ${l}`; return (t.match(/custom program error: (0x[0-9a-f]+)/)?.[1] && `error ${parseInt(t.match(/custom program error: (0x[0-9a-f]+)/)[1], 16)}`) ?? t.replace(/\s+/g, " ").slice(0, 160); } };
 
-export async function makeMultisig(chain, { voters, threshold, timeLock = 0, helper, sign = true, signWait = true }) {
+export async function makeMultisig(chain, { voters, threshold, timeLock = 0, helper, votersMay = 7, sign = true, signWait = true }) {
   const key = Keypair.generate(), ms = S.getMultisigPda({ createKey: key.publicKey })[0], cfg = S.getProgramConfigPda({})[0], pc = S.accounts.ProgramConfig.fromAccountInfo(await chain.conn.getAccountInfo(cfg))[0];
-  const members = [...voters.map((k) => ({ key: k.publicKey, permissions: S.types.Permissions.all() })), ...(helper ? [{ key: helper, permissions: { mask: MAY.initiate | MAY.execute } }] : [])];
+  const members = [...voters.map((k, i) => ({ key: k.publicKey, permissions: { mask: i === 0 ? 7 : votersMay } })), ...(helper ? [{ key: helper, permissions: { mask: MAY.initiate | MAY.execute } }] : [])];
   await send(chain, [S.instructions.multisigCreateV2({ treasury: pc.treasury, createKey: key.publicKey, creator: chain.bank.publicKey, multisigPda: ms, configAuthority: null, threshold, members, timeLock, rentCollector: null })], [key]);
   if (sign) { // the signers try it once, as they have to on mainnet
     const v = vaultOf(ms), [a] = voters; await send(chain, [SystemProgram.transfer({ fromPubkey: chain.bank.publicKey, toPubkey: v, lamports: 2_000_000 })], []);
@@ -86,8 +86,8 @@ export function robots(w, { who = [0, 1, 2] } = {}) {
   return async () => { on = false; await done; };
 }
 /** two of three signers, who sign what is open; `yes: false` refuses it */
-export function signers(w, { yes = () => true } = {}) {
-  let on = true; const seen = new Set(); const done = (async () => { while (on) { try { const m = S.accounts.Multisig.fromAccountInfo(await w.chain.conn.getAccountInfo(w.ms.admin, "confirmed"))[0]; for (let i = 1; i <= Number(m.transactionIndex); i++) { if (seen.has(i)) continue; const a = await w.chain.conn.getAccountInfo(S.getProposalPda({ multisigPda: w.ms.admin, transactionIndex: BigInt(i) })[0], "confirmed"); if (!a) continue; const p = S.accounts.Proposal.fromAccountInfo(a)[0]; if (p.status.__kind !== "Active") { seen.add(i); continue; }
+export function signers(w, { yes = () => true, hold = () => false } = {}) {
+  let on = true; const seen = new Set(); const done = (async () => { while (on) { try { const m = S.accounts.Multisig.fromAccountInfo(await w.chain.conn.getAccountInfo(w.ms.admin, "confirmed"))[0]; for (let i = 1; i <= Number(m.transactionIndex); i++) { if (seen.has(i) || hold(i)) continue; const a = await w.chain.conn.getAccountInfo(S.getProposalPda({ multisigPda: w.ms.admin, transactionIndex: BigInt(i) })[0], "confirmed"); if (!a) continue; const p = S.accounts.Proposal.fromAccountInfo(a)[0]; if (p.status.__kind !== "Active") { seen.add(i); continue; }
     const ok = yes(i); for (const k of w.voters.slice(0, 2)) await vote(w.chain, w.ms.admin, i, k, ok); seen.add(i); } } catch (e) { w.signerError = e.message; } await sleep(700); } })();
   return async () => { on = false; await done; };
 }

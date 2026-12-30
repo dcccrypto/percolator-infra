@@ -20,7 +20,7 @@ test("every transaction fits", async () => {
   const feed = Buffer.alloc(C.pushfeed.FEED_SIZE); feed.writeUInt32LE(0x32524650, 0); feed.writeUInt32LE(0x41444650, 32); feed.writeBigUInt64LE(60_300_000n, 8); feed.writeBigUInt64LE(60_300_000n, 512);
   let withPrice = false; const data = Object.values(d.programData), get = async (a) => data.some((q) => q.equals(a)) ? { data: pd, owner: L.LOADER, lamports: 1 } : withPrice && a.equals(d.A.feed) ? { data: feed, owner: d.P.push_feed, lamports: 1 } : null;
   const nodes = { get, many: (as) => Promise.all(as.map(get)), ask: async () => 0 }, x = { nodes, sender, plan, d, keys, files: of(PROGRAMS, (n) => ({ length: PROG[n].bytes })), rents: { of: (n) => 330_000 + 2_575 * n }, log: () => {}, minutes: 0, again: [] }, steps = buildSteps(x), { desk } = x;
-  desk.find = async () => []; desk.read = async () => ({ transactionIndex: 7, threshold: 2, members: [{ key: setup.publicKey }] }); desk.approved = async (name) => name;
+  desk.find = async () => []; desk.read = async () => ({ transactionIndex: 7, threshold: 2, members: [{ key: setup.publicKey }] }); desk.approved = async (name) => ({ index: name }); x.marketMatch = () => () => true; x.checks.alive = x.checks.allRight = async () => {};
   const made = {}; let last; const vaultTx = desk.vaultTx.bind(desk), propose = desk.propose.bind(desk);
   desk.vaultTx = (ixs) => { const f = vaultTx(ixs); return (i) => { last = ixs; return f(i); }; }; desk.propose = async (name, ...more) => { const r = await propose(name, ...more); made[name] = last; return r; };
   // Squads' execute carries every account of the message, and four of its own

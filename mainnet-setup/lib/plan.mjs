@@ -15,6 +15,7 @@ export const GENESIS = { mainnet: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d"
 export const SQUADS = new PublicKey("SQDS4ep65T869zMMBKyuUq6aD6EgTu8psMjkvj52pCf");
 /** SPL Memo: the launcher wants some executable program in the place of an oracle adapter. This one owns no accounts and signs for nobody, so no market can ever get a price through it. */
 export const MEMO = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
+export const ON_MAINNET = { usdc: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", pythPush: "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT", pythReceiver: "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ" };
 export const PROGRAMS = ["percolator", "risk_controller", "feed_relay", "launcher", "push_feed", "insurance_module"];
 /** accounts with a key of their own; each key signs only while its account is made or first filled */
 export const FRESH = ["set", "feed", "launcherCfg", "registry", "record", "market", "receipt", "relayCfg", "pool", "seatPortfolio"];
@@ -47,6 +48,7 @@ export function checkSettings(s) {
   need(new Set(["upgrade", "admin", "guardian"].map((n) => R[n].multisig)).size === 3, "bad-settings", "upgrade, admin and guardian need three multisigs: they have different waits and thresholds");
   // floors that hold on every chain; on mainnet nobody can put them right later
   need(R.upgrade.threshold >= 2 && R.admin.threshold >= 2, "weak-multisig", "upgrade and admin need at least 2 signatures");
+  if (s.genesis === GENESIS.mainnet) for (const [what, got, want] of [["mint", s.mint, ON_MAINNET.usdc], ["adapterStandIn", s.adapterStandIn, MEMO], ["pyth.push", s.pyth.push, ON_MAINNET.pythPush], ["pyth.receiver", s.pyth.receiver, ON_MAINNET.pythReceiver]]) need(got === want, "wrong-address", `${what} on mainnet is ${want}, the settings say ${got}`);
   if (s.genesis === GENESIS.mainnet) need(R.upgrade.timeLockSeconds >= 86_400, "weak-multisig", "on mainnet an upgrade has to wait at least 24 hours (86400 s)");
   need(R.pausers?.length === 2 && R.pausers[0] !== R.pausers[1], "bad-settings", "two different pausers"); R.pausers.forEach((k, i) => key(k, `pausers[${i}]`));
   need(R.pushers?.length >= 3 && R.pushers.length <= 8 && new Set(R.pushers).size === R.pushers.length, "bad-settings", "3 to 8 different price keys"); R.pushers.forEach((k, i) => key(k, `pushers[${i}]`));

@@ -22,6 +22,7 @@ export function checkMultisig(ms, want, what, helper) {
   need(ms.timeLock === want.timeLockSeconds, "wrong-multisig", `${what}: waits ${ms.timeLock} s on chain, ${want.timeLockSeconds} s in the settings`);
   const voters = ms.members.filter((m) => m.permissions.mask & MAY.vote).map((m) => m.key.toBase58()).sort(), wanted = [...want.voters].sort();
   need(JSON.stringify(voters) === JSON.stringify(wanted), "wrong-multisig", `${what}: may vote on chain: ${voters.join(", ")}; in the settings: ${wanted.join(", ")}`);
+  const weak = ms.members.filter((m) => wanted.includes(m.key.toBase58()) && m.permissions.mask !== 7).map((m) => m.key.toBase58()); need(weak.length === 0, "wrong-multisig", `${what}: ${weak.join(", ")} may vote, but not also propose and execute. If the others are lost, the role is dead: every signer needs all three rights.`);
   const others = ms.members.filter((m) => !(m.permissions.mask & MAY.vote)).map((m) => m.key.toBase58()), allowed = helper ? [helper.toBase58()] : [];
   need(others.every((k) => allowed.includes(k)), "wrong-multisig", `${what}: ${others.join(", ")} may propose or execute and is not in the settings`);
 }
@@ -46,13 +47,19 @@ export const messageOf = (vault, ixs) => plain(stored(vault, ixs));
 
 export class Desk {
   constructor({ nodes, sender, multisig, log, minutes, again = [] }) { Object.assign(this, { nodes, sender, multisig, log, minutes, again: new Set(again) }); this.vault = vaultOf(multisig); this.me = sender.key.publicKey; }
-  async read() { return readMultisig(await this.nodes.get(this.multisig), this.multisig, "admin"); }
-  /** proposals that are exactly `match`, newest first */
+  /** `both`: for signers, who trust neither computer nor node: read from two nodes, final */
+  many(keys) { return this.both ? this.nodes.both(keys, "proposals") : this.nodes.many(keys); }
+  async read() { return readMultisig((await this.many([this.multisig]))[0], this.multisig, "admin"); }
+  /** all proposals that are exactly `match`, newest first */
   async find(match) {
-    const ms = await this.read(), last = num(ms.transactionIndex), idx = []; for (let i = last; i > 0 && idx.length < 90; i--) idx.push(i);
-    if (!idx.length) return []; const [txs, props] = await Promise.all([this.nodes.many(idx.map((i) => txAt(this.multisig, i))), this.nodes.many(idx.map((i) => proposalAt(this.multisig, i)))]);
-    return idx.flatMap((index, n) => { if (!txs[n] || !match(txs[n])) return []; let p = null; try { p = S.accounts.Proposal.fromAccountInfo(props[n])[0]; } catch { /* not made yet */ }
-      return [{ index, account: txs[n], state: p?.status.__kind ?? "None", yes: p?.approved.length ?? 0, no: p?.rejected.length ?? 0, since: p?.status.timestamp ? num(p.status.timestamp) : 0, stale: index <= num(ms.staleTransactionIndex) && !["Approved", "Executed"].includes(p?.status.__kind) }]; });
+    const ms = await this.read(), last = num(ms.transactionIndex), out = [];
+    for (let top = last; top > 0; top -= 45) {
+      const idx = []; for (let i = top; i > 0 && i > top - 45; i--) idx.push(i);
+      const all = await this.many([...idx.map((i) => txAt(this.multisig, i)), ...idx.map((i) => proposalAt(this.multisig, i))]);
+      idx.forEach((index, n) => { const account = all[n]; if (!account || !match(account)) return; let p = null; try { p = S.accounts.Proposal.fromAccountInfo(all[idx.length + n])[0]; } catch { /* not made yet */ }
+        out.push({ index, account, state: p?.status.__kind ?? "None", yes: p?.approved.length ?? 0, no: p?.rejected.length ?? 0, since: p?.status.timestamp ? num(p.status.timestamp) : 0, stale: index <= num(ms.staleTransactionIndex) && !["Approved", "Executed"].includes(p?.status.__kind) }); });
+    }
+    return out;
   }
   static vaultMessage(account) { try { return plain(S.accounts.VaultTransaction.fromAccountInfo(account)[0].message); } catch { return null; } }
   static configActions(account) { try { return S.accounts.ConfigTransaction.fromAccountInfo(account)[0].actions; } catch { return null; } }
@@ -74,9 +81,9 @@ export class Desk {
     for (;;) {
       const p = (await this.find(match)).find((x) => !x.stale && x.state !== "Executed"), ms = await this.read(); if (!p) refuse("proposal-gone", `the proposal "${name}" is not there any more`);
       if (["Rejected", "Cancelled"].includes(p.state)) refuse("signers-said-no", `The signers refused "${name}" (proposal ${p.index}). Nothing of it was done.`);
-      const wait = p.since + ms.timeLock - Math.floor(Date.now() / 1000); if (p.state === "Approved" && wait <= 0) return p.index;
+      const wait = p.since + ms.timeLock - Math.floor(Date.now() / 1000); if (p.state === "Approved" && wait <= 0) return p;
       const now = p.state === "Approved" ? `"${name}" is approved and waits ${wait} s more` : `"${name}" (proposal ${p.index} of ${this.multisig.toBase58()}) has ${p.yes} of ${ms.threshold} signatures`; if (now.split(" waits")[0] !== said) { this.log(now); said = now.split(" waits")[0]; }
-      if (Date.now() > until) throw new Waiting("signatures", `${now}. Run the same command again when the signers are done.`); await sleep(1500);
+      if (Date.now() > until) throw new Waiting("signatures", `${now}. Run the same command again when the signers are done.`); await this.idle?.(); await sleep(1500);
     }
   }
   async executeIx(index) { return (await S.instructions.vaultTransactionExecute({ connection: this.nodes.a, multisigPda: this.multisig, transactionIndex: BigInt(index), member: this.me })).instruction; }

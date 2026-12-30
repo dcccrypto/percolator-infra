@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Keypair } from "@solana/web3.js";
-import { Nodes } from "../lib/chain.mjs";
+import { SystemProgram } from "@solana/web3.js";
+import { Nodes, Sender } from "../lib/chain.mjs";
 
 const owner = Keypair.generate().publicKey, acc = (byte) => ({ owner, executable: false, lamports: 1, data: Buffer.from([byte]) });
 /** `final`: what the node calls final, one entry per question (the last one stays) */
@@ -15,4 +16,15 @@ test("an old state that both nodes still call final does not count", async () =>
 test("two nodes that differ, and one that never catches up", async () => {
   await assert.rejects(two(node(100, [[120, 1]]), node(100, [[120, 2]])).both([owner], "accounts", 0), { code: "nodes-differ" });
   await assert.rejects(two(node(100, [[120, 1]]), node(60, [[60, 1]])).both([owner], "accounts", 0), { code: "node-behind" });
+});
+
+test("after the approved day nothing is even signed", () => {
+  const key = Keypair.generate(), s = new Sender({ nodes: null, key, microLamports: 0 }), one = () => s.build([SystemProgram.transfer({ fromPubkey: key.publicKey, toPubkey: owner, lamports: 1 })], [], owner.toBase58(), 1_000);
+  s.until = Date.now() + 60_000; one(); s.until = Date.now() - 1; assert.throws(one, { code: "approval-other-day" });
+});
+test("what was spent is what the key's own transactions took, whoever sends money in between", async () => {
+  const key = Keypair.generate(), tx = (payer, pre, post) => ({ transaction: { message: { staticAccountKeys: [payer] } }, meta: { preBalances: [pre], postBalances: [post] } });
+  const all = { c: tx(key.publicKey, 900, 700), b: tx(owner, 5_000, 4_000) /* somebody pays in */, a: tx(key.publicKey, 1_000, 990) }, x = new Nodes(["http://a.example", "http://b.example"]);
+  x.conns = [{ getSignaturesForAddress: async (_, { until }) => ["c", "b", "a"].slice(0, until === "a" ? 2 : 3).map((signature) => ({ signature })), getTransactions: async (l) => l.map((k) => all[k]) }]; const s = new Sender({ nodes: x, key, microLamports: 0 });
+  assert.deepEqual(await s.spentSince(null), { spent: 210n, cursor: "c" }); assert.deepEqual(await s.spentSince("a"), { spent: 200n, cursor: "c" });
 });
