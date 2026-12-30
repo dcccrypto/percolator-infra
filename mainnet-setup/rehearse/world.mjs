@@ -37,20 +37,23 @@ export async function send(chain, ixs, signers, { payer = chain.bank, cu = 1_000
 }
 export const tries = async (f) => { try { await f(); return "LANDED"; } catch (e) { const l = (e.logs ?? e.transactionLogs ?? []).join(" "), t = `${e.message} ${l}`; return (t.match(/custom program error: (0x[0-9a-f]+)/)?.[1] && `error ${parseInt(t.match(/custom program error: (0x[0-9a-f]+)/)[1], 16)}`) ?? t.replace(/\s+/g, " ").slice(0, 160); } };
 
-export async function makeMultisig(chain, { voters, threshold, timeLock = 0, helper, votersMay = 7, sign = true, signWait = true }) {
+export async function makeMultisig(chain, { voters, threshold, timeLock = 0, helper, votersMay = 7, sign = true, signWait = true, vaultIndex = 0 }) {
   const key = Keypair.generate(), ms = S.getMultisigPda({ createKey: key.publicKey })[0], cfg = S.getProgramConfigPda({})[0], pc = S.accounts.ProgramConfig.fromAccountInfo(await chain.conn.getAccountInfo(cfg))[0];
   const members = [...voters.map((k, i) => ({ key: k.publicKey, permissions: { mask: i === 0 ? 7 : votersMay } })), ...(helper ? [{ key: helper, permissions: { mask: MAY.initiate | MAY.execute } }] : [])];
   await send(chain, [S.instructions.multisigCreateV2({ treasury: pc.treasury, createKey: key.publicKey, creator: chain.bank.publicKey, multisigPda: ms, configAuthority: null, threshold, members, timeLock, rentCollector: null })], [key]);
   if (sign) { // the signers try it once, as they have to on mainnet
-    const v = vaultOf(ms), [a] = voters; await send(chain, [SystemProgram.transfer({ fromPubkey: chain.bank.publicKey, toPubkey: v, lamports: 2_000_000 })], []);
-    const i = await proposeIxs(chain, ms, a, [SystemProgram.transfer({ fromPubkey: v, toPubkey: chain.bank.publicKey, lamports: 1_000_000 })]); for (const k of voters.slice(0, threshold)) await vote(chain, ms, i, k); if (signWait) await sleep(timeLock * 1000 + 1500); await execute(chain, ms, i, a);
+    const v = vaultOf(ms, vaultIndex), [a] = voters; await send(chain, [SystemProgram.transfer({ fromPubkey: chain.bank.publicKey, toPubkey: v, lamports: 2_000_000 })], []);
+    const i = await proposeIxs(chain, ms, a, [SystemProgram.transfer({ fromPubkey: v, toPubkey: chain.bank.publicKey, lamports: 1_000_000 })], vaultIndex); for (const k of voters.slice(0, threshold)) await vote(chain, ms, i, k); if (signWait) await sleep(timeLock * 1000 + 1500); await execute(chain, ms, i, a);
   }
   return ms;
 }
 export async function nextIndex(chain, ms) { return BigInt(S.accounts.Multisig.fromAccountInfo(await chain.conn.getAccountInfo(ms, "confirmed"))[0].transactionIndex.toString()) + 1n; }
-export async function proposeIxs(chain, ms, by, ixs) { const i = await nextIndex(chain, ms), v = vaultOf(ms); await send(chain, [S.instructions.vaultTransactionCreate({ multisigPda: ms, transactionIndex: i, creator: by.publicKey, rentPayer: chain.bank.publicKey, vaultIndex: 0, ephemeralSigners: 0, transactionMessage: new TransactionMessage({ payerKey: v, recentBlockhash: PublicKey.default.toBase58(), instructions: ixs }) }), S.instructions.proposalCreate({ multisigPda: ms, creator: by.publicKey, rentPayer: chain.bank.publicKey, transactionIndex: i })], [by]); return i; }
+export async function proposeIxs(chain, ms, by, ixs, vaultIndex = 0) { const i = await nextIndex(chain, ms), v = vaultOf(ms, vaultIndex); await send(chain, [S.instructions.vaultTransactionCreate({ multisigPda: ms, transactionIndex: i, creator: by.publicKey, rentPayer: chain.bank.publicKey, vaultIndex, ephemeralSigners: 0, transactionMessage: new TransactionMessage({ payerKey: v, recentBlockhash: PublicKey.default.toBase58(), instructions: ixs }) }), S.instructions.proposalCreate({ multisigPda: ms, creator: by.publicKey, rentPayer: chain.bank.publicKey, transactionIndex: i })], [by]); return i; }
 export const vote = (chain, ms, i, by, yes = true) => send(chain, [S.instructions[yes ? "proposalApprove" : "proposalReject"]({ multisigPda: ms, transactionIndex: BigInt(i), member: by.publicKey })], [by]);
 export const execute = async (chain, ms, i, by, signers = []) => send(chain, [(await S.instructions.vaultTransactionExecute({ connection: chain.conn, multisigPda: ms, transactionIndex: BigInt(i), member: by.publicKey })).instruction], [by, ...signers]);
+/** a change of the multisig itself: propose and sign; `run: false` leaves it signed and waiting */
+export async function configure(chain, ms, voters, threshold, actions, { run = true } = {}) { const i = await nextIndex(chain, ms), by = voters[0]; await send(chain, [S.instructions.configTransactionCreate({ multisigPda: ms, transactionIndex: i, creator: by.publicKey, rentPayer: chain.bank.publicKey, actions }), S.instructions.proposalCreate({ multisigPda: ms, creator: by.publicKey, rentPayer: chain.bank.publicKey, transactionIndex: i })], [by]); for (const k of voters.slice(0, threshold)) await vote(chain, ms, i, k); if (run) await runConfig(chain, ms, i, by, actions); return i; }
+export const runConfig = (chain, ms, i, by, actions = []) => send(chain, [S.instructions.configTransactionExecute({ multisigPda: ms, transactionIndex: BigInt(i), member: by.publicKey, rentPayer: by.publicKey, spendingLimits: actions.filter((a) => a.createKey).map((a) => S.getSpendingLimitPda({ multisigPda: ms, createKey: a.createKey })[0]) })], [by]);
 /** all of it by the multisig: propose, sign, wait, do */
 export async function through(chain, ms, voters, threshold, ixs, { wait = 0, signers = [] } = {}) { const i = await proposeIxs(chain, ms, voters[0], ixs); for (const k of voters.slice(0, threshold)) await vote(chain, ms, i, k); if (wait) await sleep(wait * 1000 + 1500); await execute(chain, ms, i, voters[0], signers); }
 
@@ -91,12 +94,16 @@ export function signers(w, { yes = () => true, hold = () => false } = {}) {
     const ok = yes(i); for (const k of w.voters.slice(0, 2)) await vote(w.chain, w.ms.admin, i, k, ok); seen.add(i); } } catch (e) { w.signerError = e.message; } await sleep(700); } })();
   return async () => { on = false; await done; };
 }
-/** a node of its own port that hands everything on, and can lie: `mode.now` = pass | mainnet | code | behind | down. `mode.sends` counts transactions that came through it. */
+/** a node of its own port that hands everything on, and can lie: `mode.now` = pass | mainnet | code | behind | ahead | forge | busy | down. `mode.sends` counts transactions that came through it. */
 export async function secondNode(chain, port) {
-  const mode = { now: "pass", sends: 0, program: null }, srv = createServer((q, r) => { let b = ""; q.on("data", (x) => { b += x; }); q.on("end", async () => { try {
+  const mode = { now: "pass", sends: 0, program: null, forge: {}, refused: 0 }, srv = createServer((q, r) => { let b = ""; q.on("data", (x) => { b += x; }); q.on("end", async () => { try {
     if (mode.now === "down") { q.socket.destroy(); return; } const j = JSON.parse(b), one = Array.isArray(j) ? j : [j]; mode.sends += one.filter((x) => x.method === "sendTransaction").length;
+    // some slots newer than the first node, as two real providers always are; and a node that takes only every second transaction
+    if (mode.now === "ahead" && one.some((x) => x.method === "getMultipleAccounts" && x.params[1]?.commitment === "finalized")) await sleep(2000);
+    if (mode.now === "busy" && one.some((x) => x.method === "sendTransaction") && mode.sends % 2) { mode.refused++; r.statusCode = 429; r.end("Too many requests"); return; }
     const res = await (await fetch(chain.url, { method: "POST", headers: { "content-type": "application/json" }, body: b })).json(), list = Array.isArray(res) ? res : [res];
     for (const x of one) { const y = list.find((z) => z.id === x.id); if (!y?.result) continue; if (mode.now === "mainnet" && x.method === "getGenesisHash") y.result = GENESIS.mainnet; if (mode.now === "behind" && x.method === "getSlot") y.result -= 1000;
+      if (mode.now === "forge") { const put = (k, v) => { if (v && mode.forge[k]) v.data[0] = mode.forge[k].toString("base64"); }; if (x.method === "getAccountInfo") put(x.params[0], y.result.value); if (x.method === "getMultipleAccounts") x.params[0].forEach((k, i) => put(k, y.result.value[i])); }
       if (mode.now === "code" && x.method === "getMultipleAccounts") x.params[0].forEach((k, i) => { const v = y.result.value[i]; if (k === mode.program && v) { const d = Buffer.from(v.data[0], "base64"); d[5000] ^= 1; v.data[0] = d.toString("base64"); } }); }
     r.setHeader("content-type", "application/json"); r.end(JSON.stringify(res)); } catch (e) { r.statusCode = 502; r.end(e.message); } }); });
   await new Promise((r) => srv.listen(port, "127.0.0.1", r)); return { mode, url: `http://127.0.0.1:${port}`, stop: () => new Promise((r) => { srv.closeAllConnections(); srv.close(r); }) };
