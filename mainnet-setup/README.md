@@ -23,7 +23,7 @@ node setup.mjs new  --settings settings.json --state ~/setup       # fresh keys 
 node setup.mjs cost --state ~/setup --node URL1 --node URL2        # what it costs
 node setup.mjs run  --state ~/setup --node URL1 --node URL2 --key setup-key.json --programs DIR --approval approval.json
 node setup.mjs look --state ~/setup --node URL1 --node URL2        # each signer, on their own computer, before signing
-node setup.mjs verify --state ~/setup --node URL1 --node URL2      # any time after: is all of it still so?
+node setup.mjs verify --state ~/setup --node URL1 --node URL2      # any time after: are code, keys and limits still so? (balances are only shown)
 ```
 `~/setup` holds the keys of the fresh addresses. Keep it private until the programs are deployed: whoever knows an address before can pay to it and spoil it (then: `new` again, nothing lost). For a signer, copy only `plan.json`.
 
@@ -47,7 +47,7 @@ A file by the owner of the project, for one plan, one chain and **one day** (UTC
 | `REFUSED (too-little-sol)` | it names what is missing. Send it, run again |
 | `REFUSED (nodes-differ)` | one node is wrong. **Do not go on** before you know which |
 | `REFUSED (signers-said-no)` | find out why; `--again NAME` asks once more |
-| killed, crashed, lost the network | run the same command again |
+| `STOPPED`, killed, crashed, lost the network | run the same command again |
 
 Stopped for good before the hand-over: the programs still belong to the set-up key and can be closed for their rent.
 

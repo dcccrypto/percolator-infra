@@ -1,6 +1,6 @@
 /**
  * The rehearsal: node rehearse/rehearse.mjs DIR [part ...]. Needs PROGRAMS (folder of the six .so), MAINNET (folder made by fetch-mainnet.mjs) and VALIDATOR (a solana-test-validator of mainnet's version).
- * One practice chain, a new set-up with new keys for every case. Parts that do not need each other run at the same time, at most ATONCE (4) of them.
+ * One practice chain, a new set-up with new keys for every case. Parts that do not need each other run at the same time, at most ATONCE (2) of them.
  * A line per check; the last line counts them.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
@@ -50,6 +50,7 @@ part("roles", "who can do what afterwards", async () => {
   const feed = async () => C.pushfeed.parseFeed((await chain.conn.getAccountInfo(A.feed, "confirmed")).data), pause = (on) => C.pushfeed.setPause(P.push_feed, { signer: V.guardian, feeds: [A.feed], on });
   await W.through(chain, w.ms.guardian, w.voters, 1, [pause(true)]); ok("any one of the three pauses the price", (await feed()).paused); await W.through(chain, w.ms.guardian, [w.voters[2]], 1, [pause(false)]); ok("and starts it again", !(await feed()).paused);
   await W.send(chain, [C.pushfeed.setPause(P.push_feed, { signer: w.pausers[0].publicKey, feeds: [A.feed], on: true })], [w.pausers[0]], { payer: w.pausers[0] }); ok("a pause key pauses", (await feed()).paused); refused("and cannot start it again", await as([C.pushfeed.setPause(P.push_feed, { signer: w.pausers[0].publicKey, feeds: [A.feed], on: false })], [w.pausers[0]], w.pausers[0])); await W.through(chain, w.ms.guardian, w.voters, 1, [pause(false)]);
+  refused("a pause key pauses once, not twice", await as([C.pushfeed.setPause(P.push_feed, { signer: w.pausers[0].publicKey, feeds: [A.feed], on: true })], [w.pausers[0]], w.pausers[0])); await W.through(chain, w.ms.guardian, w.voters, 1, [C.pushfeed.setPausers(P.push_feed, { guardian: V.guardian, pauser0: w.pausers[0].publicKey, pauser1: w.pausers[1].publicKey })]); const root = C.pushfeed.parseRoot((await chain.conn.getAccountInfo(d.pushRoot, "confirmed")).data); ok("until one of the three arms it again", root.armed0 && root.armed1);
   await W.through(chain, w.ms.admin, w.voters, 2, [C.relay.setHalt(P.feed_relay, { cfg: A.relayCfg, guardian: V.admin, halt: true })]); ok("the admin multisig halts the market", C.relay.parseRelayCfg((await chain.conn.getAccountInfo(A.relayCfg, "confirmed")).data).halt === 1); await W.through(chain, w.ms.admin, w.voters, 2, [C.relay.setHalt(P.feed_relay, { cfg: A.relayCfg, guardian: V.admin, halt: false })]);
 }, ["clean"]);
 
@@ -68,6 +69,7 @@ part("trade", "a stranger trades on the market that was made", async () => {
   const o1 = await order(true, 80_000n, false); ok("a stranger buys 0.08 SOL (about 5 USD) from the pool", o1 === "LANDED" && (await size()) === 80_000n, `${o1}; crank ${cr}`); const over = await order(true, 900_000n, false); ok("0.9 SOL (54 USD) is more than the pool takes", over !== "LANDED", over);
   await sleep(1500); await W.tries(() => W.send(chain, [crank()], [])); const o2 = await order(false, (1n << 64n) - 1n, true); ok("and closes it", o2 === "LANDED" && (await size()) === 0n, o2); await stop();
   const left = C.core.parsePortfolio(await read(pfl.publicKey)).capital, b0 = (await read(tok)).readBigUInt64LE(64); const o3 = await W.tries(() => W.send(chain, C.orders.seatWithdraw(pool, { wallet: t.publicKey, portfolio: pfl.publicKey, holds: false, dest: tok, mint: d.mint, vault: d.dexVault, tokenProgram: TOKEN_PROGRAM_ID, amount: left }), [], { payer: t })); ok("and takes the money home", o3 === "LANDED" && (await read(tok)).readBigUInt64LE(64) - b0 === left, `30.00 in, ${(Number(left) / 1e6).toFixed(2)} out`);
+  const v = await W.cli(w, ["verify", "--state", w.state, "--node", chain.url, "--node", node2.url]); ok("after all of that verify still finds code, keys and limits right", v.code === 0, said(v));
 }, ["roles"]);
 
 part("fix", "a larger fix goes in through the upgrade multisig", async () => {
@@ -83,8 +85,8 @@ part("fix", "a larger fix goes in through the upgrade multisig", async () => {
 }, ["trade"]);
 
 part("gate", "mainnet stays shut without an approval", async () => {
-  const w = await world("gate"), args = (o) => W.runArgs(w, { a: node2.url, ...o }), sends = () => node2.mode.sends, s0 = sends(), b0 = await balance(w.setup.publicKey); w.nodeB = node2.url;
-  node2.mode.now = "mainnet"; no("a node that says it is mainnet: no approval, no run", await W.cli(w, args()), "no-approval"); no("an approval file that is not there", await W.cli(w, ["run", ...args().slice(1), "--approval", join(w.dir, "none.json")]), "no-approval"); node2.mode.now = "pass";
+  const w = await world("gate"), args = (o) => W.runArgs(w, { a: node2.url, ...o }), sends = () => node2.mode.sends, s0 = sends(), b0 = await balance(w.setup.publicKey); w.nodeB = node2.url.replace("127.0.0.1", "localhost"); // two names for it: one host twice is refused before the approval is looked for
+  node2.mode.now = "mainnet"; no("a node that says it is mainnet: no approval, no run", await W.cli(w, args()), "no-approval"); no("one host twice", await W.cli(w, args({ b: node2.url })), "two-nodes"); no("an approval file that is not there", await W.cli(w, ["run", ...args().slice(1), "--approval", join(w.dir, "none.json")]), "no-approval"); node2.mode.now = "pass";
   // the gate on this practice chain, forced; the approvals name this chain, so they are worth nothing anywhere else
   const plan = planHash(W.planOf(w)), today = new Date().toISOString().slice(0, 10), good_ = { approves: APPROVES, by: "the rehearsal", chain: chain.genesis, plan, date: today, costSol: 3.6, costUsdc: 200 }, f = join(w.dir, "practice-approval.json"), withIt = async (o) => { writeFileSync(f, JSON.stringify({ ...good_, ...o })); return W.cli(w, [...args({ minutes: 0 }), "--ask-anyway", "--approval", f]); };
   no("an approval of yesterday", await withIt({ date: "2026-01-01" }), "approval-other-day"); no("an approval of another plan", await withIt({ plan: "0".repeat(64) }), "approval-other-plan"); no("an approval of another chain", await withIt({ chain: "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" }), "approval-other-chain"); no("an approval without a cost", await withIt({ costSol: undefined }), "approval-no-cost"); no("an approval of less than it costs", await withIt({ costSol: 0.5 }), "approval-too-little"); no("an approval of less USDC", await withIt({ costUsdc: 100 }), "approval-too-little");
@@ -149,7 +151,7 @@ part("kill-random", "killed at random moments", async () => {
   await w.stop(); ok("killed at random moments: the set-up ends READY", r.code === 0 && killed > 5, `${killed} kills; ${said(r)}`);
 });
 
-const todo = parts.filter((p) => !only.length || only.includes(p.id)), done = new Map(), most = Number(process.env.ATONCE ?? 4); let busy = 0, port = 18990; const queue = [], turn = () => new Promise((r) => { queue.push(r); next(); }), next = () => { while (busy < most && queue.length) { busy++; queue.shift()(); } };
+const todo = parts.filter((p) => !only.length || only.includes(p.id)), done = new Map(), most = Number(process.env.ATONCE ?? 2); let busy = 0, port = 18990; const queue = [], turn = () => new Promise((r) => { queue.push(r); next(); }), next = () => { while (busy < most && queue.length) { busy++; queue.shift()(); } };
 for (const p of todo) done.set(p.id, (async () => {
   await Promise.all(p.after.map((id) => done.get(id))); await turn(); const started = clock(), store = { lines: [], node2: await W.secondNode(chain, port++) };
   await here.run(store, async () => { try { await p.f(); } catch (e) { ok(`${p.id} ran to its end`, false, String(e.stack ?? e).slice(0, 700)); } });

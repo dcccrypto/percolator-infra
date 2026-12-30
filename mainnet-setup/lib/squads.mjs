@@ -13,6 +13,8 @@ export function readMultisig(a, at, what) {
   need(a && a.owner.equals(SQUADS), "not-a-multisig", `${what}: ${at.toBase58()} is not a Squads multisig. (A vault's address does not do either: give the multisig, the vault is worked out from it.)`);
   try { return S.accounts.Multisig.fromAccountInfo(a)[0]; } catch { return refuse("not-a-multisig", `${what}: ${at.toBase58()} belongs to Squads and is no multisig`); }
 }
+/** the bytes in use: a key that was taken out stays in the unused rest of the account */
+export const usedBytes = (a) => a.data.subarray(0, S.accounts.Multisig.fromAccountInfo(a)[1]);
 /** `helper`: the set-up key, which may stand in the admin multisig to propose and execute, never to vote */
 export function checkMultisig(ms, want, what, helper) {
   need(ms.configAuthority.equals(Z), "wrong-multisig", `${what}: one key (${ms.configAuthority.toBase58()}) can change this multisig alone`);

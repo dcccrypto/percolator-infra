@@ -115,7 +115,7 @@ async function cmdLook(o) {
     say(hit ? `proposal ${i}: IS "${hit[0]}" of plan ${planHash(x.plan).slice(0, 16)}, ${p.yes} of ${ms.threshold} signatures` : `proposal ${i}: NOT FROM THIS PLAN. Do not sign it.`); }
   say(`${open_} open, ${odd} not from this plan`); if (odd) process.exitCode = 1;
 }
-async function cmdVerify(o) { const x = await open(o, { withKey: false }), rows = await verify(x), bad = rows.filter((r) => !r.ok); if (o.sheet) writeFileSync(resolve(o.sheet), sheet({ plan: x.plan, d: x.d, rows, chain: x.genesis })); for (const r of bad) say(`WRONG: ${r.group}, ${r.what}: ${r.got}, wanted ${r.want}`); need(bad.length === 0, "check-failed", `${bad.length} of ${rows.length} checks are wrong`); say(`${rows.length} checks right on both nodes`); }
+async function cmdVerify(o) { const x = await open(o, { withKey: false }), rows = await verify(x, { later: true }), bad = rows.filter((r) => !r.ok); if (o.sheet) writeFileSync(resolve(o.sheet), sheet({ plan: x.plan, d: x.d, rows, chain: x.genesis })); for (const r of bad) say(`WRONG: ${r.group}, ${r.what}: ${r.got}, wanted ${r.want}`); need(bad.length === 0, "check-failed", `${bad.length} of ${rows.length} checks are wrong`); say(`${rows.length} checks right on both nodes`); }
 
 const cmd = process.argv[2], CMDS = { new: cmdNew, cost: cmdCost, run: cmdRun, look: cmdLook, verify: cmdVerify };
 if (!CMDS[cmd]) { console.log(HELP); process.exit(cmd ? 2 : 0); }
@@ -123,6 +123,6 @@ let o; try { o = parseArgs({ args: process.argv.slice(3), options: { settings: {
 try { await CMDS[cmd](o); } catch (e) {
   if (e instanceof Waiting) { say(`WAITING (${e.code}): ${e.message}`); process.exit(75); }
   if (e instanceof Refused) { say(`REFUSED (${e.code}): ${e.message}`); process.exit(1); }
-  let text = String(e?.stack ?? e); for (const u of o.node ?? []) text = text.replaceAll(u, "NODE"); say(`STOPPED: ${text}`); process.exit(1);
+  let text = e instanceof TrialFailed ? `${e.message}\nLook at the reason, then run the same command again: it goes on from here.` : String(e?.stack ?? e); for (const u of o.node ?? []) text = text.replaceAll(u, "NODE"); say(`STOPPED: ${text}`); process.exit(1);
 }
 process.exit(process.exitCode ?? 0);

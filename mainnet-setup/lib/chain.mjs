@@ -23,14 +23,14 @@ export class Nodes {
     const [s, t] = await Promise.all([0, 1].map((i) => this.ask(i, "slot", (c) => c.getSlot("confirmed")))); need(Math.abs(s - t) <= 150, "node-behind", `one node is ${Math.abs(s - t)} slots behind the other`);
     return x;
   }
-  /** accounts as both nodes show them, final. Differs: wait for the slower one, then refuse. */
-  async both(keys, what, seconds = 60) {
-    const until = Date.now() + seconds * 1000;
+  /** accounts as both nodes show them, final, and not older than this moment (final is some seconds behind). Differs: wait for the slower one, then refuse. */
+  async both(keys, what, seconds = 90) {
+    const until = Date.now() + seconds * 1000, since = Math.max(...await Promise.all([0, 1].map((i) => this.ask(i, "slot", (c) => c.getSlot("confirmed")))));
     for (;;) {
-      const [x, y] = await Promise.all([0, 1].map((i) => this.ask(i, what, (c) => c.getMultipleAccountsInfo(keys, "finalized"))));
-      const bad = keys.findIndex((_, i) => !same(x[i], y[i])); if (bad < 0) return x;
-      if (Date.now() > until) refuse("nodes-differ", `the two nodes do not show the same ${what} (${keys[bad].toBase58()}). Stop and find out which one is wrong.`);
-      await sleep(1500);
+      const [x, y] = await Promise.all([0, 1].map((i) => this.ask(i, what, (c) => c.getMultipleAccountsInfoAndContext(keys, "finalized")))), late = [x, y].findIndex((r) => r.context.slot < since);
+      const bad = keys.findIndex((_, i) => !same(x.value[i], y.value[i])); if (bad < 0 && late < 0) return x.value;
+      if (Date.now() > until) { if (bad >= 0) refuse("nodes-differ", `the two nodes do not show the same ${what} (${keys[bad].toBase58()}). Stop and find out which one is wrong.`); refuse("node-behind", `${this.name(late)} is still behind slot ${since}`); }
+      await sleep(1000);
     }
   }
   get(k) { return this.ask(0, "an account", (c) => c.getAccountInfo(k, "confirmed")); }

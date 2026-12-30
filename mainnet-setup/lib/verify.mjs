@@ -2,11 +2,13 @@
 import * as C from "../clients/lean-clients.mjs";
 import { DATA_HEAD, hashOf, parseProgram, parseProgramData } from "./loader.mjs";
 import { BUFFER_WAITS, GENESIS, PROGRAMS, TERMS, dialsOf, moneyOf, planHash, pushParams } from "./plan.mjs";
-import { MAY, readMultisig } from "./squads.mjs";
+import { MAY, readMultisig, usedBytes } from "./squads.mjs";
 import { usd } from "./words.mjs";
 
 const U = 1_000_000n, show = (v) => (v === null || v === undefined ? "nothing" : typeof v?.toBase58 === "function" ? v.toBase58() : String(v));
-export async function verify({ nodes, plan, d }) {
+/** what trading and later markets change: true on the first day, only shown afterwards */
+const FIRST_DAY = new Set(["price program/price sets", "price program/prices", "exchange/markets", "launcher/markets", "market/cap in contracts fits the price's cap", "market/price inside the plan", "market/loss buffer, USDC", "pool/money, USDC", "our seat/money, USDC", "our seat/keys that may trade", "loss buffer/nobody else is in it", "exchange/USDC in the vault = pool + buffer + seat"]);
+export async function verify({ nodes, plan, d }, { later = false } = {}) {
   const { P, A, vaults: V } = d, m = moneyOf(plan), names = { ...Object.fromEntries(PROGRAMS.flatMap((n) => [[`p:${n}`, P[n]], [`d:${n}`, d.programData[n]]])), relayRoot: d.relayRoot, pushRoot: d.pushRoot, dex: d.dex, dexVault: d.dexVault, ...A, bufPool: d.bufPool, riskCfg: d.riskCfg, seat: d.seat, upgrade: d.multisig.upgrade, admin: d.multisig.admin, guardian: d.multisig.guardian };
   const list = Object.entries(names), all = await nodes.both(list.map(([, k]) => k), "accounts of the set-up"), at = Object.fromEntries(list.map(([n], i) => [n, all[i]])), rows = [];
   const row = (group, what, got, want) => { let g; try { g = typeof got === "function" ? got() : got; } catch (e) { g = `unreadable (${e.message})`; } rows.push({ group, what, got: show(g), want: show(want), ok: show(g) === show(want) }); };
@@ -32,8 +34,23 @@ export async function verify({ nodes, plan, d }) {
   row("exchange", "USDC in the vault = pool + buffer + seat", read("dexVault", (b) => usd(b.readBigUInt64LE(64))), usd(m.all));
   for (const n of ["upgrade", "admin", "guardian"]) { const w = plan.roles[n], ms = () => readMultisig(at[n], d.multisig[n], n); row(`${n} multisig`, "signatures", () => ms().threshold, w.threshold); row(`${n} multisig`, "waits, seconds", () => ms().timeLock, w.timeLockSeconds); row(`${n} multisig`, "nobody can change it alone", () => ms().configAuthority.toBase58(), "11111111111111111111111111111111");
     row(`${n} multisig`, "members", () => ms().members.filter((x) => x.permissions.mask & MAY.vote).map((x) => x.key.toBase58()).sort().join(" "), [...w.voters].sort().join(" ")); row(`${n} multisig`, "others in it", () => ms().members.filter((x) => !(x.permissions.mask & MAY.vote)).length, 0); }
+  // every other field that nobody can change later
+  const rows_ = (group, get, want) => { for (const [k, v] of Object.entries(want)) row(group, k, () => { const g = get()[k]; return Array.isArray(g) ? g.join(" ") : Buffer.isBuffer(g) || g instanceof Uint8Array ? Buffer.from(g).toString("hex") : g; }, Array.isArray(v) ? v.join(" ") : Buffer.isBuffer(v) ? v.toString("hex") : v); };
+  const none = "11111111111111111111111111111111", id = () => mk().marketId, relay = C.relay.USER_MARKET.relay, parsed = (n, f) => () => f(at[n].data), pfl = (n) => parsed(n, C.core.parsePortfolio);
+  rows_("price relay", parsed("relayRoot", C.relay.parseRelayRoot), { pythPushProg: plan.pyth.push, ownerPyth: plan.pyth.receiver });
+  rows_("launcher", parsed("launcherCfg", C.launcher.parseLauncherCfg), { minTradeFeeBps: MIN_TRADE_FEE, bufCooldown: BUFFER_WAITS.cooldown, pythPushProg: plan.pyth.push, feedOwners: [plan.pyth.receiver, none, none], betaGate: none });
+  rows_("exchange", parsed("dex", C.core.parseDex), { vault: d.dexVault, decimals: 6 });
+  rows_("market", mk, { rewardRecipient: d.split, insuranceAuth: null, maxFrontBps: 0 });
+  rows_("market's record", parsed("record", C.launcher.parseMarketRecord), { market: A.market, marketId: 1, oracleClass: C.launcher.ORACLE_CLASS.feedRelay, oracleBump: d.oracleBump, adapterCfg: A.relayCfg, protocolBps: FS.protocolBps, bufferBps: FS.bufferBps, liquidityBps: FS.liquidityBps, tradeFeeBps: TERMS.tradeFeeBps });
+  rows_("market's relay", parsed("relayCfg", C.relay.parseRelayCfg), { sourceType: relay.sourceType, mode: relay.mode, percolator: P.percolator, feed: d.dex, sourceOwner: P.push_feed, sourceFeedId: A.set.toBuffer(), market: A.market, marketId: 1, pdaBump: d.oracleBump, maxSourceAge: relay.maxSourceAge, maxConfBps: relay.maxConfBps, ewmaAlphaBps: relay.ewmaAlphaBps, ewmaMaxDevBps: relay.ewmaMaxDevBps, multBps: 10_000, minFundDt: 25, rootIdx: 0 });
+  row("market", "number", id, 1);
+  rows_("pool", parsed("riskCfg", C.risk.parseRiskCfg), { percolator: P.percolator, dex: d.dex, market: A.market, marketId: 1, riskKey: V.admin, venueMode: dials.venueMode, attMaxTier: dials.attMaxTier, thr: dials.thr, lev: dials.lev, epochSlots: dials.epochSlots, minAgeSlots: dials.minAgeSlots, reportTtl: dials.reportTtl });
+  rows_("pool", pfl("pool"), { dex: d.dex, owner: d.rcPda });
+  rows_("loss buffer", parsed("bufPool", C.core.parseInsPool), { poolKind: 1, cooldownSlots: BUFFER_WAITS.cooldown, withdrawDelaySlots: BUFFER_WAITS.delay, percolator: P.percolator, dex: d.dex, market: A.market, quoteMint: d.mint, marketId: 1 });
+  if (m.seat > 0n) rows_("our seat", () => C.orders.seatFields(P.risk_controller, at.seat), { rcfg: d.riskCfg, portfolio: A.seatPortfolio });
   // the set-up key's name must stand nowhere
-  const me = d.setupKey.toBuffer(), found = list.filter(([n]) => at[n] && !n.startsWith("d:") && at[n].data.includes(me)).map(([n]) => n); row("set-up key", "stands in no account of the set-up", found.length ? found.join(", ") : "nowhere", "nowhere");
+  const me = d.setupKey.toBuffer(), found = list.filter(([n]) => at[n] && !n.startsWith("d:") && (plan.roles[n] ? usedBytes(at[n]) : at[n].data).includes(me)).map(([n]) => n); row("set-up key", "stands in no account of the set-up", found.length ? found.join(", ") : "nowhere", "nowhere");
+  if (later) for (const r of rows) if (!r.ok && FIRST_DAY.has(`${r.group}/${r.what}`)) Object.assign(r, { ok: true, want: `${r.want} on the first day` });
   return rows;
 }
 
