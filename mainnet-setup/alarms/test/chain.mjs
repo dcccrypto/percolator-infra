@@ -82,28 +82,32 @@ try {
     await forgetAll();
   };
 
+  // ---------- a stranger who trades ----------
+  const t = Keypair.generate(), pfl = Keypair.generate(), rent = (n) => chain.conn.getMinimumBalanceForRentExemption(n), tok = getAssociatedTokenAddressSync(d.mint, t.publicKey);
+  const pool = { program: P.risk_controller, cfg: d.riskCfg, percolator: P.percolator, dex: d.dex, market: A.market, lpPortfolio: A.pool, rcPda: d.rcPda };
+  const read = async (k) => (await chain.conn.getAccountInfo(k, "confirmed")).data, seat = C.orders.deriveSeat(P.risk_controller, d.riskCfg, t.publicKey)[0];
+  const crank = () => W.tries(() => W.send(chain, [C.relay.crank(P.feed_relay, { cfg: A.relayCfg, market: A.market, source: A.feed, relayPda: d.oracleAuth, percolator: P.percolator, root: d.relayRoot, pool: { cfg: d.riskCfg, lpPortfolio: A.pool } })], []));
+  const order = async (buys, qty, reduceOnly) => {
+    const slot = BigInt(await chain.conn.getSlot("confirmed")), s = C.orders.parseSeat(pool, t.publicKey, seat, await chain.conn.getAccountInfo(seat, "confirmed")), px = BigInt(Math.round(w.solUsd * 1e6));
+    const o = { seat, seq: s.seq, qty, worst: buys ? px * 2n : px / 2n, buys, reduceOnly, madeSlot: slot, lastSlot: slot + 40n };
+    const time = await chain.conn.getBlockTime(await chain.conn.getSlot("confirmed")), fresh = [];
+    for (const k of [pfl.publicKey, A.pool]) if (C.core.parsePortfolio(await read(k)).legs.length > 0) fresh.push(C.orders.fresh(pool, k));
+    const ixs = [C.orders.signOrderIx(t, o), ...fresh, C.orders.fastFill(pool, { seat, portfolio: pfl.publicKey, relayCfg: A.relayCfg, relayRoot: d.relayRoot, pusherSet: A.set, source: A.feed, quotes: [0, 1].map((i) => ({ keyIdx: i, key: w.pushers[i].publicKey, price: px })), capUsd: 40n * U, seenSlot: slot, time })];
+    return W.tries(() => W.sendRaw(chain, ixs, [w.pushers[0], w.pushers[1]], w.pushers[0]));
+  };
+  const size = async () => C.core.parsePortfolio(await read(pfl.publicKey)).legs[0]?.rawBasis ?? 0n;
+  const deposit = (amount) => W.send(chain, [C.core.depositCollateral(P.percolator, { dex: d.dex, mint: d.mint, vault: d.dexVault, portfolio: pfl.publicKey, depositor: t.publicKey, sourceToken: tok, amount })], [], { payer: t });
+
   // ---------- 1. a quiet day ----------
   say("\n## a quiet day");
   const first = await books();
   ok("the books of the launch add up to the vault, to the atom", first.books === first.holds && first.books === 200n * U, `books ${first.books}, vault ${first.holds}, ${first.markets.size} market(s), ${first.portfolios} portfolios`);
   {
-    const t = Keypair.generate(), pfl = Keypair.generate(), rent = (n) => chain.conn.getMinimumBalanceForRentExemption(n), tok = getAssociatedTokenAddressSync(d.mint, t.publicKey);
-    const pool = { program: P.risk_controller, cfg: d.riskCfg, percolator: P.percolator, dex: d.dex, market: A.market, lpPortfolio: A.pool, rcPda: d.rcPda };
-    const read = async (k) => (await chain.conn.getAccountInfo(k, "confirmed")).data, seat = C.orders.deriveSeat(P.risk_controller, d.riskCfg, t.publicKey)[0];
-    const crank = () => W.tries(() => W.send(chain, [C.relay.crank(P.feed_relay, { cfg: A.relayCfg, market: A.market, source: A.feed, relayPda: d.oracleAuth, percolator: P.percolator, root: d.relayRoot, pool: { cfg: d.riskCfg, lpPortfolio: A.pool } })], []));
-    const order = async (buys, qty, reduceOnly) => {
-      const slot = BigInt(await chain.conn.getSlot("confirmed")), s = C.orders.parseSeat(pool, t.publicKey, seat, await chain.conn.getAccountInfo(seat, "confirmed")), px = BigInt(Math.round(w.solUsd * 1e6));
-      const o = { seat, seq: s.seq, qty, worst: buys ? px * 2n : px / 2n, buys, reduceOnly, madeSlot: slot, lastSlot: slot + 40n };
-      const time = await chain.conn.getBlockTime(await chain.conn.getSlot("confirmed")), fresh = [];
-      for (const k of [pfl.publicKey, A.pool]) if (C.core.parsePortfolio(await read(k)).legs.length > 0) fresh.push(C.orders.fresh(pool, k));
-      const ixs = [C.orders.signOrderIx(t, o), ...fresh, C.orders.fastFill(pool, { seat, portfolio: pfl.publicKey, relayCfg: A.relayCfg, relayRoot: d.relayRoot, pusherSet: A.set, source: A.feed, quotes: [0, 1].map((i) => ({ keyIdx: i, key: w.pushers[i].publicKey, price: px })), capUsd: 40n * U, seenSlot: slot, time })];
-      return W.tries(() => W.sendRaw(chain, ixs, [w.pushers[0], w.pushers[1]], w.pushers[0]));
-    };
     let trading = true; const seen = [];
     const watching = (async () => { while (trading) seen.push(await pass()); })();
     await W.send(chain, [SystemProgram.transfer({ fromPubkey: chain.bank.publicKey, toPubkey: t.publicKey, lamports: 1e9 }), createAssociatedTokenAccountIdempotentInstruction(chain.bank.publicKey, tok, t.publicKey, d.mint), createTransferInstruction(chain.usdc, tok, chain.bank.publicKey, 40n * U)], []);
     await W.send(chain, [...C.orders.prepareSeatIxs(pool, { wallet: t.publicKey, payer: t.publicKey, lamports: await rent(C.orders.SEAT_SIZE) }), C.core.createProgramAccount({ payer: t.publicKey, account: pfl.publicKey, programId: P.percolator, space: C.core.PORTFOLIO_SIZE, lamports: await rent(C.core.PORTFOLIO_SIZE) }), C.orders.openSeat(pool, { wallet: t.publicKey, portfolio: pfl.publicKey, key: t.publicKey, keyEnd: 1n << 60n }), C.orders.seatRecord(pool, { payer: t.publicKey, portfolio: pfl.publicKey })], [pfl], { payer: t });
-    await W.send(chain, [C.core.depositCollateral(P.percolator, { dex: d.dex, mint: d.mint, vault: d.dexVault, portfolio: pfl.publicKey, depositor: t.publicKey, sourceToken: tok, amount: 30n * U })], [], { payer: t });
+    await deposit(30n * U);
     await sleep(3000); await crank();
     const bought = await order(true, 80_000n, false); await sleep(2000); await crank();
     const sold = await order(false, (1n << 64n) - 1n, true);
@@ -147,8 +151,9 @@ try {
     await W.send(chain, [C.pushfeed.setPause(P.push_feed, { signer: w.pausers[0].publicKey, on: true, feeds: [A.feed] })], [w.pausers[0]]);
     let r = await pass();
     ok("a pause key pauses the price: it rings", has(r, /^changed:SOL price: paused:/) && has(r, /^changed:price program: armed0:/), r.keys.join(" "));
+    await W.through(chain, w.ms.guardian, w.voters, 1, [C.pushfeed.setPause(P.push_feed, { signer: d.vaults.guardian, on: false, feeds: [A.feed] })]);
     await settle();
-    r = await pass(); ok("recorded again: quiet", r.keys.length === 0, r.keys.join(" "));
+    r = await pass(); ok("unpaused and recorded again: quiet", r.keys.length === 0, r.keys.join(" "));
 
     await W.through(chain, w.ms.guardian, w.voters, 1, [C.pushfeed.lowerCap(P.push_feed, { feed: A.feed, set: A.set, signer: d.vaults.guardian, capUsd: 30n * U })]);
     r = await pass();
@@ -197,7 +202,29 @@ try {
     ok("put right and answered: nothing open", Object.keys(watcher.ringer.open).length === 0, Object.keys(watcher.ringer.open).join(" "));
   }
 
-  // ---------- 4. blind, and alarm 9 ----------
+  // ---------- 4. what stop 3 can be today (on paper in STOP.md): the feed's cap at 0 ----------
+  say("\n## a cap of 0: no new positions, closing and price go on");
+  {
+    await sleep(3000); await crank();
+    await deposit(20n * U);
+    const opened = await order(true, 80_000n, false);
+    ok("before: the stranger opens a position", opened === "LANDED" && (await size()) === 80_000n, opened);
+    await W.through(chain, w.ms.guardian, w.voters, 1, [C.pushfeed.lowerCap(P.push_feed, { feed: A.feed, set: A.set, signer: d.vaults.guardian, capUsd: 0n })]);
+    await sleep(2000); await crank();
+    const more = await order(true, 20_000n, false);
+    ok("one guardian signature sets the cap to 0: more cannot be opened", more !== "LANDED" && (await size()) === 80_000n, more);
+    const count = async () => C.pushfeed.parseFeed(await read(A.feed)).aggCount, c0 = await count();
+    await sleep(2000); await crank();
+    const closed = await order(false, (1n << 64n) - 1n, true);
+    ok("the open position closes", closed === "LANDED" && (await size()) === 0n, closed);
+    const again = await order(true, 20_000n, false);
+    ok("and nothing new opens after it", again !== "LANDED" && (await size()) === 0n, again);
+    await sleep(3000);
+    ok("the price goes on", (await count()) > c0);
+    await settle();
+  }
+
+  // ---------- 5. blind, and alarm 9 ----------
   say("\n## alarm 9: the watcher is silent");
   {
     second.mode.down = true;

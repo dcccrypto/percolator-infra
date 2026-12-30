@@ -103,8 +103,15 @@ test("vault: a deposit or a withdrawal between the two reads does not ring", asy
 test("vault: a node that leaves an account out of its list does not hide a shortfall", async () => {
   const w = world(), memory = {};
   await vaultOf(w, memory);
-  w.hide.add(w.pfl); w.t.writeBigUInt64LE(200n, 64);
+  w.hide.add(w.pfl); w.t.writeBigUInt64LE(200n, 64); w.slot = 6;
   assert.deepEqual((await vaultOf(w, memory)).map((f) => f.key).sort(), ["vault:list:made-up", `vault:short:${w.dex}`]);
+});
+
+test("vault: an account that the other node saw first, at a newer slot, is counted and is not a fault of this list", async () => {
+  const w = world(), memory = {};
+  await vaultOf(w, memory);
+  w.hide.add(w.pfl); w.slot = 4; // this node is behind the one that listed it at slot 5
+  assert.deepEqual(await vaultOf(w, memory), []);
 });
 
 test("vault: an account that was closed is forgotten, not counted", async () => {

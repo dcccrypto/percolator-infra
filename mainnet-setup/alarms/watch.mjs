@@ -8,7 +8,7 @@
 import { existsSync, rmSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { checkChange } from "./lib/change.mjs";
+import { checkBuffers, checkChange } from "./lib/change.mjs";
 import { args, checkConfig, nodeUrls } from "./lib/config.mjs";
 import { Ringer, readJson, writeJson } from "./lib/ring.mjs";
 import { Node } from "./lib/rpc.mjs";
@@ -31,7 +31,8 @@ export async function makeWatcher({ dir, urls, plug, check = {}, blindAfter = 3,
   if (!expected) throw new Error(`${join(dir, "expected.json")} is not there: run record.mjs first`);
   const nodes = urls.map((u, i) => Object.assign(new Node(u), { name: `node ${i + 1}` })), memory = { vault: {}, change: {} }, fails = {}, slots = {};
   const ringer = new Ringer({ dir, plug: plug ?? (await loadPlug(cfg, dir)), repeatSeconds: cfg.repeatSeconds, quietSeconds: cfg.quietSeconds });
-  const checks = { vault: (n) => checkVault(n, cfg, memory.vault, check.vault), change: (n) => checkChange(n, cfg, memory.change, expected, check.change) };
+  const checks = { vault: (n) => checkVault(n, cfg, memory.vault, check.vault), change: (n) => checkChange(n, cfg, memory.change, expected, check.change),
+    buffers: (n) => checkBuffers(n, cfg) }; // on its own: a node that refuses this question must not blind the rest of alarm 2
   /** true when `key` has been wrong `blindAfter` times in a row */
   const counted = (key, wrong) => (fails[key] = wrong ? (fails[key] ?? 0) + 1 : 0) >= blindAfter;
 
@@ -61,7 +62,7 @@ export async function makeWatcher({ dir, urls, plug, check = {}, blindAfter = 3,
       const drill = join(dir, "drill");
       if (existsSync(drill)) { rmSync(drill); add({ key: `drill:${now}`, title: "DRILL: a test alarm", text: "Somebody asked for a test ring. Answer it." }); }
 
-      const looked = (key) => { const what = key.startsWith("vault:") ? "vault" : /^(changed|proposal|buffer):/.test(key) ? "change" : null; return what ? everywhere[what] : true; };
+      const looked = (key) => { const what = key.startsWith("vault:") ? "vault" : /^(changed|proposal):/.test(key) ? "change" : key.startsWith("buffer:") ? "buffers" : null; return what ? everywhere[what] : true; };
       const { rang, failed } = await ringer.pass([...findings.values()], { now, looked });
       failed.forEach((f) => console.error(`could not ring ${f}`));
       const healthy = Object.values(answered).every(Boolean) && !failed.length;

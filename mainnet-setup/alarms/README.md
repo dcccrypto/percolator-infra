@@ -36,6 +36,8 @@ A file like `plugs/none.mjs`: `ring(alarm)` returns a receipt, `answered(receipt
 - Money taken out in a way the books follow (a withdrawal by somebody who may, or a program fault that books it): that is alarm 7.
 - Money of the loss buffer between its holders, and the launcher's fee split: only what Core records against its vault.
 - Two providers that both lie, or a computer that is taken over.
+- Uploads (buffers) need a node that answers `getProgramAccounts` for the program loader: the public devnet and mainnet nodes did on 30 Dec 2026, solana-rpc.publicnode.com refused without a token. A node that refuses rings as "cannot see".
+- Alarm 1 reads every account of Core each minute, from both nodes: 424 bytes a market, 904 a portfolio. With many thousands of portfolios that is gigabytes a day; watch the provider's limits.
 - A change that happens and is undone between two passes, except where a counter shows it (proposals made, last-changed slot).
 - Markets that others create are counted by alarm 1; their roles are not watched by alarm 2.
 

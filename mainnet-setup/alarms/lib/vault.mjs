@@ -33,20 +33,22 @@ const money = (atoms, decimals) => { const s = atoms.toString().padStart(decimal
 async function look(node, cfg, seen) {
   const vaults = () => [...new Set([...seen.values()].filter((s) => s.vault).map((s) => s.vault))];
   const tokensAt = async (keys, minContextSlot) => new Map((await node.accounts(keys, { minContextSlot })).list.map((a, i) => [keys[i], a]));
-  const known = vaults(), before = known.length ? await tokensAt(known) : new Map();
+  const known = vaults(), before = known.length ? await tokensAt(known) : new Map(), asked = [...seen.keys()];
   const snap = await node.owned(cfg.core);
   const accounts = new Map(snap.list.map((a) => [a.pubkey, a]));
-  // a node that leaves accounts out of its list makes the books look small: what any node has listed before is asked for by name
-  const missing = [...seen.keys()].filter((k) => !accounts.has(k)), leftOut = [];
+  // a node that leaves accounts out of its list makes the books look small: what any node had listed before this one was asked is read by name.
+  // Only one that was there at an older slot than this list counts as left out: the other node may simply be a few slots ahead.
+  const missing = asked.filter((k) => !accounts.has(k)), leftOut = [];
   if (missing.length) {
     const got = await node.accounts(missing, { minContextSlot: snap.slot });
-    got.list.forEach((a, i) => { if (a && a.owner === cfg.core && read(a.data)) { accounts.set(missing[i], a); leftOut.push(missing[i]); } else seen.delete(missing[i]); });
+    got.list.forEach((a, i) => { if (a && a.owner === cfg.core && read(a.data)) { accounts.set(missing[i], a); if (seen.get(missing[i])?.slot < snap.slot) leftOut.push(missing[i]); } else seen.delete(missing[i]); });
   }
-  const dexes = new Map(), rest = [];
+  const dexes = new Map(), rest = [], listed = new Set(snap.list.map((a) => a.pubkey));
+  const since = (k) => Math.min(seen.get(k)?.slot ?? Infinity, listed.has(k) ? snap.slot : Infinity);
   for (const [pubkey, a] of accounts) {
     const r = read(a.data);
     if (!r) continue;
-    if (r.kind === "dex") { dexes.set(pubkey, { key: pubkey, vault: r.v.vault.toBase58(), authority: r.v.vault.toBuffer().toString("hex"), mint: r.v.quoteMint.toBuffer().toString("hex"), decimals: r.v.decimals, books: 0n, markets: new Map(), portfolios: 0 }); seen.set(pubkey, { vault: r.v.vault.toBase58() }); } else { rest.push([pubkey, r]); seen.set(pubkey, {}); }
+    if (r.kind === "dex") { dexes.set(pubkey, { key: pubkey, vault: r.v.vault.toBase58(), authority: r.v.vault.toBuffer().toString("hex"), mint: r.v.quoteMint.toBuffer().toString("hex"), decimals: r.v.decimals, books: 0n, markets: new Map(), portfolios: 0 }); seen.set(pubkey, { vault: r.v.vault.toBase58(), slot: since(pubkey) }); } else { rest.push([pubkey, r]); seen.set(pubkey, { slot: since(pubkey) }); }
   }
   for (const [pubkey, r] of rest) {
     const d = dexes.get(r.v.dex.toBase58());
