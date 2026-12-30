@@ -7,7 +7,7 @@
  */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Keypair, SystemProgram } from "@solana/web3.js";
@@ -59,7 +59,8 @@ try {
   const made = await W.newPlan(w); if (made.code !== 0) throw new Error(made.text);
   stopRobots = W.robots(w); stopSigners = W.signers(w); await W.payUsdcAt(w, 200);
   const run = await W.cli(w, W.runArgs(w)); await stopSigners(); stopSigners = null;
-  if (run.code !== 0) throw new Error(run.text.slice(-2000));
+  writeFileSync(join(out, "setup-run.txt"), run.text);
+  if (run.code !== 0) throw new Error(`the set-up ended with ${run.code}; the signer robot said: ${w.signerError ?? "nothing"}\n${run.text.slice(-2500)}`);
   const d = derive(W.planOf(w)), { P, A } = d, dex = d.dex.toBase58(), vault = d.dexVault.toBase58();
 
   // ---------- record, then watch ----------

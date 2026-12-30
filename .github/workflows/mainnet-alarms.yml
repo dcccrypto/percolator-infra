@@ -36,4 +36,4 @@ jobs:
         run: tail -c 3000 /tmp/alarms/chain/validator.log
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
-        with: { name: alarms-rows, path: "/tmp/alarms/alarms.txt", if-no-files-found: ignore }
+        with: { name: alarms-rows, path: "/tmp/alarms/*.txt", if-no-files-found: ignore }
