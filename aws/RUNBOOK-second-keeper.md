@@ -36,9 +36,9 @@ Step 7 matters: GitHub runs the scheduled outside watch far less often than aske
 ## Two keepers do not hinder each other: why, and what is left
 - Nothing is shared: no key, no node list, no file, no memory. A keeper decides from the chain alone, and the program takes a piece of work once.
 - The node usually refuses a duplicate before it is sent; one that lands changes nothing or fails. It costs its fee, not money. On the chain, 30 Dec: the newest 1,000 transactions of each saver had no failed one.
-- Two savers were tried on the real programs before (keeper#612, `COPIES`). Two helpers side by side: see the result of the test named in the PR.
+- Two savers were tried on the real programs before (keeper#612, `COPIES`). Two helpers (percolator-oracle-keeper#663, real programs, 40 closes asked at once, five stages): at 120 requests a minute one filled all in 106 to 127 slots, two in 61 to 101, with 1 to 3 duplicates failing on the chain per 40. At 60 a minute one left 9 to 18 of the 40 unfilled, two left 0 to 10. One of two switched off: the other filled all 40 in 141 slots. A wish lives 150 slots here.
 - Both may ask a free node from the same service. AWS and the Mac have their own addresses, so their limits do not add up.
-- The one shared thing is the **credit allowance of the keyed node**: the AWS helper asks through the task's gateway, up to 120 requests a minute, at most about 5 million a month. **Look at the Helius usage page before step 3, and a day after.** To lower it: `helper_rpc_per_min` (under 120 a helper that is alone can miss a close, which lives under a minute).
+- The one shared thing is the **credit allowance of the keyed node**: the AWS helper asks through the task's gateway, up to 120 requests a minute, at most about 5 million a month. **Look at the Helius usage page before step 3, and a day after.** To lower it: `helper_rpc_per_min` (at 60 a helper that is alone misses closes when many are asked at once, see above).
 
 ## The alarm
 `KEEPER-QUIET` when a keeper has signed nothing for 10 min (saver) or 30 min (helper) while the other of its kind signed within half that time; or for 40 min / 2 h when the other does not sign either. E-mail `percolator-devnet-keeper-quiet`, and one when it is well again.
