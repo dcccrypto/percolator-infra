@@ -16,7 +16,7 @@ export function sweep() {
     const a = account(n), flip = (from, to, f) => reds({ ...noCode, [n]: bytes(n, from, a.data.subarray(from, to).map((v) => v ^ f)) }); blind[n] = [];
     for (const [what, e] of Object.entries({ gone: null, owner: { ...a, owner: other }, empty: { ...a, data: Buffer.alloc(0) } })) note(reds({ ...noCode, [n]: e }), n, what);
     if (n !== "registry" && n !== "relayRoot") for (let i = 0; i + 8 <= a.data.length; i += 8) if (a.data.readBigUInt64LE(i) !== 0n) note(reds({ ...noCode, [n]: bytes(n, i, Buffer.alloc(8)) }), n, `0 in ${i}-${i + 7}`);
-    note(reds({ ...noCode, [n]: bytes(n, 4, d.setupKey.toBuffer().subarray(0, a.data.length - 4)) }), n, "the set-up key in it");
+    if (a.data.length >= 72) note(reds({ [n]: bytes(n, 40, d.setupKey.toBuffer()) }), n, "the set-up key in it", true); // with the programs there: that row asks for all accounts
     const byte = (i) => { const r = flip(i, i + 1, 0xff); note(r, n, i); if (!seen(r)) { const q = flip(i, i + 1, 1); note(q, n, i); if (!seen(q)) blind[n].push(i); } };
     // free places in the two long lists: 64 bytes at a time, and one by one where that shows anything
     for (let i = 0; i < a.data.length; i += 64) { const to = Math.min(i + 64, a.data.length), free = a.data.length > 2000 && a.data.subarray(i, to).every((v) => v === 0) && !seen(flip(i, to, 0xff)) && !seen(flip(i, to, 1)); for (let j = i; j < to; j++) if (free) blind[n].push(j); else byte(j); }
@@ -24,7 +24,7 @@ export function sweep() {
   for (const p of PROGRAMS) { const n = `d:${p}`, a = account(n), at = DATA_HEAD + 5000, cases = { gone: null, "upgrade key": bytes(n, 13, other.toBuffer()), "one byte of the code": bytes(n, at, [a.data[at] ^ 1]), "one byte longer": { ...a, data: Buffer.concat([a.data, Buffer.alloc(1)]) }, "last byte gone": { ...a, data: a.data.subarray(0, -1) } };
     for (const [what, e] of Object.entries(cases)) note(reds({ [n]: e }), n, what, true); }
   for (const n of ["upgrade", "admin", "guardian"]) { note(reds(noCode, { limits: { ...quiet, [n]: ["a limit"] } }), n, "a spending limit"); note(reds(noCode, { waits: { ...quiet, [n]: null } }), n, "proposals unreadable"); note(reds(noCode, { waits: { ...quiet, [n]: ["9 (Approved)"] } }), n, "a signed proposal"); }
-  for (const v of rows.values()) for (const day of Object.values(v)) for (const s of Object.values(day)) for (const w of [...s]) if (/^0 in /.test(w) && s.has(Number(w.match(/\d+/)[0]))) s.delete(w); // said by its bytes
+  for (const v of rows.values()) for (const day of Object.values(v)) for (const s of Object.values(day)) for (const w of [...s]) if (/^0 in /.test(w) && s.has(Number(w.match(/in (\d+)/)[1]))) s.delete(w); // said by its bytes
   return { rows, blind };
 }
 export const ranges = (set) => { const nums = [...set].filter((v) => typeof v === "number").sort((a, b) => a - b), out = []; for (const v of nums) { const l = out.at(-1); if (l && l[1] === v - 1) l[1] = v; else out.push([v, v]); } return [...[...set].filter((v) => typeof v === "string"), ...(out.length ? [`bytes ${out.map(([a, b]) => (a === b ? a : `${a}-${b}`)).join(", ")}`] : [])].join("; "); };
