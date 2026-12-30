@@ -8,7 +8,7 @@ One command makes all of it, and can be stopped anywhere and started again. **It
 3. **The programs' own upgrade key goes to the upgrade multisig**, before any money comes in. The roots have to be signed with this key, so it can not go earlier.
 4. **The price.** The signers approve the three price keys and the SOL price. The robots start; it goes on when all three post, two agree, and the price is inside the plan's limits.
 5. **The market.** The signers approve the market with its loss buffer (50 USDC), the pool (130) and our own seat (20), and the cap for now. They come once for all of these.
-6. **The set-up key leaves** the admin multisig (signers again), everything is read back from both nodes, and `SHEET.md` lists every address, role and check.
+6. **The set-up key leaves** the admin multisig (signers again), everything is read back from both nodes, and `SHEET.md` lists every address, role and check (`sheet.json`: the same for the settings of app and robots).
 
 ## Before the day
 - Three Squads multisigs with the same three signers: **upgrade** 2 of 3, waits 24 h; **admin** 2 of 3, no wait; **guardian** 1 of 3, no wait. Nobody may be able to change them alone (no config authority).

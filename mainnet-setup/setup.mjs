@@ -14,7 +14,7 @@ import { gate, isPractice } from "./lib/gate.mjs";
 import { FRESH, PROGRAMS, checkPlan, checkSettings, derive, makePlan, moneyOf, planHash, readPrograms } from "./lib/plan.mjs";
 import { MAY, checkMultisig, hasSigned, readMultisig } from "./lib/squads.mjs";
 import { buildSteps } from "./lib/steps.mjs";
-import { sheet, verify } from "./lib/verify.mjs";
+import { addresses, sheet, verify } from "./lib/verify.mjs";
 import { Refused, Waiting, need, refuse, sol } from "./lib/words.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url)), PROG = JSON.parse(readFileSync(join(HERE, "programs.json"))).programs;
@@ -104,7 +104,7 @@ async function cmdRun(o) {
     }
   }
   const rows = await verify(x), bad = rows.filter((r) => !r.ok), cost = `Spent by the set-up key: ${sol(start.spent)}.`;
-  put(join(dir, "SHEET.md"), sheet({ plan, d, rows, cost, chain: x.genesis }), 0o644); put(join(dir, "sheet.json"), JSON.stringify({ chain: x.genesis, plan: hash, spentLamports: start.spent, rows }, null, 1), 0o644);
+  put(join(dir, "SHEET.md"), sheet({ plan, d, rows, cost, chain: x.genesis }), 0o644); put(join(dir, "sheet.json"), JSON.stringify({ chain: x.genesis, plan: hash, spentLamports: start.spent, addresses: addresses(d), rows }, null, 1), 0o644);
   for (const r of bad) say(`WRONG: ${r.group}, ${r.what}: ${r.got}, wanted ${r.want}`); need(bad.length === 0, "check-failed", `${bad.length} of ${rows.length} checks are wrong; see ${join(dir, "SHEET.md")}`);
   say(`READY. ${rows.length} checks right on both nodes. ${cost} Sheet: ${join(dir, "SHEET.md")}`);
 }

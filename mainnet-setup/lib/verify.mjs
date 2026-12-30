@@ -65,6 +65,9 @@ const ROLES = (plan, d) => { const V = d.vaults, p = plan.roles; const ms = (n) 
   ["Owner of the launcher", V.admin, ms("admin"), "gets a fifth of the trading fees", "NEVER for this launcher"],
   ["Creator of the market; pool; loss buffer; our seat", V.admin, ms("admin"), "takes pool, buffer and seat out, changes the pool's limits", "NEVER"],
   ["Set-up key", d.setupKey, "one key on the computer that ran this", "nothing any more: it stands in no account. Send its rest of SOL away", "-"]].map((r) => r.map(show)); };
+/** for the settings of app, robots and indexer */
+export const addresses = (d) => { const text = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, v.toBase58()])); return { programs: text(d.P), accounts: text(d.A), multisigs: text(d.multisig), vaults: text(d.vaults),
+  ...text({ mint: d.mint, dex: d.dex, dexVault: d.dexVault, relayRoot: d.relayRoot, pushRoot: d.pushRoot, bufPool: d.bufPool, riskCfg: d.riskCfg, rcPda: d.rcPda, oracleAuth: d.oracleAuth, seat: d.seat, money: d.money }) }; };
 export function sheet({ plan, d, rows, cost, chain }) {
   const net = Object.entries(GENESIS).find(([, g]) => g === chain)?.[0] ?? "PRACTICE CHAIN", bad = rows.filter((r) => !r.ok), names = { "exchange": d.dex, "exchange's USDC": d.dexVault, "price relay, root": d.relayRoot, "price program, root": d.pushRoot, "launcher settings": d.A.launcherCfg, "launcher feed list": d.A.registry, "price set": d.A.set, "SOL price": d.A.feed, "market SOL/USD": d.A.market, "market's record": d.A.record, "market's relay": d.A.relayCfg, "loss buffer": d.bufPool, "our receipt of the buffer": d.A.receipt, "pool settings": d.riskCfg, "pool account": d.A.pool, "our seat": d.seat, "our seat's account": d.A.seatPortfolio, "admin multisig's USDC": d.money, "money (USDC)": d.mint };
   const t = (head, body) => `| ${head.join(" | ")} |\n|${head.map(() => "---").join("|")}|\n${body.map((r) => `| ${r.map(show).join(" | ")} |`).join("\n")}\n`;
