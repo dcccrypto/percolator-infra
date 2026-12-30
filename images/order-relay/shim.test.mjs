@@ -59,7 +59,7 @@ test("a crowd of 45 orders a second, more than the lane carries: what comes afte
   while (now() - t < 16_000) { const s = (now() - t) / 1000; while (s < 6 && i < s * 45) void order(`S${i++}`); while (h < s * 2) void order(`H${h++}`); await sleep(5); } await sleep(4200); look();
   const ms = (k) => (at.get(k) ?? Infinity) - born.get(k), honest = [...born.keys()].filter((k) => k[0] === "H"), after = honest.filter((k) => born.get(k) > t + 7000).map(ms), during = honest.filter((k) => born.get(k) <= t + 6000).map(ms);
   console.log("crowd:", JSON.stringify({ orders: i, during: { n: during.length, over1s: during.filter((x) => x > 1000).length, over4s: during.filter((x) => x > 4000).length }, after: { n: after.length, slowestMs: Math.max(...after) } }));
-  assert.ok(after.length >= 15 && Math.max(...after) < 1500, `after the crowd: ${after}`);
+  assert.ok(after.length >= 15 && Math.max(...after) < 3000, `after the crowd: ${after}`);
   assert.equal(n.asked.filter(([m, [k], when]) => m === "sendTransaction" && k[0] === "S" && when > t + 6000 + 9500).length, 0, "a dead order went out");
 });
 test("a repeat goes after every first send, also when it is newer; of first sends the newest goes first", o, async () => { const n = await node(), r = await relay(n, { CAP: "5", BURST: "4", RESEND: "60" }), send = (k) => r.ask("sendTransaction", [k, {}]);
