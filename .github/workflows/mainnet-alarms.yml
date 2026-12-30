@@ -20,7 +20,7 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: without a chain
         working-directory: mainnet-setup
-        run: node --test alarms/test/offline.test.mjs
+        run: node --test --test-force-exit --test-timeout=90000 alarms/test/*.test.mjs
       - name: the validator, mainnet's version
         run: |
           curl -sSfL -o /tmp/agave.tar.bz2 https://github.com/anza-xyz/agave/releases/download/$AGAVE/solana-release-x86_64-unknown-linux-gnu.tar.bz2
