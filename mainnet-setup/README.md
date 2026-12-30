@@ -28,7 +28,7 @@ node setup.mjs verify --state ~/setup --node URL1 --node URL2      # any time af
 `~/setup` holds the keys of the fresh addresses. Keep it private until the programs are deployed: whoever knows an address before can pay to it and spoil it (then: `new` again, nothing lost). For a signer, copy only `plan.json`. The plan's hash that `look` prints must be the one in the approval: a signer compares them, and signs only what `look` calls "IS".
 
 ## The approval
-A file by the owner of the project, for one plan, one chain and **one day** (UTC). A run on another day needs a new one. The script stops before it would spend more than `costSol`.
+A file by the owner of the project, for one plan, one chain and **one day** (UTC), looked at whenever a run starts. A start on another day needs a new one. The script stops before it would spend more than `costSol`.
 
 | field | what |
 |---|---|
