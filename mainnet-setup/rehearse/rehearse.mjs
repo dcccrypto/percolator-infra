@@ -1,6 +1,7 @@
 /**
  * The rehearsal: node rehearse/rehearse.mjs DIR [part ...]. Needs MAINNET (folder made by fetch-mainnet.mjs) and VALIDATOR (a solana-test-validator of mainnet's version).
  * One practice chain, a new set-up with new keys for every case. Parts that do not need each other run at the same time, at most ATONCE (2) of them.
+ * KEEP=FILE writes the accounts of the clean set-up for the tests without a chain (test/finished.json).
  * PORT (18899) for a second rehearsal beside the first.
  * A line per check; the last line counts them.
  */
@@ -37,7 +38,7 @@ let clean = null; const spentBy = [];
 part("clean", "from nothing to a market, without a stop", async () => {
   const w = await world("clean", { sol: 4 }), before = await balance(w.setup.publicKey); await full(w); const cost = await W.cli(w, ["cost", "--state", w.state, "--node", w.nodeB, "--node", chain.url]); out(cost.text.split("\n").map((l) => `     ${l}`).join("\n"));
   const r = await W.cli(w, W.runArgs(w)); await w.stop(); out(r.text.split("\n").map((l) => `     ${l}`).join("\n")); if (!ok("clean run ends READY, nothing moved", r.code === 0 && /READY\./.test(r.last) && !/moved since/.test(r.text), `${r.seconds.toFixed(0)} s`)) return out(`     the robots said: ${W.robotsSaid(w)}`);
-  const after = await balance(w.setup.publicKey), sheet = JSON.parse(readFileSync(join(w.state, "sheet.json"))), most = Number(cost.last.match(/up to ([\d.]+) SOL/)[1]);
+  if (process.env.KEEP) await W.keep(w, resolve(process.env.KEEP)); const after = await balance(w.setup.publicKey), sheet = JSON.parse(readFileSync(join(w.state, "sheet.json"))), most = Number(cost.last.match(/up to ([\d.]+) SOL/)[1]);
   ok("the SOL it says is the SOL that is gone", before - after === Number(sheet.spentLamports), `${sol(before - after)} SOL; estimated at most ${most}`); ok("the estimate was not too low", (before - after) / SOL <= most);
   const bytes = {}; for (const n of PROGRAMS) bytes[n] = await balance(w.d.programData[n]) + await balance(w.d.P[n]); const progs = Object.values(bytes).reduce((a, b) => a + b, 0), fees = (await W.feesOf(chain, w)), here = await chain.conn.getMinimumBalanceForRentExemption(1000) / 1128; clean = { w, spent: before - after, progs, fees, here };
   out(`     SOL counted: programs ${sol(progs)}, network fees ${sol(fees)}, all other accounts ${sol(before - after - progs - fees)}; this chain asks ${here} lamports a byte`);

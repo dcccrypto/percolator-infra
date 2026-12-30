@@ -7,9 +7,10 @@ import { fileURLToPath } from "node:url";
 import { ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction } from "@solana/spl-token";
 import * as C from "../clients/lean-clients.mjs";
-import { parseSettings, policyOf } from "../clients/sol-robot.mjs";
 import { GENESIS, MEMO, SCHEMA, SQUADS, derive, sha256, vaultOf } from "../lib/plan.mjs";
+import { DATA_HEAD } from "../lib/loader.mjs";
 import { MAY, squads as S } from "../lib/squads.mjs";
+import { accountsOf } from "../lib/verify.mjs";
 import * as RK from "./sol-robot-kit.mjs";
 
 export const HERE = dirname(fileURLToPath(import.meta.url)), SETUP = join(HERE, "..", "setup.mjs"), USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
@@ -74,7 +75,7 @@ export async function makeWorld(chain, dir, { solUsd = 60.3, sol = 4, edit = (s)
   const ms = multisigs ?? Object.fromEntries(await Promise.all([["upgrade", { threshold: 2, timeLock: upgradeWait }], ["admin", { threshold: 2, helper: setup.publicKey }], ["guardian", { threshold: 1 }]].map(async ([n, o]) => [n, await makeMultisig(chain, { voters, ...o })])));
   const v = voters.map((k) => k.publicKey.toBase58()), settings = edit({ schema: SCHEMA, genesis: chain.genesis, setupKey: setup.publicKey.toBase58(), mint: USDC, adapterStandIn: MEMO, pyth: { push: "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT", receiver: "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ" },
     roles: { upgrade: { multisig: ms.upgrade.toBase58(), threshold: 2, timeLockSeconds: upgradeWait, voters: v }, admin: { multisig: ms.admin.toBase58(), threshold: 2, timeLockSeconds: 0, voters: v }, guardian: { multisig: ms.guardian.toBase58(), threshold: 1, timeLockSeconds: 0, voters: v }, pausers: pausers.map((k) => k.publicKey.toBase58()), pushers: pushers.map((k) => k.publicKey.toBase58()) },
-    pushSet: { k: 2, maxAgeSlots: 75, maxAgeSecs: 30, maxFutureSecs: 10, bandBps: 50, confCapBps: 50, addDelaySlots: 216_000 }, feed: { policyHash: policyOf(parseSettings(robotsOf(chain.genesis, pushers.map((k) => k.publicKey.toBase58())))).hashHex, unitExp: 0, minUsd: 40, maxUsd: 90, capUsd: 200, capNowUsd: 40 }, money: { poolUsd: 130, bufferUsd: 50, seatUsd: 20 }, spreadBps: 100, microLamports });
+    pushSet: { k: 2, maxAgeSlots: 75, maxAgeSecs: 30, maxFutureSecs: 10, bandBps: 100, confCapBps: 100, addDelaySlots: 216_000 }, feed: { minUsd: 40, maxUsd: 90, capUsd: 200, capNowUsd: 40 }, money: { poolUsd: 130, bufferUsd: 50, seatUsd: 20 }, priceLag: { seconds: 2, hours: 48, day: new Date().toISOString().slice(0, 10), how: "invented for the rehearsal, measured by nobody" }, spreadBps: 100, microLamports });
   writeFileSync(join(dir, "settings.json"), JSON.stringify(settings, null, 2)); const key = save(join(dir, "setup-key.json"), setup), state = join(dir, "state");
   return { chain, dir, state, key, setup, voters, pushers, pausers, ms, settings, solUsd, out: [] };
 }
@@ -92,9 +93,6 @@ export async function sendRaw(chain, ixs, signers, payer) { const { blockhash } 
   for (let n = 0; n < 200; n++) { const s = (await chain.conn.getSignatureStatuses([sig])).value[0]; if (s?.err) throw new Error(JSON.stringify(s.err)); if (s && s.confirmationStatus !== "processed") return sig; await sleep(200); } throw new Error("did not land"); }
 /** what the network took in fees from the set-up key: every transaction it paid for, read from the chain */
 export async function feesOf(chain, w) { let sum = 0, before; for (;;) { const l = await chain.conn.getSignaturesForAddress(w.setup.publicKey, { before, limit: 1000 }, "confirmed"); for (let i = 0; i < l.length; i += 100) for (const t of await chain.conn.getTransactions(l.slice(i, i + 100).map((x) => x.signature), { maxSupportedTransactionVersion: 0, commitment: "confirmed" })) if (t && t.transaction.message.staticAccountKeys[0].equals(w.setup.publicKey)) sum += t.meta.fee; if (l.length < 1000) return sum; before = l.at(-1).signature; } }
-/** the robots' own example of a settings file, filled in for this set-up */
-const robotsOf = (genesis, keys, at = { program: USDC, set: SQUADS.toBase58(), feed: MEMO }) => { const s = JSON.parse(readFileSync(join(HERE, "..", "clients", "sol-robot.settings.json"), "utf8")); s.robots.forEach((r, i) => { r.key = keys[i]; }); return { ...s, cluster: "local", genesisHash: genesis, ...at }; };
-const robotsFile = (w) => { const p = planOf(w); return JSON.stringify(robotsOf(p.genesis, p.roles.pushers, { program: p.programs.push_feed.id, set: p.accounts.set, feed: p.accounts.feed }), null, 2); };
 process.on("exit", () => { for (const c of everyRobot) c.kill("SIGKILL"); }); const everyRobot = new Set();
 /** the outside price services, each on a port of its own, as the robot's own tests play them: all say `w.solUsd` */
 async function services(w) {
@@ -110,12 +108,19 @@ export function robots(w, { who = [0, 1, 2] } = {}) {
   let on = true, out = null; const kids = new Set(), runs = [], dir = join(w.dir, `robots-${(w.robotRuns = (w.robotRuns ?? 0) + 1)}`), put = (f, v) => { mkdirSync(dirname(f), { recursive: true, mode: 0o700 }); writeFileSync(f, typeof v === "string" ? v : JSON.stringify(v, null, 2), { mode: 0o600 }); return f; }, day = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10); w.robotSays = ["", "", ""];
   const done = (async () => {
     while (on) { const d = existsSync(join(w.state, "plan.json")) ? derive(planOf(w)) : null, a = d ? await w.chain.conn.getMultipleAccountsInfo([d.A.set, d.A.feed]).catch(() => []) : []; if (a[1]?.data.length && a[1].data.readUInt32LE(0) !== 0) break; await sleep(1000); } if (!on) return;
-    const text = robotsFile(w), s = JSON.parse(text), file = put(join(dir, "settings.json"), text); out = await services(w);
+    const text = readFileSync(join(w.state, "robots.settings.json"), "utf8"), s = JSON.parse(text), file = put(join(dir, "settings.json"), text); out = await services(w);
     const yes = put(join(dir, "approval.json"), { v: 1, approves: "percolator SOL price robot", cluster: s.cluster, settingsSha256: sha256(Buffer.from(text)), robots: s.robots.map((r) => r.key), mode: "live", licensed: [], by: "the rehearsal", words: "a practice chain", date: day(-1), until: day(30) });
     for (const i of who) { const home = join(dir, s.robots[i].home), h = put(join(home, "home.json"), { v: 1, robot: s.robots[i].name, home: s.robots[i].home, keyFile: "key.json", rpc: [{ url: `${w.chain.url}/` }], poolsNode: { url: out.node }, keyFiles: { jupiter: "jupiter.key", pyth: "pyth.key" }, hosts: out.hosts, healthFile: "health.json" }); put(join(home, "key.json"), JSON.stringify([...w.pushers[i].secretKey])); put(join(home, "jupiter.key"), "PRACTICE"); put(join(home, "pyth.key"), "PRACTICE");
       runs.push((async () => { while (on) { await new Promise((end) => { const c = spawn(process.execPath, [join(HERE, "sol-robot-main.mjs"), "--settings", file, "--approval", yes, "--home", h, "--live"], { cwd: join(HERE, ".."), env: { PATH: process.env.PATH ?? "" } }); kids.add(c); everyRobot.add(c); for (const o of [c.stdout, c.stderr]) o.on("data", (x) => { w.robotSays[i] = (w.robotSays[i] + x).slice(-4000); }); c.on("exit", () => { kids.delete(c); everyRobot.delete(c); end(); }); }); if (on) await sleep(1000); } })()); }
   })();
   return async () => { on = false; await done; for (const c of kids) c.kill("SIGKILL"); await Promise.all(runs); out?.close(); };
+}
+/** test/finished.json: the accounts of this finished set-up, for the tests that need no chain. Public data only; of the programs only the head, their bytes are in programs/ */
+export async function keep(w, file) {
+  const d = derive(planOf(w)), list = accountsOf(d), read = async (k, head) => { const a = await w.chain.conn.getAccountInfo(k, "confirmed"); return a && { address: k.toBase58(), owner: a.owner.toBase58(), lamports: a.lamports, executable: a.executable, data: Buffer.from(head ? a.data.subarray(0, DATA_HEAD) : a.data).toString("base64"), size: a.data.length }; }, out = {};
+  for (const [n, k] of list) out[n] = await read(k, n.startsWith("d:"));
+  for (const m of ["upgrade", "admin", "guardian"]) for (let i = 1n; i < await nextIndex(w.chain, d.multisig[m]); i++) { out[`${m} tx ${i}`] = await read(S.getTransactionPda({ multisigPda: d.multisig[m], index: i })[0]); out[`${m} proposal ${i}`] = await read(S.getProposalPda({ multisigPda: d.multisig[m], transactionIndex: i })[0]); }
+  writeFileSync(file, JSON.stringify({ plan: planOf(w), accounts: out }, null, 1));
 }
 /** what the robots said last, one line each */
 export const robotsSaid = (w) => (w.robotSays ?? []).map((t) => t.trimEnd().split("\n").at(-1)?.slice(25, 260)).join(" | ");

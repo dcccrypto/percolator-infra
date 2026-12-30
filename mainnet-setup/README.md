@@ -19,10 +19,12 @@ One command makes all of it, and can be stopped anywhere and started again. **It
 - The robots that bring the price to the market (keeper) ready to start with the addresses of `sheet.json`. **A market that hears no price for about an hour can be ended by anybody, for good.**
 - Two node providers. Both have to answer `getProgramAccounts` for Squads (that is where spending limits are seen) and to give 100 accounts at a time; some free ones do neither. Three price keys and two pause keys, in their own homes; only their addresses come here.
 - `settings.json` from `settings.mainnet.example.json`.
+- **The price robots** (percolator-oracle-keeper, `src/lean/solprice`): unit and rule of the price are not typed here. `new` takes them out of the robots' own settings file, asks the robots' own program (`clients/sol-robot.mjs`, built from the commit in `clients/ROBOT.json`) whether they would run on this price set, and writes `robots.settings.json`. All three robots get that file as it is. Another file than their example: `--robots FILE`.
+- **The spread** of the pool can never be changed, and how large it has to be hangs on how late our price is. So first let the robots run dry for at least 24 hours (48 are planned), measure how many seconds their price is behind the exchanges, and write it into `priceLag`. Up to 4 s: `spreadBps` 100 or more. Above 4 s: 200 or more. Above 10 s: the script refuses. No number, no plan.
 
 ```
 npm ci
-node setup.mjs new  --settings settings.json --state ~/setup       # fresh keys and the plan. Prints the plan's hash
+node setup.mjs new  --settings settings.json --state ~/setup       # fresh keys, the plan, the robots' settings. Prints the plan's hash
 node setup.mjs cost --state ~/setup --node URL1 --node URL2        # what it costs
 node setup.mjs run  --state ~/setup --node URL1 --node URL2 --key setup-key.json --approval approval.json
 node setup.mjs look --state ~/setup --node URL1 --node URL2 --plan HASH    # each signer, on their own computer, before signing
@@ -54,6 +56,8 @@ A file by the owner of the project, for one plan, one chain and **one day** (UTC
 | `REFUSED (wrong-root)` | a role or a number that stays for ever is not the plan's. Send nothing more, sign nothing more |
 | `REFUSED (signed-waiting)`, `(spending-limit)` | something in a multisig lets one person act with fewer signatures than planned: it is signed, half signed or half done. The signers execute, reject or cancel it, then run again |
 | `REFUSED (no-helper)` | the set-up key is not in the admin multisig, for example because a signer executed its leaving too early. The signers add it again (propose and execute, no vote), run again, sign that one proposal once more |
+| `REFUSED (robots-refuse)` | the price robots would not run on this price set, or their file is for another one. The text is the robots' own |
+| `REFUSED (no-measurement)`, `(spread-too-small)`, `(price-too-late)` | see "The spread" above |
 | `REFUSED (cap-lowered)` | somebody lowered the price's cap before the market was made. The admin multisig raises it again, which waits a day |
 | `REFUSED (no-history)` | neither node keeps the set-up key's old transactions. Take one that does |
 | `REFUSED (node-cannot)` | it names the node that does not answer `getProgramAccounts`. Take another provider in its place |
@@ -69,10 +73,12 @@ Stopped for good before the hand-over: the programs still belong to the set-up k
 - The market's own cap (about 180 USD a side) can never be changed; the price's cap can: down at once, up after a day. It starts at 40.
 - A fix later: put the file into an upload account that belongs to the upgrade multisig's vault, propose, sign, wait 24 h, execute. **More than 10,240 bytes longer does not fit through a multisig:** first anybody sends `ExtendProgram` for the missing bytes in a transaction of its own, then the upgrade.
 - Pyth's program is named in the roots, and no Pyth feed is let in. Left out, it could never be added.
+- The SOL robot refuses devnet by its own rule, so this set-up gets no price there: try it on a local chain.
+- `clients/sol-robot.mjs`, its example settings and `rehearse/sol-robot-*.mjs` are built from percolator-oracle-keeper at the commit in `clients/ROBOT.json` (`clients/build-robot.sh`); GitHub builds them again and compares.
 - `clients/lean-clients.mjs` is built from percolator-lean at the commit in `clients/SOURCE.json` (`clients/build.sh`).
 
 ## Rehearsal
-A local chain with mainnet's version, feature set, rent, Squads program and USDC. The last log is `rehearse/REHEARSAL.txt`; GitHub runs it again for every change here (`.github/workflows/mainnet-setup.yml`). `npm test` needs no chain. `test/ROWS.md` names for each check what makes it red, and the bytes that no check reads.
+A local chain with mainnet's version, feature set, rent, Squads program and USDC. The price comes from three processes of the real robot; only the exchanges and pools that it asks are played. The last log is `rehearse/REHEARSAL.txt`; GitHub runs it again for every change here (`.github/workflows/mainnet-setup.yml`). `npm test` needs no chain. `test/ROWS.md` names for each check what makes it red, and the bytes that no check reads.
 ```
 SOLANA=solana node rehearse/fetch-mainnet.mjs MAINNET_DIR      # once, only reads
 MAINNET=MAINNET_DIR VALIDATOR=solana-test-validator node rehearse/rehearse.mjs OUT [part ...]

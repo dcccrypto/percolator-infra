@@ -12,9 +12,10 @@
     "pausers": ["PUT", "PUT"],
     "pushers": ["PUT: price key, home 1", "PUT: price key, home 2", "PUT: price key, home 3"]
   },
-  "pushSet": { "k": 2, "maxAgeSlots": 75, "maxAgeSecs": 30, "maxFutureSecs": 10, "bandBps": 50, "confCapBps": 50, "addDelaySlots": 216000 },
-  "feed": { "policyHash": "PUT: 64 hex signs from the price robots' settings", "unitExp": 0, "minUsd": 40, "maxUsd": 90, "capUsd": 200, "capNowUsd": 40 },
+  "pushSet": { "k": 2, "maxAgeSlots": 75, "maxAgeSecs": 30, "maxFutureSecs": 10, "bandBps": 100, "confCapBps": 100, "addDelaySlots": 216000 },
+  "feed": { "minUsd": 40, "maxUsd": 90, "capUsd": 200, "capNowUsd": 40 },
   "money": { "poolUsd": 130, "bufferUsd": 50, "seatUsd": 20 },
+  "priceLag": { "seconds": "PUT: measured, how long the robots' price runs behind the exchanges", "hours": "PUT: for how many hours, at least 24", "day": "PUT: last day of it, as 2027-01-31", "how": "PUT: who measured, with what, where the numbers lie" },
   "spreadBps": 100,
   "microLamports": 20000
 }

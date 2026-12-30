@@ -8,6 +8,18 @@ concurrency:
   group: mainnet-setup-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  robot:
+    # the robot's code in this folder is what its repository has at the commit in clients/ROBOT.json
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - working-directory: mainnet-setup
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          commit=$(node -p "JSON.parse(require('fs').readFileSync('clients/ROBOT.json')).commit")
+          git init -q /tmp/robot && git -C /tmp/robot fetch -q --depth 1 https://github.com/dcccrypto/percolator-oracle-keeper.git "$commit" && git -C /tmp/robot checkout -q FETCH_HEAD
+          clients/build-robot.sh /tmp/robot --check
   rehearse:
     strategy:
       fail-fast: false
