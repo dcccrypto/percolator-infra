@@ -1,0 +1,8 @@
+{
+  "name": "order-relay",
+  "private": true,
+  "type": "module",
+  "description": "shim.mjs: what the Mac's three order servers and the orders feed ask the chain through (launchd com.percolator.livetest-shim). The versions it runs with.",
+  "scripts": { "test": "node --test --test-timeout=60000" },
+  "dependencies": { "bs58": "4.0.1", "ws": "7.5.16" }
+}
