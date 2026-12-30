@@ -150,7 +150,7 @@ MUTANTS = [
     ("the outsider signs", T, '...(kind === "saver" ? live : [])', "...live"),
     ("a saver with one node", T, 'if (free.length + (keyedUrl ? 1 : 0) < (kind === "saver" ? 3 : 2))', "if (false)"),
     ("the saver's keyed url as a plain setting", T, "...(keyedUrl ? { LEAN_RPC_URL_SECRET_FILE: keyedUrl } : { LEAN_RPC_URL: first })", '...(keyedUrl ? { LEAN_RPC_URL: env[`${proc.toUpperCase()}_RPC_URL`] } : { LEAN_RPC_URL: first })'),
-    ("a saver that does not look is never restarted", T, "h.health?.sinceLookMs >= 60_000", "false"),
+    ("a saver that does not look is never restarted", T, "h.health?.sinceLookMs >= stuckMs", "false"),
     ("the saver runs although not asked for", T, 'const keeperKind = env.KEEPER?.trim() || "launch";', 'const keeperKind = env.KEEPER?.trim() || "saver";'),
     ("the saver by default in the plan", V, 'default  = "launch"', 'default  = "saver"'),
     ("a saver with two nodes in the plan", S, 'var.keeper != "saver" || length(var.saver_nodes) + (var.saver_keyed_node ? 1 : 0) >= 3', 'var.keeper != "saver" || var.keeper == "saver"'),
