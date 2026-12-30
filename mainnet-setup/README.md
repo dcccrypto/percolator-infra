@@ -27,7 +27,7 @@ node setup.mjs run  --state ~/setup --node URL1 --node URL2 --key setup-key.json
 node setup.mjs look --state ~/setup --node URL1 --node URL2 --plan HASH    # each signer, on their own computer, before signing
 node setup.mjs verify --state ~/setup --node URL1 --node URL2      # any time after: are code, keys and limits still so? (balances are only shown)
 ```
-`~/setup` holds the keys of the fresh addresses. Keep it private until the programs are deployed: whoever knows an address before can pay to it and spoil it (then: `new` again, nothing lost). 
+`~/setup` holds the keys of the fresh addresses. Keep it private until the programs are deployed: whoever knows an address before can pay to it and spoil it (then: `new` again; what is already deployed can be closed for its rent).
 
 **For a signer:** a copy of this folder and of `plan.json`, your own two nodes, and the plan's hash **from the approval, not from the computer that runs the set-up**. `look` first checks code, upgrade key, multisigs and permanent roles, then names each open proposal. Sign only what it calls `IS`. Approve only: the script executes.
 
