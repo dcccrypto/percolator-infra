@@ -2,9 +2,11 @@
 // No secret: public names, public addresses, a public node. Exit 1 = something is wrong (GitHub mails a failed scheduled run).
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { judgeQuiet, lastSeen, parseKeepers } from "../../images/devnet-one/quiet.mjs";
 
-/** What is wrong, as lines. `seen`: servers [{url, body|error}], indexer {body|error}, limits {body|error} if there is one, wallets [{name, minSol, lamports|error}] */
-export function judge({ servers, indexer, limits, wallets }) {
+/** What is wrong, as lines. `seen`: servers [{url, body|error}], indexer {body|error}, limits {body|error} if there is one, wallets [{name, minSol, lamports|error}],
+ *  keepers [{role, name, pubkey, at|error}] (at: seconds of the newest transaction) */
+export function judge({ servers, indexer, limits, wallets, keepers = [], now = Date.now() }) {
   const out = [], host = (u) => new URL(u).hostname;
   let sound = 0;
   for (const s of servers) {
@@ -24,6 +26,8 @@ export function judge({ servers, indexer, limits, wallets }) {
     if (w.lamports === undefined) out.push(`${w.name}: its balance could not be read (${w.error})`);
     else if (w.lamports < w.minSol * 1e9) out.push(`${w.name}: ${(w.lamports / 1e9).toFixed(3)} SOL, under ${w.minSol}: send devnet SOL`);
   }
+  for (const k of keepers) if (k.at === undefined) out.push(`${k.role} ${k.name}: whether it signs could not be read (${k.error})`);
+  out.push(...judgeQuiet(keepers, now / 1000));
   return out;
 }
 
@@ -43,7 +47,16 @@ export async function look(cfg) {
     });
     wallets.push({ ...w, lamports: r.body, error: r.error });
   }
-  return { servers, indexer, limits, wallets };
+  return { servers, indexer, limits, wallets, keepers: await askKeepers(cfg) };
+}
+
+export async function askKeepers(cfg) {
+  const keepers = [];
+  for (const k of parseKeepers(cfg.keepers)) {
+    const r = await tried(() => lastSeen(cfg.rpc, k.pubkey));
+    keepers.push({ ...k, at: r.error === undefined ? r.body : undefined, error: r.error });
+  }
+  return keepers;
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {

@@ -617,3 +617,90 @@ run "refuses_a_named_server_with_a_key" {
   }
   expect_failures = [var.orders_peers]
 }
+
+# ---- the helper beside the Mac's, and the alarm for a keeper that has gone quiet (both off unless asked for) ------------------------------
+run "no_helper_and_no_quiet_alarm_unless_asked" {
+  command = plan
+  variables { keeper = "saver" }
+  assert {
+    condition     = alltrue([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : !startswith(e.name, "HELPER") && e.name != "QUIET_KEEPERS"])
+    error_message = "nothing changes for a task without them"
+  }
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.quiet) == 0 && length(aws_cloudwatch_log_metric_filter.quiet) == 0 && alltrue([for s in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].secrets : s.name != "HELPER_KEYPAIR"])
+    error_message = "no alarm and no parameter for them"
+  }
+}
+run "a_helper_has_its_own_parameter_and_starts_dry" {
+  command = plan
+  variables {
+    keeper        = "saver"
+    helper        = true
+    helper_pubkey = "7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2"
+    quiet_keepers = "saver:mac=HzXi7byo6QtTGPcf4bHCb6qaP5GiVfm5sanKxCcRf912"
+  }
+  assert {
+    condition     = contains([for s in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].secrets : "${s.name}=${s.valueFrom}"], "HELPER_KEYPAIR=arn:aws:ssm:eu-west-2:000000000000:parameter/percolator-devnet/helper-keypair")
+    error_message = "the helper's key from its own parameter"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "HELPER_LIVE"]) == "off"
+    error_message = "a helper signs only when helper_live says so"
+  }
+  assert {
+    condition     = strcontains(one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "KEEPER_KEYS"]), "7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2")
+    error_message = "the outsider watches the helper's SOL too"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "QUIET_KEEPERS"]) == "saver:mac=HzXi7byo6QtTGPcf4bHCb6qaP5GiVfm5sanKxCcRf912,saver:aws=E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd"
+    error_message = "the signing AWS saver is watched too, a dry helper is not"
+  }
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.quiet) == 1 && aws_cloudwatch_metric_alarm.quiet[0].metric_name == "quiet_keepers" && aws_cloudwatch_log_metric_filter.quiet[0].pattern == "\"KEEPER-QUIET\""
+    error_message = "a quiet keeper reaches the alarm mail"
+  }
+}
+run "refuses_the_savers_key_for_the_helper" {
+  command = plan
+  variables {
+    keeper        = "saver"
+    helper        = true
+    helper_pubkey = "E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd"
+  }
+  expect_failures = [terraform_data.helper_ready]
+}
+run "refuses_a_mac_key_for_the_helper" {
+  command = plan
+  variables {
+    keeper        = "saver"
+    helper        = true
+    helper_pubkey = "CaRitkB3TRkZJoPuRbSYm5ChqBriDU1W3pqXBXwBnpBd"
+  }
+  expect_failures = [terraform_data.helper_ready]
+}
+run "refuses_the_macs_helper_key_for_the_helper" {
+  command = plan
+  variables {
+    keeper        = "saver"
+    helper        = true
+    watch_pubkeys = ["4ztqXPi1cURA2EoK7LJpjE88m236kxynLDvkRxRXGjcU"]
+    helper_pubkey = "4ztqXPi1cURA2EoK7LJpjE88m236kxynLDvkRxRXGjcU"
+  }
+  expect_failures = [terraform_data.helper_ready]
+}
+run "refuses_a_helper_beside_the_launch_keeper" {
+  command = plan
+  variables {
+    helper        = true
+    helper_pubkey = "7Np41oeYqPefeNQEHSv1UDhYrehxin3NStELsSKCT4K2"
+  }
+  expect_failures = [terraform_data.helper_ready]
+}
+run "refuses_to_watch_one_keeper_twice" {
+  command = plan
+  variables {
+    keeper        = "saver"
+    quiet_keepers = "saver:mac=E5W7TWXFGL32ZryuJNEGCa4bEb4LyhtN2ouQ8s4kQ8hd"
+  }
+  expect_failures = [terraform_data.ready]
+}

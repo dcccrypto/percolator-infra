@@ -24,6 +24,7 @@ locals {
     var.longtail_pushers ? { PUSHFEED_KEYPAIR = "pushfeed-keypair" } : {},
     var.limits_store ? { LIMITS_TOKEN = "limits-token" } : {},
     var.keeper == "saver" && var.saver_keyed_node ? { SAVER_RPC_URL = "saver-rpc-url" } : {},
+    var.helper ? { HELPER_KEYPAIR = "helper-keypair" } : {},
   )
   secret_arns = { for k, n in local.secret_names : k => "arn:aws:ssm:${local.region}:${var.account_id}:parameter/${local.prefix}/${n}" }
 
@@ -56,9 +57,27 @@ locals {
       KEEPER         = "saver"
       SAVER_NODES    = join(",", var.saver_nodes)
       OUTSIDER_NODES = join(",", var.outsider_nodes)
-      KEEPER_KEYS    = join(",", concat([var.keeper_pubkey], var.watch_pubkeys))
+      KEEPER_KEYS    = join(",", concat([var.keeper_pubkey], var.watch_pubkeys, var.helper ? [var.helper_pubkey] : []))
+    } : {},
+    var.helper ? {
+      HELPER             = "on"
+      HELPER_LIVE        = var.helper_live ? "on" : "off"
+      HELPER_PUBKEY      = var.helper_pubkey
+      HELPER_NODES       = join(",", var.helper_nodes)
+      HELPER_RPC_PER_MIN = tostring(var.helper_rpc_per_min)
+    } : {},
+    local.quiet_on ? {
+      QUIET_KEEPERS = join(",", concat(
+        [var.quiet_keepers],
+        var.keeper == "saver" && var.live ? ["saver:aws=${var.keeper_pubkey}"] : [],
+        var.helper && var.live && var.helper_live ? ["helper:aws=${var.helper_pubkey}"] : [],
+      ))
     } : {},
   )
+  # a dry keeper signs nothing and would always be quiet: the AWS ones are watched only while they sign
+  quiet_on      = var.quiet_keepers != ""
+  quiet_named   = [for x in split(",", var.quiet_keepers) : try(split("=", x)[1], "") if x != ""]
+  quiet_doubled = length(distinct(local.quiet_named)) != length(local.quiet_named) || contains(local.quiet_named, var.keeper_pubkey) || (var.helper && contains(local.quiet_named, var.helper_pubkey))
 
   # everything Docker grants by default, except what the supervisor needs to give each process its own user and files (it keeps
   # CHOWN, DAC_OVERRIDE, FOWNER, SETUID, SETGID, KILL; a process loses all of them when it changes user). images/devnet-one/smoke.sh drops the same.
@@ -131,8 +150,30 @@ resource "terraform_data" "ready" {
       error_message = "long-tail pushers need a manifest that names the push_feed program and their own key."
     }
     precondition {
+      condition     = !local.quiet_doubled
+      error_message = "quiet_keepers names each keeper ELSEWHERE once: this task's saver and helper are added by themselves."
+    }
+    precondition {
       condition     = !var.limits_store || var.tunnel
       error_message = "the limit store is reached through the tunnel: tunnel = true."
+    }
+  }
+}
+
+# the helper has a key of its own: not the saver's, not one of the Mac's (the other keepers' are in watch_pubkeys), no admin, pusher or price key
+resource "terraform_data" "helper_ready" {
+  count = var.helper ? 1 : 0
+  input = var.helper_pubkey
+  lifecycle {
+    precondition {
+      condition     = var.keeper == "saver"
+      error_message = "the helper goes with keeper = \"saver\"."
+    }
+    precondition {
+      condition = can(regex(local.address, var.helper_pubkey)) && !contains(concat(
+        [var.keeper_pubkey], var.mac_pubkeys, var.watch_pubkeys, var.set_pubkeys, var.push_admin_pubkeys, local.admin_keys, compact([var.pusher_pubkey, var.pushfeed_pubkey]),
+      ), var.helper_pubkey)
+      error_message = "the helper needs its own new key (public address in devnet.tfvars): not the saver's, not a Mac key, no admin, pusher or price key."
     }
   }
 }
@@ -281,7 +322,7 @@ resource "aws_ecs_service" "stack" {
     security_groups  = [aws_security_group.task.id]
     assign_public_ip = true
   }
-  depends_on = [terraform_data.ready, aws_iam_role_policy.exec, aws_iam_role_policy.task, aws_s3_bucket_public_access_block.indexer, aws_s3_bucket_versioning.indexer,
+  depends_on = [terraform_data.ready, terraform_data.helper_ready, aws_iam_role_policy.exec, aws_iam_role_policy.task, aws_s3_bucket_public_access_block.indexer, aws_s3_bucket_versioning.indexer,
   aws_route_table_association.public, aws_vpc_security_group_egress_rule.task]
 }
 
@@ -378,6 +419,33 @@ resource "aws_cloudwatch_metric_alarm" "process" {
   threshold           = 1
   treat_missing_data  = "notBreaching"
   alarm_actions       = [aws_sns_topic.alerts.arn]
+}
+# two keepers of a kind cover each other, so a dead one shows nowhere: the task asks the chain and says which one has not signed (quiet.mjs)
+resource "aws_cloudwatch_log_metric_filter" "quiet" {
+  count          = local.quiet_on ? 1 : 0
+  name           = "${local.prefix}-keeper-quiet"
+  log_group_name = aws_cloudwatch_log_group.stack.name
+  pattern        = "\"KEEPER-QUIET\""
+  metric_transformation {
+    name      = "quiet_keepers"
+    namespace = local.prefix
+    value     = "1"
+  }
+}
+resource "aws_cloudwatch_metric_alarm" "quiet" {
+  count               = local.quiet_on && var.run ? 1 : 0
+  alarm_name          = "${local.prefix}-keeper-quiet"
+  alarm_description   = "a keeper has stopped signing while its twin still covers it (log lines KEEPER-QUIET; aws/RUNBOOK-second-keeper.md)"
+  namespace           = local.prefix
+  metric_name         = "quiet_keepers"
+  statistic           = "Sum"
+  period              = 300
+  evaluation_periods  = 1
+  comparison_operator = "GreaterThanOrEqualToThreshold"
+  threshold           = 1
+  treat_missing_data  = "notBreaching"
+  alarm_actions       = [aws_sns_topic.alerts.arn]
+  ok_actions          = [aws_sns_topic.alerts.arn]
 }
 resource "aws_budgets_budget" "month" {
   count        = nonsensitive(var.alert_email != null) ? 1 : 0
