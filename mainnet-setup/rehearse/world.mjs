@@ -1,0 +1,103 @@
+/** A practice chain with mainnet's rules (its feature set, its Squads, its USDC), the people and robots of the set-up, and a second node that can lie. */
+import { execFile, spawn } from "node:child_process";
+import { createServer } from "node:http";
+import { mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import { createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction } from "@solana/spl-token";
+import * as C from "../clients/lean-clients.mjs";
+import { GENESIS, MEMO, SCHEMA, SQUADS, derive, vaultOf } from "../lib/plan.mjs";
+import { MAY, squads as S } from "../lib/squads.mjs";
+
+export const HERE = dirname(fileURLToPath(import.meta.url)), SETUP = join(HERE, "..", "setup.mjs"), USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+export const save = (f, k) => { writeFileSync(f, JSON.stringify([...k.secretKey]), { mode: 0o600 }); return f; };
+const U = 1_000_000n;
+
+export async function startChain(dir, { port = 18899, from = process.env.MAINNET } = {}) {
+  const facts = JSON.parse(readFileSync(join(from, "facts.json")));
+  mkdirSync(dir, { recursive: true }); const bank = Keypair.generate(), usdc = Keypair.generate().publicKey, b = Buffer.alloc(165);
+  new PublicKey(USDC).toBuffer().copy(b, 0); bank.publicKey.toBuffer().copy(b, 32); b.writeBigUInt64LE(100_000n * U, 64); b[108] = 1;
+  writeFileSync(join(dir, "bank-usdc.json"), JSON.stringify({ pubkey: usdc.toBase58(), account: { lamports: 2_039_280, data: [b.toString("base64"), "base64"], owner: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", executable: false, rentEpoch: 0, space: 165 } }));
+  // mainnet's rent came down by switches that work only at the start of an epoch: here they wait from the beginning, and the first epoch is short
+  const waiting = ["rent6iVy6PDoViPBeJ6k5EJQrkj62h7DPyLbWGHwjrC", "4a6f7o7iTcA8hRDCrPLkSatnt5Ykxiu36wo5p1Tt12wC", "61BtM7BkDEE8Yq5fskEVAQT9mYA8qCejJWoLe5apqg81", "rntCigrTppP5JdZz7K8TyN9sMzLdAcXp8SejYpVpX6D"].flatMap((id) => { const f = join(dir, `${id}.json`); writeFileSync(f, JSON.stringify({ pubkey: id, account: { lamports: 1_000_000, data: [Buffer.alloc(9).toString("base64"), "base64"], owner: "Feature111111111111111111111111111111111111", executable: false, rentEpoch: 0, space: 9 } })); return ["--deactivate-feature", id, "--account", id, f]; });
+  const config = PublicKey.findProgramAddressSync([Buffer.from("multisig"), Buffer.from("program_config")], SQUADS)[0].toBase58(), log = openSync(join(dir, "validator.log"), "w");
+  const child = spawn(process.env.VALIDATOR ?? "solana-test-validator", ["--ledger", join(dir, "ledger"), "--reset", "--quiet", "--bind-address", "127.0.0.1", "--rpc-port", `${port}`, "--faucet-port", `${port + 5}`, "--gossip-port", `${port + 6}`, "--dynamic-port-range", `${port + 10}-${port + 40}`,
+    "--mint", bank.publicKey.toBase58(), "--limit-blockstore-size", "50000", ...facts.inactive.flatMap((f) => ["--deactivate-feature", f.id]), ...waiting, "--slots-per-epoch", "64", "--upgradeable-program", SQUADS.toBase58(), join(from, "squads.so"), "none", "--account", config, join(from, "squads-config.json"), "--account", USDC, join(from, "usdc.json"), "--account", usdc.toBase58(), join(dir, "bank-usdc.json")], { stdio: ["ignore", log, log] });
+  const url = `http://127.0.0.1:${port}`, conn = new Connection(url, "confirmed"); let dead = false; child.on("exit", () => { dead = true; });
+  for (let n = 0; n < 160; n++) { if (dead) throw new Error(`the validator stopped: ${readFileSync(join(dir, "validator.log"), "utf8").slice(-600)}`); try { if ((await conn.getSlot("finalized")) > 0) break; } catch { /* not yet */ } await sleep(500); }
+  for (let n = 0; (await conn.getMinimumBalanceForRentExemption(1000)) !== facts.rentOf1000; n++) { if (n > 200) throw new Error(`rent of 1000 bytes: ${await conn.getMinimumBalanceForRentExemption(1000)} here, ${facts.rentOf1000} on mainnet`); await sleep(300); }
+  return { dir, facts, url, conn, bank, usdc, genesis: await conn.getGenesisHash(), stop: () => new Promise((r) => { if (dead) return r(); child.on("exit", r); child.kill("SIGINT"); setTimeout(() => child.kill("SIGKILL"), 8000); }) };
+}
+export async function send(chain, ixs, signers, { payer = chain.bank, cu = 1_000_000 } = {}) {
+  const { blockhash } = await chain.conn.getLatestBlockhash("confirmed"), tx = new VersionedTransaction(new TransactionMessage({ payerKey: payer.publicKey, recentBlockhash: blockhash, instructions: [ComputeBudgetProgram.setComputeUnitLimit({ units: cu }), ...ixs] }).compileToV0Message());
+  tx.sign([...new Map([payer, ...signers].map((k) => [k.publicKey.toBase58(), k])).values()]); const sig = await chain.conn.sendTransaction(tx, { skipPreflight: false, preflightCommitment: "confirmed", maxRetries: 5 });
+  for (let n = 0; n < 200; n++) { const s = (await chain.conn.getSignatureStatuses([sig])).value[0]; if (s?.err) throw new Error(JSON.stringify(s.err)); if (s && s.confirmationStatus !== "processed") return sig; await sleep(200); } throw new Error("did not land");
+}
+export const tries = async (f) => { try { await f(); return "LANDED"; } catch (e) { const l = (e.logs ?? e.transactionLogs ?? []).join(" "), t = `${e.message} ${l}`; return (t.match(/custom program error: (0x[0-9a-f]+)/)?.[1] && `error ${parseInt(t.match(/custom program error: (0x[0-9a-f]+)/)[1], 16)}`) ?? t.replace(/\s+/g, " ").slice(0, 160); } };
+
+export async function makeMultisig(chain, { voters, threshold, timeLock = 0, helper, sign = true, signWait = true }) {
+  const key = Keypair.generate(), ms = S.getMultisigPda({ createKey: key.publicKey })[0], cfg = S.getProgramConfigPda({})[0], pc = S.accounts.ProgramConfig.fromAccountInfo(await chain.conn.getAccountInfo(cfg))[0];
+  const members = [...voters.map((k) => ({ key: k.publicKey, permissions: S.types.Permissions.all() })), ...(helper ? [{ key: helper, permissions: { mask: MAY.initiate | MAY.execute } }] : [])];
+  await send(chain, [S.instructions.multisigCreateV2({ treasury: pc.treasury, createKey: key.publicKey, creator: chain.bank.publicKey, multisigPda: ms, configAuthority: null, threshold, members, timeLock, rentCollector: null })], [key]);
+  if (sign) { // the signers try it once, as they have to on mainnet
+    const v = vaultOf(ms), [a] = voters; await send(chain, [SystemProgram.transfer({ fromPubkey: chain.bank.publicKey, toPubkey: v, lamports: 2_000_000 })], []);
+    const i = await proposeIxs(chain, ms, a, [SystemProgram.transfer({ fromPubkey: v, toPubkey: chain.bank.publicKey, lamports: 1_000_000 })]); for (const k of voters.slice(0, threshold)) await vote(chain, ms, i, k); if (signWait) await sleep(timeLock * 1000 + 1500); await execute(chain, ms, i, a);
+  }
+  return ms;
+}
+export async function nextIndex(chain, ms) { return BigInt(S.accounts.Multisig.fromAccountInfo(await chain.conn.getAccountInfo(ms, "confirmed"))[0].transactionIndex.toString()) + 1n; }
+export async function proposeIxs(chain, ms, by, ixs) { const i = await nextIndex(chain, ms), v = vaultOf(ms); await send(chain, [S.instructions.vaultTransactionCreate({ multisigPda: ms, transactionIndex: i, creator: by.publicKey, rentPayer: chain.bank.publicKey, vaultIndex: 0, ephemeralSigners: 0, transactionMessage: new TransactionMessage({ payerKey: v, recentBlockhash: PublicKey.default.toBase58(), instructions: ixs }) }), S.instructions.proposalCreate({ multisigPda: ms, creator: by.publicKey, rentPayer: chain.bank.publicKey, transactionIndex: i })], [by]); return i; }
+export const vote = (chain, ms, i, by, yes = true) => send(chain, [S.instructions[yes ? "proposalApprove" : "proposalReject"]({ multisigPda: ms, transactionIndex: BigInt(i), member: by.publicKey })], [by]);
+export const execute = async (chain, ms, i, by, signers = []) => send(chain, [(await S.instructions.vaultTransactionExecute({ connection: chain.conn, multisigPda: ms, transactionIndex: BigInt(i), member: by.publicKey })).instruction], [by, ...signers]);
+/** all of it by the multisig: propose, sign, wait, do */
+export async function through(chain, ms, voters, threshold, ixs, { wait = 0, signers = [] } = {}) { const i = await proposeIxs(chain, ms, voters[0], ixs); for (const k of voters.slice(0, threshold)) await vote(chain, ms, i, k); if (wait) await sleep(wait * 1000 + 1500); await execute(chain, ms, i, voters[0], signers); }
+
+/** people, keys and settings of one set-up; the multisigs are made and have signed once */
+export async function makeWorld(chain, dir, { solUsd = 60.3, sol = 4, edit = (s) => s, upgradeWait = 12, multisigs = null, microLamports = 0 } = {}) {
+  mkdirSync(dir, { recursive: true }); const gen = (n) => Array.from({ length: n }, () => Keypair.generate()), voters = gen(3), pushers = gen(3), pausers = gen(2), setup = Keypair.generate();
+  await send(chain, [SystemProgram.transfer({ fromPubkey: chain.bank.publicKey, toPubkey: setup.publicKey, lamports: Math.round(sol * 1e9) }), ...[...pushers, ...pausers, ...voters].map((k) => SystemProgram.transfer({ fromPubkey: chain.bank.publicKey, toPubkey: k.publicKey, lamports: 1e9 }))], []);
+  const ms = multisigs ?? Object.fromEntries(await Promise.all([["upgrade", { threshold: 2, timeLock: upgradeWait }], ["admin", { threshold: 2, helper: setup.publicKey }], ["guardian", { threshold: 1 }]].map(async ([n, o]) => [n, await makeMultisig(chain, { voters, ...o })])));
+  const v = voters.map((k) => k.publicKey.toBase58()), settings = edit({ schema: SCHEMA, genesis: chain.genesis, setupKey: setup.publicKey.toBase58(), mint: USDC, adapterStandIn: MEMO, pyth: { push: "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT", receiver: "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ" },
+    roles: { upgrade: { multisig: ms.upgrade.toBase58(), threshold: 2, timeLockSeconds: upgradeWait, voters: v }, admin: { multisig: ms.admin.toBase58(), threshold: 2, timeLockSeconds: 0, voters: v }, guardian: { multisig: ms.guardian.toBase58(), threshold: 1, timeLockSeconds: 0, voters: v }, pausers: pausers.map((k) => k.publicKey.toBase58()), pushers: pushers.map((k) => k.publicKey.toBase58()) },
+    pushSet: { k: 2, maxAgeSlots: 75, maxAgeSecs: 30, maxFutureSecs: 10, bandBps: 50, confCapBps: 50, addDelaySlots: 216_000 }, feed: { policyHash: "07".repeat(32), unitExp: 0, minUsd: 40, maxUsd: 90, capUsd: 200, capNowUsd: 40 }, money: { poolUsd: 130, bufferUsd: 50, seatUsd: 20 }, spreadBps: 100, microLamports });
+  writeFileSync(join(dir, "settings.json"), JSON.stringify(settings, null, 2)); const key = save(join(dir, "setup-key.json"), setup), state = join(dir, "state");
+  return { chain, dir, state, key, setup, voters, pushers, pausers, ms, settings, solUsd, out: [] };
+}
+export const planOf = (w) => JSON.parse(readFileSync(join(w.state, "plan.json"), "utf8"));
+/** runs setup.mjs as a person would; returns its exit code and words */
+export const cli = (w, args, { env = {}, kill = false, seconds = 400 } = {}) => new Promise((r) => { const t0 = Date.now(), c = execFile(process.execPath, [...(kill ? ["--import", join(HERE, "kill-hook.mjs")] : []), SETUP, ...args], { env: { ...process.env, ...env }, timeout: seconds * 1000, maxBuffer: 1e8 }, (e, so, se) => { const text = `${so}${se}`.split("\n").filter((l) => l && !l.startsWith("bigint:") && !/trace-warnings|Warning:/.test(l)).join("\n"); r({ code: c.exitCode, signal: c.signalCode, text, seconds: (Date.now() - t0) / 1000, last: text.trimEnd().split("\n").at(-1) ?? "" }); }); w.child = c; });
+export const newPlan = (w) => cli(w, ["new", "--settings", join(w.dir, "settings.json"), "--state", w.state]);
+export const runArgs = (w, o = {}) => ["run", "--state", o.state ?? w.state, "--node", o.a ?? w.chain.url, "--node", o.b ?? w.nodeB ?? w.chain.url, "--key", o.key ?? w.key, "--programs", o.programs ?? w.programs ?? process.env.PROGRAMS, "--minutes", `${o.minutes ?? 3}`, ...(o.more ?? [])];
+export async function payUsdc(w, usdAmount) { const d = derive(planOf(w)); await send(w.chain, [createTransferInstruction(w.chain.usdc, d.money, w.chain.bank.publicKey, BigInt(Math.round(usdAmount * 1e6)))], []); }
+
+/** as soon as the vault's USDC account is there (the set-up makes it) */
+export const payUsdcAt = async (w, usdAmount) => { const d = derive(planOf(w)); await send(w.chain, [createAssociatedTokenAccountIdempotentInstruction(w.chain.bank.publicKey, d.money, d.vaults.admin, d.mint)], []); await payUsdc(w, usdAmount); };
+/** without the compute budget in front: the signed order has to be the first instruction */
+export async function sendRaw(chain, ixs, signers, payer) { const { blockhash } = await chain.conn.getLatestBlockhash("confirmed"), tx = new VersionedTransaction(new TransactionMessage({ payerKey: payer.publicKey, recentBlockhash: blockhash, instructions: ixs }).compileToV0Message()); tx.sign(signers); const sig = await chain.conn.sendTransaction(tx, { preflightCommitment: "confirmed" });
+  for (let n = 0; n < 200; n++) { const s = (await chain.conn.getSignatureStatuses([sig])).value[0]; if (s?.err) throw new Error(JSON.stringify(s.err)); if (s && s.confirmationStatus !== "processed") return sig; await sleep(200); } throw new Error("did not land"); }
+/** what the network took in fees from the set-up key: every transaction it paid for, read from the chain */
+export async function feesOf(chain, w) { let sum = 0, before; for (;;) { const l = await chain.conn.getSignaturesForAddress(w.setup.publicKey, { before, limit: 1000 }, "confirmed"); for (let i = 0; i < l.length; i += 100) for (const t of await chain.conn.getTransactions(l.slice(i, i + 100).map((x) => x.signature), { maxSupportedTransactionVersion: 0, commitment: "confirmed" })) if (t && t.transaction.message.staticAccountKeys[0].equals(w.setup.publicKey)) sum += t.meta.fee; if (l.length < 1000) return sum; before = l.at(-1).signature; } }
+/** the three price robots: each posts every second and a half, once its set is there */
+export function robots(w, { who = [0, 1, 2] } = {}) {
+  let on = true; const done = (async () => { while (on) { try { const plan = planOf(w), d = derive(plan), a = await w.chain.conn.getMultipleAccountsInfo([d.A.set, d.A.feed]); if (a[1] && a[1].data.readUInt32LE(0) !== 0) { const t = BigInt(Math.floor(Date.now() / 1000)), h = Buffer.from(plan.feed.policyHash, "hex");
+    const slot = await w.chain.conn.getSlot("processed"), ts = BigInt((await w.chain.conn.getBlockTime(slot).catch(() => null)) ?? Number(t)); await Promise.all(who.map((i) => send(w.chain, [C.pushfeed.post(d.P.push_feed, { pusher: w.pushers[i].publicKey, set: d.A.set, keyIdx: i, entries: [{ feed: d.A.feed, price: BigInt(Math.round(w.solUsd * 1e6)) + BigInt(i * 1000), conf: 10_000n, pubTime: ts, policyTag: C.pushfeed.policyTagOf(h) }] })], [w.pushers[i]], { payer: w.pushers[i], cu: 200_000 }).catch((e) => { w.robotError = e.message; }))); } } catch (e) { w.robotError = e.message; } await sleep(1500); } })();
+  return async () => { on = false; await done; };
+}
+/** two of three signers, who sign what is open; `yes: false` refuses it */
+export function signers(w, { yes = () => true } = {}) {
+  let on = true; const seen = new Set(); const done = (async () => { while (on) { try { const m = S.accounts.Multisig.fromAccountInfo(await w.chain.conn.getAccountInfo(w.ms.admin, "confirmed"))[0]; for (let i = 1; i <= Number(m.transactionIndex); i++) { if (seen.has(i)) continue; const a = await w.chain.conn.getAccountInfo(S.getProposalPda({ multisigPda: w.ms.admin, transactionIndex: BigInt(i) })[0], "confirmed"); if (!a) continue; const p = S.accounts.Proposal.fromAccountInfo(a)[0]; if (p.status.__kind !== "Active") { seen.add(i); continue; }
+    const ok = yes(i); for (const k of w.voters.slice(0, 2)) await vote(w.chain, w.ms.admin, i, k, ok); seen.add(i); } } catch (e) { w.signerError = e.message; } await sleep(700); } })();
+  return async () => { on = false; await done; };
+}
+/** a node of its own port that hands everything on, and can lie: `mode.now` = pass | mainnet | code | behind | down. `mode.sends` counts transactions that came through it. */
+export async function secondNode(chain, port) {
+  const mode = { now: "pass", sends: 0, program: null }, srv = createServer((q, r) => { let b = ""; q.on("data", (x) => { b += x; }); q.on("end", async () => { try {
+    if (mode.now === "down") { q.socket.destroy(); return; } const j = JSON.parse(b), one = Array.isArray(j) ? j : [j]; mode.sends += one.filter((x) => x.method === "sendTransaction").length;
+    const res = await (await fetch(chain.url, { method: "POST", headers: { "content-type": "application/json" }, body: b })).json(), list = Array.isArray(res) ? res : [res];
+    for (const x of one) { const y = list.find((z) => z.id === x.id); if (!y?.result) continue; if (mode.now === "mainnet" && x.method === "getGenesisHash") y.result = GENESIS.mainnet; if (mode.now === "behind" && x.method === "getSlot") y.result -= 1000;
+      if (mode.now === "code" && x.method === "getMultipleAccounts") x.params[0].forEach((k, i) => { const v = y.result.value[i]; if (k === mode.program && v) { const d = Buffer.from(v.data[0], "base64"); d[5000] ^= 1; v.data[0] = d.toString("base64"); } }); }
+    r.setHeader("content-type", "application/json"); r.end(JSON.stringify(res)); } catch (e) { r.statusCode = 502; r.end(e.message); } }); });
+  await new Promise((r) => srv.listen(port, "127.0.0.1", r)); return { mode, url: `http://127.0.0.1:${port}`, stop: () => new Promise((r) => { srv.closeAllConnections(); srv.close(r); }) };
+}

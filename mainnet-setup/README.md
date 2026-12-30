@@ -1,0 +1,66 @@
+# Mainnet set-up: six programs, every role, one SOL market
+
+One command makes all of it, and can be stopped anywhere and started again. **It does nothing on mainnet without an approval file that the owner wrote.** No such file is in this repository, and no script here makes one.
+
+## What it does, in this order
+1. **Six programs.** Uploads each file of `programs.json`, compares every byte, deploys. Then reads all six back from **two nodes**.
+2. **The roots.** Relay, price program, closed USDC exchange, launcher. Registrar, price admin, guardian and owner can never be changed later, so their first transaction already names the multisigs.
+3. **The programs' own upgrade key goes to the upgrade multisig**, before any money comes in. The roots have to be signed with this key, so it can not go earlier.
+4. **The price.** The signers approve the three price keys and the SOL price. The robots start; it goes on when all three post, two agree, and the price is inside the plan's limits.
+5. **The market.** The signers approve the market with its loss buffer (50 USDC), the pool (130) and our own seat (20), and the cap for now. They come once for all of these.
+6. **The set-up key leaves** the admin multisig (signers again), everything is read back from both nodes, and `SHEET.md` lists every address, role and check.
+
+## Before the day
+- Three Squads multisigs with the same three signers: **upgrade** 2 of 3, waits 24 h; **admin** 2 of 3, no wait; **guardian** 1 of 3, no wait. Nobody may be able to change them alone (no config authority).
+- **Each has signed one small transaction from its vault.** The script refuses a multisig that has never signed. For the upgrade multisig that takes a day.
+- A new key for the set-up. It stands in the admin multisig with the rights to propose and to execute, **without a vote**. It belongs in nothing else.
+- Two node providers. Three price keys and two pause keys, in their own homes; only their addresses come here.
+- `settings.json` from `settings.mainnet.example.json`.
+
+```
+npm ci
+node setup.mjs new  --settings settings.json --state ~/setup       # fresh keys and the plan. Prints the plan's hash
+node setup.mjs cost --state ~/setup --node URL1 --node URL2        # what it costs
+node setup.mjs run  --state ~/setup --node URL1 --node URL2 --key setup-key.json --programs DIR --approval approval.json
+node setup.mjs look --state ~/setup --node URL1 --node URL2        # each signer, on their own computer, before signing
+node setup.mjs verify --state ~/setup --node URL1 --node URL2      # any time after: is all of it still so?
+```
+`~/setup` holds the keys of the fresh addresses. Keep it private until the programs are deployed: whoever knows an address before can pay to it and spoil it (then: `new` again, nothing lost). For a signer, copy only `plan.json`.
+
+## The approval
+A file by the owner of the project, for one plan, one chain and **one day** (UTC). A run on another day needs a new one. The script stops before it would spend more than `costSol`.
+
+| field | what |
+|---|---|
+| `approves` | `percolator set-up` |
+| `by` | who says so |
+| `chain` | the chain's genesis hash |
+| `plan` | the hash that `new` printed |
+| `date` | YYYY-MM-DD |
+| `costSol`, `costUsdc` | the most it may cost, numbers |
+
+## When it stops
+| it says | do |
+|---|---|
+| `WAITING` (exit 75) | signers, robots or money are missing. Do that, run the same command again |
+| `REFUSED (used-name)` | an address is taken. New state folder, `new`, a new approval |
+| `REFUSED (too-little-sol)` | it names what is missing. Send it, run again |
+| `REFUSED (nodes-differ)` | one node is wrong. **Do not go on** before you know which |
+| `REFUSED (signers-said-no)` | find out why; `--again NAME` asks once more |
+| killed, crashed, lost the network | run the same command again |
+
+Stopped for good before the hand-over: the programs still belong to the set-up key and can be closed for their rent.
+
+## Good to know
+- **The launcher wants an oracle adapter program**, although our market has none. The plan names SPL Memo there: a program that owns nothing and signs for nobody, so no market can ever get a price through it.
+- **The relay takes our price only if its guardian is the registrar**, so halting the market's relay takes two signatures. One signature (guardian) or one pause key pauses the price itself, which stops new positions as well.
+- The market's own cap (about 180 USD a side) can never be changed; the price's cap can: down at once, up after a day. It starts at 40.
+- Pyth's program is named in the roots, and no Pyth feed is let in. Left out, it could never be added.
+- `clients/lean-clients.mjs` is built from percolator-lean at the commit in `clients/SOURCE.json` (`clients/build.sh`).
+
+## Rehearsal
+A local chain with mainnet's feature set, Squads program and USDC, under a validator of mainnet's version. The last log is `rehearse/REHEARSAL.txt`. `npm test` needs no chain.
+```
+SOLANA=solana node rehearse/fetch-mainnet.mjs MAINNET_DIR      # once, only reads
+PROGRAMS=DIR MAINNET=MAINNET_DIR VALIDATOR=solana-test-validator node rehearse/rehearse.mjs OUT [part ...]
+```

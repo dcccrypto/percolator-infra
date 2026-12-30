@@ -1,0 +1,85 @@
+/** Two nodes, one sender, one journal. What counts is always what the chain says; the journal is for people. */
+import { appendFileSync, closeSync, fsyncSync, openSync } from "node:fs";
+import { ComputeBudgetProgram, Connection, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
+import bs58 from "bs58";
+import { Refused, hostOf, need, refuse, sleep } from "./words.mjs";
+
+/** the rehearsal hangs a kill switch on this (rehearse/kill-hook.mjs); nothing else does */
+export const point = (name) => globalThis.__setupPoint?.(name);
+
+export class Nodes {
+  constructor(urls) {
+    need(urls.length === 2, "two-nodes", "two nodes are needed: --node URL --node URL");
+    this.urls = urls; this.conns = urls.map((u) => new Connection(u, { commitment: "confirmed", confirmTransactionInitialTimeout: 90_000 })); this.a = this.conns[0]; this.b = this.conns[1];
+  }
+  name(i) { return `node ${i + 1} (${hostOf(this.urls[i])})`; }
+  async ask(i, what, f) {
+    for (let n = 0; ; n++) try { return await f(this.conns[i]); } catch (e) { if (n >= 4) refuse("node-silent", `${this.name(i)} does not answer (${what}): ${String(e.message).split("\n")[0].replaceAll(this.urls[i], "...").slice(0, 160)}`); await sleep(400 * (n + 1)); }
+  }
+  async genesis(practiceOk) {
+    const [x, y] = await Promise.all([0, 1].map((i) => this.ask(i, "which chain", (c) => c.getGenesisHash())));
+    need(x === y, "nodes-differ", `the two nodes are on different chains: ${x} and ${y}`);
+    if (!practiceOk(x)) need(new URL(this.urls[0]).hostname !== new URL(this.urls[1]).hostname, "two-nodes", "the two nodes are the same host; they must be two providers");
+    const [s, t] = await Promise.all([0, 1].map((i) => this.ask(i, "slot", (c) => c.getSlot("confirmed")))); need(Math.abs(s - t) <= 150, "node-behind", `one node is ${Math.abs(s - t)} slots behind the other`);
+    return x;
+  }
+  /** accounts as both nodes show them, final. Differs: wait for the slower one, then refuse. */
+  async both(keys, what, seconds = 60) {
+    const until = Date.now() + seconds * 1000;
+    for (;;) {
+      const [x, y] = await Promise.all([0, 1].map((i) => this.ask(i, what, (c) => c.getMultipleAccountsInfo(keys, "finalized"))));
+      const bad = keys.findIndex((_, i) => !same(x[i], y[i])); if (bad < 0) return x;
+      if (Date.now() > until) refuse("nodes-differ", `the two nodes do not show the same ${what} (${keys[bad].toBase58()}). Stop and find out which one is wrong.`);
+      await sleep(1500);
+    }
+  }
+  get(k) { return this.ask(0, "an account", (c) => c.getAccountInfo(k, "confirmed")); }
+  many(ks) { return this.ask(0, "accounts", (c) => c.getMultipleAccountsInfo(ks, "confirmed")); }
+  balance(k) { return this.ask(0, "a balance", async (c) => BigInt(await c.getBalance(k, "confirmed"))); }
+}
+/** balances may differ by a block; owner, bytes and the executable mark may not */
+const same = (x, y) => (x === null || y === null ? x === y : x.owner.equals(y.owner) && x.executable === y.executable && Buffer.compare(x.data, y.data) === 0);
+
+export class Rents {
+  constructor(nodes) { this.nodes = nodes; this.known = null; }
+  async load() { const [z, k] = await Promise.all([0, 1000].map((n) => this.nodes.ask(0, "rent", (c) => c.getMinimumBalanceForRentExemption(n)))); this.byte = (k - z) / 1000; this.known = (n) => Math.ceil(z + n * this.byte); return this; }
+  of(n) { return this.known(n); }
+}
+
+export class Sender {
+  constructor({ nodes, key, journal, microLamports, mayspend }) { Object.assign(this, { nodes, key, journal, micro: microLamports, mayspend }); this.sent = 0; this.fees = 0n; }
+  note(e) { const f = openSync(this.journal, "a", 0o600); try { appendFileSync(f, `${JSON.stringify({ at: new Date().toISOString(), ...e })}\n`); fsyncSync(f); } finally { closeSync(f); } }
+  build(ixs, signers, blockhash, cu) {
+    const budget = [ComputeBudgetProgram.setComputeUnitLimit({ units: cu }), ...(this.micro > 0 ? [ComputeBudgetProgram.setComputeUnitPrice({ microLamports: this.micro })] : [])];
+    const tx = new VersionedTransaction(new TransactionMessage({ payerKey: this.key.publicKey, recentBlockhash: blockhash, instructions: [...budget, ...ixs] }).compileToV0Message());
+    const all = new Map([this.key, ...signers].map((k) => [k.publicKey.toBase58(), k])); tx.sign([...all.values()]); return tx;
+  }
+  size(ixs, signers) { try { return this.build(ixs, signers, PublicKey.default.toBase58(), 1_400_000).serialize().length; } catch (e) { if (/overrun|too large/i.test(e.message)) return Infinity; throw e; } }
+  /** Tries it on the node first (a refusal costs nothing), then sends it until it is in or can no longer land. Every step can be run twice: what it makes can be made only once. */
+  async send(label, ixs, signers = []) {
+    const conn = this.nodes.a, { blockhash, lastValidBlockHeight } = await this.nodes.ask(0, "a blockhash", (c) => c.getLatestBlockhash("confirmed"));
+    const size = this.size(ixs, signers); need(size <= 1232, "too-large", `${label}: ${size} bytes, 1232 fit in a transaction`);
+    const sim = await this.nodes.ask(0, "a trial", (c) => c.simulateTransaction(this.build(ixs, signers, blockhash, 1_400_000), { commitment: "confirmed" }));
+    if (sim.value.err) throw new TrialFailed(label, sim.value.err, sim.value.logs ?? []);
+    const cu = Math.min(1_400_000, Math.ceil((sim.value.unitsConsumed ?? 200_000) * 1.25) + 2_000), tx = this.build(ixs, signers, blockhash, cu), sig = bs58.encode(tx.signatures[0]), raw = tx.serialize();
+    point(`before ${label}`); this.note({ step: label, sig, state: "sending" });
+    await this.nodes.ask(0, "sending", (c) => c.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 })); point(`sent ${label}`);
+    for (let n = 0; ; n++) {
+      const st = (await this.nodes.ask(0, "a signature", (c) => c.getSignatureStatuses([sig]))).value[0];
+      if (st?.err) { this.note({ step: label, sig, state: "failed", err: st.err }); throw new TrialFailed(label, st.err, []); }
+      if (st && (st.confirmationStatus === "confirmed" || st.confirmationStatus === "finalized")) break;
+      if (n % 4 === 3) { if ((await this.nodes.ask(0, "the height", (c) => c.getBlockHeight("confirmed"))) > lastValidBlockHeight) { this.note({ step: label, sig, state: "expired" }); throw new TrialFailed(label, "it did not land in time", []); }
+        conn.sendRawTransaction(raw, { skipPreflight: true, maxRetries: 0 }).catch(() => {}); }
+      await sleep(350);
+    }
+    this.sent++; this.note({ step: label, sig, state: "in" }); point(`in ${label}`); return sig;
+  }
+}
+/** A transaction that the chain refused, or that did not land. The step is looked at again and tried again. */
+export class TrialFailed extends Error { constructor(label, err, logs) { super(`${label}: refused by the chain: ${JSON.stringify(err)}${logs.length ? `\n    ${logs.filter((l) => /error|failed|insufficient|Program log/i.test(l)).slice(-4).join("\n    ")}` : ""}`); this.name = "TrialFailed"; this.err = err; this.logs = logs; } }
+export const isRefusal = (e) => e instanceof Refused;
+
+/** Makes an empty account at a key of ours. Not CreateAccount: that one fails for ever once somebody has sent a lamport to the address. */
+export const allocateAt = ({ payer, at, space, owner, need: lamports, has = 0 }) => [
+  ...(lamports > has ? [SystemProgram.transfer({ fromPubkey: payer, toPubkey: at, lamports: lamports - has })] : []),
+  SystemProgram.allocate({ accountPubkey: at, space }), SystemProgram.assign({ accountPubkey: at, programId: owner })];
