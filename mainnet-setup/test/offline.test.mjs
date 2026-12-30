@@ -53,3 +53,5 @@ test("the clients are the bytes that build.sh made", () => { const s = JSON.pars
 test("on mainnet the addresses of others are the known ones", () => {
   for (const f of [(s) => { s.mint = k(); }, (s) => { s.adapterStandIn = k(); }, (s) => { s.pyth.push = k(); }, (s) => { s.pyth.receiver = k(); }]) code("wrong-address", () => checkSettings(but(f)));
 });
+
+test("the six files that lie here are the reviewed ones", () => { assert.equal(Object.keys(readPrograms(new URL("../programs", import.meta.url).pathname, PROG)).length, 6); });

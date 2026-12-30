@@ -1,0 +1,32 @@
+name: mainnet-setup
+# The rehearsal of mainnet-setup on a chain inside the runner, with mainnet's version and settings. Reads mainnet once, sends nothing there; no key and no secret in it.
+on:
+  pull_request: { paths: [mainnet-setup/**, .github/workflows/mainnet-setup.yml] }
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency:
+  group: mainnet-setup-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  rehearse:
+    strategy:
+      fail-fast: false
+      matrix: { part: [clean roles trade fix names, gate keys nodes sol, people price stranger, clean kill-before, clean kill-sent, clean kill-in, clean kill-piece kill-step, clean kill-random] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env: { AGAVE: v4.5.2, AGAVE_SHA256: 57705a1dc97306cdf5c43026c0b4baaa99c3b4601fc07c40dd42abc0f38a3933 }
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - name: the validator, mainnet's version
+        run: |
+          curl -sSfL -o /tmp/agave.tar.bz2 https://github.com/anza-xyz/agave/releases/download/$AGAVE/solana-release-x86_64-unknown-linux-gnu.tar.bz2
+          echo "$AGAVE_SHA256  /tmp/agave.tar.bz2" | sha256sum -c
+          tar xjf /tmp/agave.tar.bz2 -C /tmp && echo /tmp/solana-release/bin >> "$GITHUB_PATH"
+      - working-directory: mainnet-setup
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          for n in 1 2 3 4 5; do node rehearse/fetch-mainnet.mjs /tmp/mainnet && break; sleep $((n * 10)); done
+          MAINNET=/tmp/mainnet ATONCE=2 node rehearse/rehearse.mjs /tmp/out ${{ matrix.part }}
+      - name: what the validator said
+        if: failure()
+        run: tail -c 3000 /tmp/out/chain/validator.log

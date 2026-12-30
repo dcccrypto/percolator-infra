@@ -21,7 +21,7 @@ const HERE = dirname(fileURLToPath(import.meta.url)), PROG = JSON.parse(readFile
 const HELP = `node setup.mjs COMMAND
   new    --settings FILE --state DIR                             fresh keys and the plan; sends nothing
   cost   --state DIR --node URL --node URL                       what is left to do and what it costs; sends nothing
-  run    --state DIR --node URL --node URL --key FILE --programs DIR [--approval FILE] [--minutes N] [--again PROPOSAL]
+  run    --state DIR --node URL --node URL --key FILE [--approval FILE] [--programs DIR] [--minutes N] [--again PROPOSAL]
   look   --state DIR --node URL --node URL --plan HASH           for signers: is each open proposal what the plan says? sends nothing
   verify --state DIR --node URL --node URL [--sheet FILE]        reads all of it back on both nodes; sends nothing
 Exit: 0 done, 1 refused, 75 waiting for a person or a robot (run the same command again), 2 a mistake in the command.`;
@@ -69,7 +69,7 @@ async function open(o, { withKey }) {
   const dir = resolve(need2(o.state, "--state")), plan = readPlan(dir), nodes = new Nodes(o.node ?? []), genesis = await nodes.genesis((g) => isPractice(g, o.node)), d = derive(plan);
   const key = withKey ? keyFile(resolve(need2(o.key, "--key")), "the set-up key") : { publicKey: d.setupKey }; need(key.publicKey.toBase58() === plan.setupKey, "wrong-key", `the set-up key file is ${key.publicKey.toBase58()}, the plan says ${plan.setupKey}`);
   const keys = withKey ? readKeys(dir, plan) : Object.fromEntries(["set", ...FRESH, ...PROGRAMS.flatMap((n) => [`program_${n}`, `buffer_${n}`])].map((n) => [n, { publicKey: d.setupKey }]));
-  const files = withKey ? readPrograms(resolve(need2(o.programs, "--programs")), PROG) : Object.fromEntries(PROGRAMS.map((n) => [n, { length: PROG[n].bytes }]));
+  const files = withKey ? readPrograms(resolve(o.programs ?? join(HERE, "programs")), PROG) : Object.fromEntries(PROGRAMS.map((n) => [n, { length: PROG[n].bytes }]));
   await nodes.startAt(d.setupKey); const rents = await new Rents(nodes).load(), sender = new Sender({ nodes, key, journal: join(dir, "journal.jsonl"), microLamports: plan.microLamports });
   const minutes = o.minutes === undefined ? 60 : Number(o.minutes); if (!(minutes >= 0)) need2(undefined, "a number after --minutes");
   const x = { nodes, sender, plan, d, keys, files, rents, log: say, minutes, again: o.again ?? [], gapMs: isPractice(genesis, o.node) ? 4 : 50 }; x.steps = buildSteps(x); return { ...x, dir, genesis, key };

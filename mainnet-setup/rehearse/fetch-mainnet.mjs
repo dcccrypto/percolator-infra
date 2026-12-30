@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { Connection, PublicKey } from "@solana/web3.js";
 import { GENESIS, SQUADS } from "../lib/plan.mjs";
-const [, , dir, url = "https://api.mainnet-beta.solana.com"] = process.argv, conn = new Connection(url, "confirmed"), USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"; mkdirSync(dir, { recursive: true });
+const [, , dir, url = "https://api.mainnet-beta.solana.com"] = process.argv, conn = new Connection(url, "confirmed") /* waits and asks again when it is told to be slower */, USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"; mkdirSync(dir, { recursive: true });
 if ((await conn.getGenesisHash()) !== GENESIS.mainnet) throw new Error("this is not mainnet");
 const features = JSON.parse(execFileSync(process.env.SOLANA ?? "solana", ["feature", "status", "--display-all", "--url", url, "--output", "json"], { maxBuffer: 1e8 })).features;
 const config = PublicKey.findProgramAddressSync([Buffer.from("multisig"), Buffer.from("program_config")], SQUADS)[0], data = PublicKey.findProgramAddressSync([SQUADS.toBuffer()], new PublicKey("BPFLoaderUpgradeab1e11111111111111111111111"))[0];

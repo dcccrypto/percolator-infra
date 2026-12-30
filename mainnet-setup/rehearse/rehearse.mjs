@@ -1,10 +1,10 @@
 /**
- * The rehearsal: node rehearse/rehearse.mjs DIR [part ...]. Needs PROGRAMS (folder of the six .so), MAINNET (folder made by fetch-mainnet.mjs) and VALIDATOR (a solana-test-validator of mainnet's version).
+ * The rehearsal: node rehearse/rehearse.mjs DIR [part ...]. Needs MAINNET (folder made by fetch-mainnet.mjs) and VALIDATOR (a solana-test-validator of mainnet's version).
  * One practice chain, a new set-up with new keys for every case. Parts that do not need each other run at the same time, at most ATONCE (2) of them.
  * A line per check; the last line counts them.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { Keypair, SystemProgram } from "@solana/web3.js";
 import { TOKEN_PROGRAM_ID, createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction, getAssociatedTokenAddressSync } from "@solana/spl-token";
@@ -14,13 +14,13 @@ import { APPROVES } from "../lib/gate.mjs";
 import { PROGRAMS, derive, planHash, sha256 } from "../lib/plan.mjs";
 import * as W from "./world.mjs";
 
-const dir = resolve(process.argv[2]), only = process.argv.slice(3), U = 1_000_000n, { sleep } = W; let good = 0; const bad = [], t0 = Date.now();
+process.env.PROGRAMS ??= join(W.HERE, "..", "programs"); const dir = resolve(process.argv[2]), only = process.argv.slice(3), U = 1_000_000n, { sleep } = W; let good = 0; const bad = [], t0 = Date.now();
 const here = new AsyncLocalStorage(), print = (s) => { console.log(s); appendFileSync(join(dir, "rehearsal.txt"), `${s}\n`); }, out = (s) => (here.getStore() ? here.getStore().lines.push(s) : print(s)), clock = () => `${((Date.now() - t0) / 1000).toFixed(0)} s`;
 const ok = (what, yes, why = "") => { if (yes) good++; else bad.push(what); out(`${yes ? "ok   " : "WRONG"} ${what}${why ? `: ${why}` : ""}`); return yes; };
 const said = (r) => r.last.replace(/^\S+\s+/, "").slice(0, 330);
 const no = (what, r, code) => ok(what, r.code === 1 && r.text.includes(`REFUSED (${code})`), said(r));
 const SOL = 1e9, sol = (x) => (Number(x) / SOL).toFixed(6);
-writeFileSync(join(dir, "rehearsal.txt"), ""); const chain = await W.startChain(join(dir, "chain")), node2 = new Proxy({}, { get: (_, k) => here.getStore().node2[k] }), balance = (k) => chain.conn.getBalance(k, "confirmed");
+mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "rehearsal.txt"), ""); const chain = await W.startChain(join(dir, "chain")), node2 = new Proxy({}, { get: (_, k) => here.getStore().node2[k] }), balance = (k) => chain.conn.getBalance(k, "confirmed");
 const world = async (name, o) => { const w = await W.makeWorld(chain, join(dir, name), o); w.nodeB = node2.url; const r = await W.newPlan(w); if (r.code !== 0) throw new Error(r.text); w.d = derive(W.planOf(w)); return w; };
 const full = async (w, o = {}) => { const r = [W.robots(w), W.signers(w, o)]; w.stop = async () => { await Promise.all(r.map((f) => f())); }; if (o.pay !== false) await W.payUsdcAt(w, 200); };
 const lookArgs = (w, hash) => ["look", "--state", w.state, "--node", chain.url, "--node", node2.url, "--plan", hash ?? planHash(W.planOf(w))];

@@ -3,7 +3,7 @@
 One command makes all of it, and can be stopped anywhere and started again. **It does nothing on mainnet without an approval file that the owner wrote.** No such file is in this repository, and no script here makes one.
 
 ## What it does, in this order
-1. **Six programs.** Uploads each file of `programs.json`, compares every byte, deploys. Then reads all six back from **two nodes**.
+1. **Six programs.** Uploads each file of `programs/` (percolator-lean `77e8b390`, hashes in `programs.json`), compares every byte, deploys. Then reads all six back from **two nodes**.
 2. **The roots.** Relay, price program, closed USDC exchange, launcher. Registrar, price admin, guardian and owner can never be changed later, so their first transaction already names the multisigs.
 3. **The programs' own upgrade key goes to the upgrade multisig**, before any money comes in. The roots have to be signed with this key, so it can not go earlier.
 4. **The price.** The signers approve the three price keys and the SOL price. The robots start; it goes on when all three post, two agree, and the price is inside the plan's limits.
@@ -23,7 +23,7 @@ One command makes all of it, and can be stopped anywhere and started again. **It
 npm ci
 node setup.mjs new  --settings settings.json --state ~/setup       # fresh keys and the plan. Prints the plan's hash
 node setup.mjs cost --state ~/setup --node URL1 --node URL2        # what it costs
-node setup.mjs run  --state ~/setup --node URL1 --node URL2 --key setup-key.json --programs DIR --approval approval.json
+node setup.mjs run  --state ~/setup --node URL1 --node URL2 --key setup-key.json --approval approval.json
 node setup.mjs look --state ~/setup --node URL1 --node URL2 --plan HASH    # each signer, on their own computer, before signing
 node setup.mjs verify --state ~/setup --node URL1 --node URL2      # any time after: are code, keys and limits still so? (balances are only shown)
 ```
@@ -66,8 +66,8 @@ Stopped for good before the hand-over: the programs still belong to the set-up k
 - `clients/lean-clients.mjs` is built from percolator-lean at the commit in `clients/SOURCE.json` (`clients/build.sh`).
 
 ## Rehearsal
-A local chain with mainnet's feature set, Squads program and USDC, under a validator of mainnet's version. The last log is `rehearse/REHEARSAL.txt`. `npm test` needs no chain.
+A local chain with mainnet's version, feature set, rent, Squads program and USDC. The last log is `rehearse/REHEARSAL.txt`; GitHub runs it again for every change here (`.github/workflows/mainnet-setup.yml`). `npm test` needs no chain.
 ```
 SOLANA=solana node rehearse/fetch-mainnet.mjs MAINNET_DIR      # once, only reads
-PROGRAMS=DIR MAINNET=MAINNET_DIR VALIDATOR=solana-test-validator node rehearse/rehearse.mjs OUT [part ...]
+MAINNET=MAINNET_DIR VALIDATOR=solana-test-validator node rehearse/rehearse.mjs OUT [part ...]
 ```
