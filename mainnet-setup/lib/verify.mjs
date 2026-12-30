@@ -22,7 +22,7 @@ export async function verify({ nodes, plan, d }, seconds = 60) {
     if (Date.now() > until) refuse("nodes-differ", `the two nodes do not show the same: ${two[0][i].group}, ${two[0][i].what}: ${two[0][i].got} and ${two[1][i].got}. Stop and find out which one is wrong.`); await sleep(1500);
   }
 }
-const accountsOf = (d) => Object.entries({ ...Object.fromEntries(PROGRAMS.flatMap((n) => [[`p:${n}`, d.P[n]], [`d:${n}`, d.programData[n]]])), relayRoot: d.relayRoot, pushRoot: d.pushRoot, dex: d.dex, dexVault: d.dexVault, ...d.A, bufPool: d.bufPool, riskCfg: d.riskCfg, seat: d.seat, upgrade: d.multisig.upgrade, admin: d.multisig.admin, guardian: d.multisig.guardian });
+export const accountsOf = (d) => Object.entries({ ...Object.fromEntries(PROGRAMS.flatMap((n) => [[`p:${n}`, d.P[n]], [`d:${n}`, d.programData[n]]])), relayRoot: d.relayRoot, pushRoot: d.pushRoot, dex: d.dex, dexVault: d.dexVault, ...d.A, bufPool: d.bufPool, riskCfg: d.riskCfg, seat: d.seat, upgrade: d.multisig.upgrade, admin: d.multisig.admin, guardian: d.multisig.guardian, money: d.money, seatRecord: d.seatRecord });
 function rowsOf({ plan, d, list, all, limits }) {
   const { P, A, vaults: V } = d, m = moneyOf(plan), at = Object.fromEntries(list.map(([n], i) => [n, all[i]])), rows = [];
   const row = (group, what, got, want) => { let g; try { g = typeof got === "function" ? got() : got; } catch (e) { g = `unreadable (${e.message})`; } rows.push({ group, what, got: show(g), want: show(want), ok: show(g) === show(want) }); };

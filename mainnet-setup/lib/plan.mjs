@@ -92,7 +92,7 @@ export function derive(plan) {
   const [oracleAuth, oracleBump] = C.relay.deriveRelayPda(P.feed_relay, A.relayCfg), [riskCfg] = C.risk.deriveRiskCfg(P.risk_controller, A.market, creator), [rcPda, rcBump] = C.risk.deriveRcPda(P.risk_controller, riskCfg);
   return { K, P, A, mint, dex, dexVault: C.core.deriveDexVault(P.percolator, dex)[0], vaults, creator, setupKey: K(plan.setupKey), adapter: K(plan.adapterStandIn),
     programData: Object.fromEntries(PROGRAMS.map((n) => [n, C.relay.programDataOf(P[n])])), relayRoot: C.relay.deriveRelayRoot(P.feed_relay)[0], pushRoot: C.pushfeed.deriveRoot(P.push_feed)[0],
-    split, splitBump, bufPool, bufBump, oracleAuth, oracleBump, riskCfg, rcPda, rcBump, seat: C.orders.deriveSeat(P.risk_controller, riskCfg, creator)[0], money: getAssociatedTokenAddressSync(mint, creator, true),
+    split, splitBump, bufPool, bufBump, oracleAuth, oracleBump, riskCfg, rcPda, rcBump, seat: C.orders.deriveSeat(P.risk_controller, riskCfg, creator)[0], seatRecord: C.risk.deriveTakerRec(P.risk_controller, riskCfg, A.seatPortfolio)[0], money: getAssociatedTokenAddressSync(mint, creator, true),
     multisig: Object.fromEntries(["upgrade", "admin", "guardian"].map((n) => [n, K(plan.roles[n].multisig)])) };
 }
 export const moneyOf = (plan) => { const m = plan.money, b = (x) => BigInt(x) * U; return { pool: b(m.poolUsd), buffer: b(m.bufferUsd), seat: b(m.seatUsd), all: b(m.poolUsd + m.bufferUsd + m.seatUsd) }; };
