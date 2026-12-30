@@ -57,6 +57,7 @@ A row is red on the first day and later at the changes named here. "Told": the r
 | price set | confCapBps | set: gone; empty; the set-up key in it; bytes 0-3, 48-55 | the same |  |
 | price set | live keys in the other places | set: gone; empty; bytes 0-3, 388, 436, 484, 532, 580 | the same |  |
 | price set | change waiting | set: gone; empty; bytes 0-3, 104 | the same |  |
+| price set | would the robots run on it? (their own check) | pushRoot: gone; empty; bytes 0-3 / set: gone; empty; 0 in 8-15; 0 in 24-31; 0 in 40-47; 0 in 48-55; 0 in 240-247; 0 in 288-295; 0 in 336-343; bytes 5, 16-23, 200-231, 244, 248-279, 292, 296-327, 340, 388, 436, 484, 532, 580 | the same |  |
 | SOL price | program | feed: gone; owner | the same |  |
 | SOL price | price set | feed: gone; empty; the set-up key in it; bytes 0-3, 32-35, 40-71 | the same |  |
 | SOL price | policy | feed: gone; empty; bytes 0-3, 32-35, 72-103 | the same |  |
