@@ -82,8 +82,8 @@ about 45 s before ECS calls a steady, so it does not wait for a server that answ
 the version of the AWS seat that is up and answering** (a not up: the Mac back to the old version at once; if the apply then brings b up on the new
 one: the Mac to the new one again). Way back after a good change: the Mac's server first, then `step.py back`.
 
-A merged change of the seats' alarm words or of `watch_pubkeys` (the keys the outsider watches) has no step of its own: the next step applies it with
-its own change (the main task may be replaced once). `plan` alone only refuses and names it.
+A merged change of the seats' alarm words, of `watch_pubkeys` (the keys the outsider watches) or of `indexer_backfill_pages` has no step of its own: the
+next step applies it with its own change (the main task may be replaced once, also by a step of a seat). `plan` alone only refuses and names it.
 
 `orders-live` changes the Mac (peers of server 1 by public names; that seat's server and the local servers watch disabled) and the DNS record, and `back` puts all of it back.
 
