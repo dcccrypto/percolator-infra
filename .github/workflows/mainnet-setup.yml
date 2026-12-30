@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 3 # the runners are shared with every other repository
-      matrix: { part: [clean roles trade fix names, gate keys nodes sol, people price stranger, clean kill-before, clean kill-sent, clean kill-in, clean kill-piece kill-step, clean kill-random] }
+      matrix: { part: [clean roles trade fix, clean names, gate keys sol, nodes live, people price, stranger early, clean kill-before, clean kill-sent, clean kill-in, clean kill-piece kill-step, clean kill-random] }
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env: { AGAVE: v4.5.2, AGAVE_SHA256: 57705a1dc97306cdf5c43026c0b4baaa99c3b4601fc07c40dd42abc0f38a3933 }
