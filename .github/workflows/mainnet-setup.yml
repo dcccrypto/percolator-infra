@@ -1,7 +1,7 @@
 name: mainnet-setup
 # The rehearsal of mainnet-setup on a chain inside the runner, with mainnet's version and settings. Reads mainnet once, sends nothing there; no key and no secret in it.
 on:
-  pull_request: { paths: [mainnet-setup/**, .github/workflows/mainnet-setup.yml] }
+  pull_request: { paths: [mainnet-setup/**, '!mainnet-setup/alarms/**', .github/workflows/mainnet-setup.yml] } # alarms/ has a workflow of its own
   workflow_dispatch:
 permissions: { contents: read }
 concurrency:
