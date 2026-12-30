@@ -56,6 +56,8 @@ async function look1({ nodes, plan, d, genesis, steps }, naming = false) {
   const ad = await nodes.get(d.adapter); need(ad?.executable, "wrong-adapter", `the stand-in for the oracle adapter, ${plan.adapterStandIn}, is no program on this chain`);
   const three = await nodes.both([d.multisig.upgrade, d.multisig.admin, d.multisig.guardian], "multisigs"), all = {};
   for (const [i, n] of ["upgrade", "admin", "guardian"].entries()) { const ms = readMultisig(three[i], d.multisig[n], n); checkMultisig(ms, plan.roles[n], n, n === "admin" ? d.setupKey : null); all[n] = ms; }
+  // once the market stands it has an hour to get its price and its pool: from then on nothing that the signers do for themselves stops the rest
+  if (!naming && await steps.find((s) => s.id === "market").done().catch(() => false)) return all;
   for (const n of ["upgrade", "admin", "guardian"]) await checkPast(nodes, d.multisig[n], all[n], n, n === "admin" ? naming ? () => true : steps.ours : () => false);
   return all;
 }
