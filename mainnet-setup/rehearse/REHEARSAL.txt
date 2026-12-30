@@ -1,0 +1,831 @@
+Rehearsal of mainnet-setup, commit b8eaca4 (the merge of it with main), GitHub run 52688515872. A local chain in each runner; nothing was sent to mainnet.
+
+==================== rehearse (clean kill-before): success
+mainnet 4.5.2: 262 features active, 39 not; rent of 1000 bytes 2904600
+practice chain f2wLXVDAaLLMrLfdt93hzwaHC61VB2wcC2wgkmKDKdL: solana-test-validator "4.5.2" with the feature set, the Squads program and the USDC of mainnet
+files: percolator baf7946f, risk_controller 6974447d, feed_relay 7047de28, launcher 3d3419e8, push_feed f93d7ae6, insurance_module 9c4d01fa
+
+## clean: from nothing to a market, without a stop (from 19 s to 66 s)
+     05:44:22  0.631104 SOL  deploy percolator (244752 bytes)
+     05:44:22  0.485359 SOL  deploy risk_controller (188152 bytes)
+     05:44:22  0.191068 SOL  deploy feed_relay (73864 bytes)
+     05:44:22  0.187112 SOL  deploy launcher (72328 bytes)
+     05:44:22  0.130895 SOL  deploy push_feed (50496 bytes)
+     05:44:22  0.120966 SOL  deploy insurance_module (46640 bytes)
+     05:44:22  0.070825 SOL  price relay: registrar = admin multisig, price set named
+     05:44:22  0.000824 SOL  price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:44:22  0.001290 SOL  the closed exchange for USDC
+     05:44:22  0.031230 SOL  launcher: owner = admin multisig
+     05:44:22  0.000000 SOL  upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:44:22  0.004545 SOL  empty accounts of the price set, the SOL price and the multisig's USDC
+     05:44:22  0.005088 SOL  SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:44:22  0.003111 SOL  empty accounts of the market
+     05:44:22  0.016027 SOL  SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:44:22  0.001236 SOL  the market follows the SOL price; only the admin multisig can halt it
+     05:44:22  0.006860 SOL  empty accounts of the pool and the seat
+     05:44:22  0.000000 SOL  SIGNERS: the pool with 130 USDC
+     05:44:22  0.001154 SOL  empty account of our own seat
+     05:44:22  0.000000 SOL  SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:44:22  0.001448 SOL  the seat's record at the pool
+     05:44:22  0.002184 SOL  SIGNERS: the set-up key leaves the admin multisig
+     05:44:22  up to 1.896933 SOL, 1.892324 SOL of it rent. For the approval: costSol 2.09 (a tenth more, for restarts), costUsdc 200. The set-up key has 4.000000 SOL. Plan 512654a677562d7bba129431638d03149b434f262f83af5ef9ea91decd6a9fc2
+     05:44:23  practice chain on this computer
+     05:44:23  plan 512654a677562d7b; 22 steps left, up to 1.896933 SOL (1.892324 SOL of it rent); the set-up key has 4.000000 SOL
+     05:44:23  -> deploy percolator (244752 bytes)
+     05:44:23  percolator: 0 of 255 pieces are there, sending 255
+     05:44:26     done: deploy percolator (244752 bytes)
+     05:44:26  -> deploy risk_controller (188152 bytes)
+     05:44:27  risk_controller: 0 of 196 pieces are there, sending 196
+     05:44:29     done: deploy risk_controller (188152 bytes)
+     05:44:29  -> deploy feed_relay (73864 bytes)
+     05:44:29  feed_relay: 0 of 77 pieces are there, sending 77
+     05:44:31     done: deploy feed_relay (73864 bytes)
+     05:44:31  -> deploy launcher (72328 bytes)
+     05:44:31  launcher: 0 of 76 pieces are there, sending 76
+     05:44:33     done: deploy launcher (72328 bytes)
+     05:44:33  -> deploy push_feed (50496 bytes)
+     05:44:33  push_feed: 0 of 53 pieces are there, sending 53
+     05:44:34     done: deploy push_feed (50496 bytes)
+     05:44:34  -> deploy insurance_module (46640 bytes)
+     05:44:35  insurance_module: 0 of 49 pieces are there, sending 49
+     05:44:36     done: deploy insurance_module (46640 bytes)
+     05:44:36  -> check all six programs on both nodes
+     05:44:36  all six programs: the same bytes on both nodes, and they are the reviewed files
+     05:44:36     done: check all six programs on both nodes
+     05:44:36  -> price relay: registrar = admin multisig, price set named
+     05:44:37     done: price relay: registrar = admin multisig, price set named
+     05:44:37  -> price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:44:37     done: price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:44:37  -> the closed exchange for USDC
+     05:44:37     done: the closed exchange for USDC
+     05:44:37  -> launcher: owner = admin multisig
+     05:44:38     done: launcher: owner = admin multisig
+     05:44:38  -> upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:44:38     done: upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:44:38  -> both nodes show the new upgrade key
+     05:44:38  the set-up key can no longer change any program; every role that stays for ever is the plan's, on both nodes
+     05:44:38     done: both nodes show the new upgrade key
+     05:44:38  -> empty accounts of the price set, the SOL price and the multisig's USDC
+     05:44:39     done: empty accounts of the price set, the SOL price and the multisig's USDC
+     05:44:39  -> SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:44:39  proposal 2: price-set
+     05:44:39  "price-set" (proposal 2 of 7XDwbgCzCsXdK2445VZAwyWCR3zYdbFHnxGa5sAxVLeo) has 1 of 2 signatures
+     05:44:41     done: SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:44:41  -> ROBOTS: every price key posts, two agree, and the price is inside the plan's limits
+     05:44:41  the SOL price waits for the robots: 0 of 3 keys post
+     05:44:42  SOL price 60.30 USD, all 3 keys post
+     05:44:42     done: ROBOTS: every price key posts, two agree, and the price is inside the plan's limits
+     05:44:42  -> empty accounts of the market
+     05:44:43     done: empty accounts of the market
+     05:44:43  -> SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:44:43  proposal 3: market
+     05:44:43  proposal 4: pool
+     05:44:44  proposal 5: seat-and-cap
+     05:44:44  proposal 6: set-up-key-leaves
+     05:44:44  "seat-and-cap" (proposal 5 of 7XDwbgCzCsXdK2445VZAwyWCR3zYdbFHnxGa5sAxVLeo) has 0 of 2 signatures
+     05:44:46     done: SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:44:46  -> the market follows the SOL price; only the admin multisig can halt it
+     05:44:46     done: the market follows the SOL price; only the admin multisig can halt it
+     05:44:46  -> empty accounts of the pool and the seat
+     05:44:47     done: empty accounts of the pool and the seat
+     05:44:47  -> SIGNERS: the pool with 130 USDC
+     05:44:47  proposal 4: pool
+     05:44:47     done: SIGNERS: the pool with 130 USDC
+     05:44:47  -> empty account of our own seat
+     05:44:48     done: empty account of our own seat
+     05:44:48  -> SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:44:48  proposal 5: seat-and-cap
+     05:44:48     done: SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:44:48  -> the seat's record at the pool
+     05:44:48     done: the seat's record at the pool
+     05:44:48  -> SIGNERS: the set-up key leaves the admin multisig
+     05:44:48  proposal 6: set-up-key-leaves
+     05:44:49     done: SIGNERS: the set-up key leaves the admin multisig
+     05:44:49  READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/clean/state/SHEET.md
+ok    clean run ends READY, nothing moved: 27 s
+ok    the SOL it says is the SOL that is gone: 1.891524 SOL; estimated at most 1.896933
+ok    the estimate was not too low
+     SOL counted: programs 1.746504, network fees 0.003830, all other accounts 0.141190; this chain asks 2575 lamports a byte
+ok    verify, by itself, on both nodes: 194 checks right on both nodes
+ok    a second run finds nothing to do: 2 looks, no SOL spent
+
+## kill-before: killed: before (from 19 s to 82 s)
+ok    killed just before each of 33 points: the set-up ends READY: 33 kills, 48 s; READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/kill-before/state/SHEET.md
+     killed at: upload account percolator, deploy percolator, upload account risk_controller, deploy risk_controller, upload account feed_relay, deploy feed_relay, upload account launcher, deploy launcher, upload account push_feed, deploy push_feed, upload account insurance_module, deploy insurance_module, relay root, price root, exchange, launcher, hand over, price accounts, propose price-set, execute price-set, market accounts, propose market, propose pool, propose seat-and-cap, propose set-up-key-leaves, execute market, market price, pool accounts, execute pool, seat account, execute seat-and-cap, seat record, execute set-up-key-leaves
+ok    what the runs counted together is what is gone: 1.891524 SOL
+
+## what the kills cost
+ok    kill-before: 1.891524 SOL, 0.000000 against the clean run
+
+8 right, 0 wrong (82 s)
+
+==================== rehearse (clean kill-in): success
+mainnet 4.5.2: 262 features active, 39 not; rent of 1000 bytes 2904600
+practice chain 8b6nF5B3dfL4JVrEmyw5gAnRjV8zrNV4Bn6ee2vqw9X5: solana-test-validator "4.5.2" with the feature set, the Squads program and the USDC of mainnet
+files: percolator baf7946f, risk_controller 6974447d, feed_relay 7047de28, launcher 3d3419e8, push_feed f93d7ae6, insurance_module 9c4d01fa
+
+## clean: from nothing to a market, without a stop (from 19 s to 72 s)
+     05:47:53  0.631104 SOL  deploy percolator (244752 bytes)
+     05:47:53  0.485359 SOL  deploy risk_controller (188152 bytes)
+     05:47:53  0.191068 SOL  deploy feed_relay (73864 bytes)
+     05:47:53  0.187112 SOL  deploy launcher (72328 bytes)
+     05:47:53  0.130895 SOL  deploy push_feed (50496 bytes)
+     05:47:53  0.120966 SOL  deploy insurance_module (46640 bytes)
+     05:47:53  0.070825 SOL  price relay: registrar = admin multisig, price set named
+     05:47:53  0.000824 SOL  price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:47:53  0.001290 SOL  the closed exchange for USDC
+     05:47:53  0.031230 SOL  launcher: owner = admin multisig
+     05:47:53  0.000000 SOL  upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:47:53  0.004545 SOL  empty accounts of the price set, the SOL price and the multisig's USDC
+     05:47:53  0.005088 SOL  SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:47:53  0.003111 SOL  empty accounts of the market
+     05:47:53  0.016027 SOL  SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:47:53  0.001236 SOL  the market follows the SOL price; only the admin multisig can halt it
+     05:47:53  0.006860 SOL  empty accounts of the pool and the seat
+     05:47:53  0.000000 SOL  SIGNERS: the pool with 130 USDC
+     05:47:53  0.001154 SOL  empty account of our own seat
+     05:47:53  0.000000 SOL  SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:47:53  0.001448 SOL  the seat's record at the pool
+     05:47:53  0.002184 SOL  SIGNERS: the set-up key leaves the admin multisig
+     05:47:53  up to 1.896933 SOL, 1.892324 SOL of it rent. For the approval: costSol 2.09 (a tenth more, for restarts), costUsdc 200. The set-up key has 4.000000 SOL. Plan e1dd07bc7b7d726279066c59a99c85f58c1b9eb9e22875cb4f46219686fac9ce
+     05:47:54  practice chain on this computer
+     05:47:54  plan e1dd07bc7b7d7262; 22 steps left, up to 1.896933 SOL (1.892324 SOL of it rent); the set-up key has 4.000000 SOL
+     05:47:54  -> deploy percolator (244752 bytes)
+     05:47:54  percolator: 0 of 255 pieces are there, sending 255
+     05:47:58     done: deploy percolator (244752 bytes)
+     05:47:58  -> deploy risk_controller (188152 bytes)
+     05:47:59  risk_controller: 0 of 196 pieces are there, sending 196
+     05:48:02     done: deploy risk_controller (188152 bytes)
+     05:48:02  -> deploy feed_relay (73864 bytes)
+     05:48:02  feed_relay: 0 of 77 pieces are there, sending 77
+     05:48:04     done: deploy feed_relay (73864 bytes)
+     05:48:04  -> deploy launcher (72328 bytes)
+     05:48:04  launcher: 0 of 76 pieces are there, sending 76
+     05:48:06     done: deploy launcher (72328 bytes)
+     05:48:06  -> deploy push_feed (50496 bytes)
+     05:48:06  push_feed: 0 of 53 pieces are there, sending 53
+     05:48:08     done: deploy push_feed (50496 bytes)
+     05:48:08  -> deploy insurance_module (46640 bytes)
+     05:48:08  insurance_module: 0 of 49 pieces are there, sending 49
+     05:48:09     done: deploy insurance_module (46640 bytes)
+     05:48:09  -> check all six programs on both nodes
+     05:48:10  all six programs: the same bytes on both nodes, and they are the reviewed files
+     05:48:10     done: check all six programs on both nodes
+     05:48:10  -> price relay: registrar = admin multisig, price set named
+     05:48:10     done: price relay: registrar = admin multisig, price set named
+     05:48:10  -> price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:48:10     done: price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:48:10  -> the closed exchange for USDC
+     05:48:11     done: the closed exchange for USDC
+     05:48:11  -> launcher: owner = admin multisig
+     05:48:11     done: launcher: owner = admin multisig
+     05:48:11  -> upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:48:11     done: upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:48:11  -> both nodes show the new upgrade key
+     05:48:12  the set-up key can no longer change any program; every role that stays for ever is the plan's, on both nodes
+     05:48:12     done: both nodes show the new upgrade key
+     05:48:12  -> empty accounts of the price set, the SOL price and the multisig's USDC
+     05:48:12     done: empty accounts of the price set, the SOL price and the multisig's USDC
+     05:48:12  -> SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:48:12  proposal 2: price-set
+     05:48:12  "price-set" (proposal 2 of CRkFGVW9KuGoYPn2ARYfVSx2t757WhTCbdfqG4sDy9h) has 1 of 2 signatures
+     05:48:14     done: SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:48:14  -> ROBOTS: every price key posts, two agree, and the price is inside the plan's limits
+     05:48:14  the SOL price waits for the robots: 0 of 3 keys post
+     05:48:16  SOL price 60.30 USD, all 3 keys post
+     05:48:16     done: ROBOTS: every price key posts, two agree, and the price is inside the plan's limits
+     05:48:16  -> empty accounts of the market
+     05:48:16     done: empty accounts of the market
+     05:48:16  -> SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:48:17  proposal 3: market
+     05:48:17  proposal 4: pool
+     05:48:17  proposal 5: seat-and-cap
+     05:48:18  proposal 6: set-up-key-leaves
+     05:48:18  "seat-and-cap" (proposal 5 of CRkFGVW9KuGoYPn2ARYfVSx2t757WhTCbdfqG4sDy9h) has 0 of 2 signatures
+     05:48:20     done: SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:48:20  -> the market follows the SOL price; only the admin multisig can halt it
+     05:48:20     done: the market follows the SOL price; only the admin multisig can halt it
+     05:48:20  -> empty accounts of the pool and the seat
+     05:48:20     done: empty accounts of the pool and the seat
+     05:48:20  -> SIGNERS: the pool with 130 USDC
+     05:48:20  proposal 4: pool
+     05:48:21     done: SIGNERS: the pool with 130 USDC
+     05:48:21  -> empty account of our own seat
+     05:48:21     done: empty account of our own seat
+     05:48:21  -> SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:48:21  proposal 5: seat-and-cap
+     05:48:22     done: SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:48:22  -> the seat's record at the pool
+     05:48:22     done: the seat's record at the pool
+     05:48:22  -> SIGNERS: the set-up key leaves the admin multisig
+     05:48:22  proposal 6: set-up-key-leaves
+     05:48:22     done: SIGNERS: the set-up key leaves the admin multisig
+     05:48:23  READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/clean/state/SHEET.md
+ok    clean run ends READY, nothing moved: 30 s
+ok    the SOL it says is the SOL that is gone: 1.891524 SOL; estimated at most 1.896933
+ok    the estimate was not too low
+     SOL counted: programs 1.746504, network fees 0.003830, all other accounts 0.141190; this chain asks 2575 lamports a byte
+ok    verify, by itself, on both nodes: 194 checks right on both nodes
+ok    a second run finds nothing to do: 2 looks, no SOL spent
+
+## kill-in: killed: in (from 19 s to 96 s)
+ok    killed right after it landed, at each of 33 points: the set-up ends READY: 33 kills, 60 s; READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/kill-in/state/SHEET.md
+     killed at: upload account percolator, deploy percolator, upload account risk_controller, deploy risk_controller, upload account feed_relay, deploy feed_relay, upload account launcher, deploy launcher, upload account push_feed, deploy push_feed, upload account insurance_module, deploy insurance_module, relay root, price root, exchange, launcher, hand over, price accounts, propose price-set, execute price-set, market accounts, propose market, propose pool, propose seat-and-cap, propose set-up-key-leaves, execute market, market price, pool accounts, execute pool, seat account, execute seat-and-cap, seat record, execute set-up-key-leaves
+ok    what the runs counted together is what is gone: 1.891524 SOL
+
+## what the kills cost
+ok    kill-in: 1.891524 SOL, 0.000000 against the clean run
+
+8 right, 0 wrong (96 s)
+
+==================== rehearse (clean kill-piece kill-step): success
+mainnet 4.5.2: 262 features active, 39 not; rent of 1000 bytes 2904600
+practice chain 4CDhQa6HJHKaqGHLKsEa9xsXg5GenxGyWihYwAr7udSk: solana-test-validator "4.5.2" with the feature set, the Squads program and the USDC of mainnet
+files: percolator baf7946f, risk_controller 6974447d, feed_relay 7047de28, launcher 3d3419e8, push_feed f93d7ae6, insurance_module 9c4d01fa
+
+## clean: from nothing to a market, without a stop (from 19 s to 66 s)
+     05:47:56  0.631104 SOL  deploy percolator (244752 bytes)
+     05:47:56  0.485359 SOL  deploy risk_controller (188152 bytes)
+     05:47:56  0.191068 SOL  deploy feed_relay (73864 bytes)
+     05:47:56  0.187112 SOL  deploy launcher (72328 bytes)
+     05:47:56  0.130895 SOL  deploy push_feed (50496 bytes)
+     05:47:56  0.120966 SOL  deploy insurance_module (46640 bytes)
+     05:47:56  0.070825 SOL  price relay: registrar = admin multisig, price set named
+     05:47:56  0.000824 SOL  price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:47:56  0.001290 SOL  the closed exchange for USDC
+     05:47:56  0.031230 SOL  launcher: owner = admin multisig
+     05:47:56  0.000000 SOL  upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:47:56  0.004545 SOL  empty accounts of the price set, the SOL price and the multisig's USDC
+     05:47:56  0.005088 SOL  SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:47:56  0.003111 SOL  empty accounts of the market
+     05:47:56  0.016027 SOL  SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:47:56  0.001236 SOL  the market follows the SOL price; only the admin multisig can halt it
+     05:47:56  0.006860 SOL  empty accounts of the pool and the seat
+     05:47:56  0.000000 SOL  SIGNERS: the pool with 130 USDC
+     05:47:56  0.001154 SOL  empty account of our own seat
+     05:47:56  0.000000 SOL  SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:47:56  0.001448 SOL  the seat's record at the pool
+     05:47:56  0.002184 SOL  SIGNERS: the set-up key leaves the admin multisig
+     05:47:56  up to 1.896933 SOL, 1.892324 SOL of it rent. For the approval: costSol 2.09 (a tenth more, for restarts), costUsdc 200. The set-up key has 4.000000 SOL. Plan 4b723ceb2069df33ec8e7477d51634c3ba964139e860b9dfeeb1d1a95d4e4b48
+     05:47:57  practice chain on this computer
+     05:47:57  plan 4b723ceb2069df33; 22 steps left, up to 1.896933 SOL (1.892324 SOL of it rent); the set-up key has 4.000000 SOL
+     05:47:57  -> deploy percolator (244752 bytes)
+     05:47:57  percolator: 0 of 255 pieces are there, sending 255
+     05:48:00     done: deploy percolator (244752 bytes)
+     05:48:00  -> deploy risk_controller (188152 bytes)
+     05:48:01  risk_controller: 0 of 196 pieces are there, sending 196
+     05:48:03     done: deploy risk_controller (188152 bytes)
+     05:48:03  -> deploy feed_relay (73864 bytes)
+     05:48:04  feed_relay: 0 of 77 pieces are there, sending 77
+     05:48:05     done: deploy feed_relay (73864 bytes)
+     05:48:05  -> deploy launcher (72328 bytes)
+     05:48:05  launcher: 0 of 76 pieces are there, sending 76
+     05:48:07     done: deploy launcher (72328 bytes)
+     05:48:07  -> deploy push_feed (50496 bytes)
+     05:48:07  push_feed: 0 of 53 pieces are there, sending 53
+     05:48:09     done: deploy push_feed (50496 bytes)
+     05:48:09  -> deploy insurance_module (46640 bytes)
+     05:48:09  insurance_module: 0 of 49 pieces are there, sending 49
+     05:48:10     done: deploy insurance_module (46640 bytes)
+     05:48:10  -> check all six programs on both nodes
+     05:48:10  all six programs: the same bytes on both nodes, and they are the reviewed files
+     05:48:10     done: check all six programs on both nodes
+     05:48:10  -> price relay: registrar = admin multisig, price set named
+     05:48:11     done: price relay: registrar = admin multisig, price set named
+     05:48:11  -> price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:48:11     done: price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:48:11  -> the closed exchange for USDC
+     05:48:11     done: the closed exchange for USDC
+     05:48:11  -> launcher: owner = admin multisig
+     05:48:12     done: launcher: owner = admin multisig
+     05:48:12  -> upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:48:12     done: upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:48:12  -> both nodes show the new upgrade key
+     05:48:12  the set-up key can no longer change any program; every role that stays for ever is the plan's, on both nodes
+     05:48:12     done: both nodes show the new upgrade key
+     05:48:12  -> empty accounts of the price set, the SOL price and the multisig's USDC
+     05:48:13     done: empty accounts of the price set, the SOL price and the multisig's USDC
+     05:48:13  -> SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:48:13  proposal 2: price-set
+     05:48:13  "price-set" (proposal 2 of Dg3oM3VAinXdextJnF1gSA89XEuYhAe6TkKtbhL9nBgU) has 1 of 2 signatures
+     05:48:15     done: SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:48:15  -> ROBOTS: every price key posts, two agree, and the price is inside the plan's limits
+     05:48:15  the SOL price waits for the robots: 0 of 3 keys post
+     05:48:16  SOL price 60.30 USD, all 3 keys post
+     05:48:16     done: ROBOTS: every price key posts, two agree, and the price is inside the plan's limits
+     05:48:16  -> empty accounts of the market
+     05:48:17     done: empty accounts of the market
+     05:48:17  -> SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:48:17  proposal 3: market
+     05:48:17  proposal 4: pool
+     05:48:18  proposal 5: seat-and-cap
+     05:48:18  proposal 6: set-up-key-leaves
+     05:48:18  "seat-and-cap" (proposal 5 of Dg3oM3VAinXdextJnF1gSA89XEuYhAe6TkKtbhL9nBgU) has 0 of 2 signatures
+     05:48:20     done: SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:48:20  -> the market follows the SOL price; only the admin multisig can halt it
+     05:48:20     done: the market follows the SOL price; only the admin multisig can halt it
+     05:48:20  -> empty accounts of the pool and the seat
+     05:48:21     done: empty accounts of the pool and the seat
+     05:48:21  -> SIGNERS: the pool with 130 USDC
+     05:48:21  proposal 4: pool
+     05:48:21     done: SIGNERS: the pool with 130 USDC
+     05:48:21  -> empty account of our own seat
+     05:48:22     done: empty account of our own seat
+     05:48:22  -> SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:48:22  proposal 5: seat-and-cap
+     05:48:22     done: SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:48:22  -> the seat's record at the pool
+     05:48:22     done: the seat's record at the pool
+     05:48:22  -> SIGNERS: the set-up key leaves the admin multisig
+     05:48:22  proposal 6: set-up-key-leaves
+     05:48:23     done: SIGNERS: the set-up key leaves the admin multisig
+     05:48:23  READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/clean/state/SHEET.md
+ok    clean run ends READY, nothing moved: 27 s
+ok    the SOL it says is the SOL that is gone: 1.891524 SOL; estimated at most 1.896933
+ok    the estimate was not too low
+     SOL counted: programs 1.746504, network fees 0.003830, all other accounts 0.141190; this chain asks 2575 lamports a byte
+ok    verify, by itself, on both nodes: 194 checks right on both nodes
+ok    a second run finds nothing to do: 2 looks, no SOL spent
+
+## kill-piece: killed: piece (from 19 s to 67 s)
+ok    killed in the middle of an upload, at each of 6 points: the set-up ends READY: 6 kills, 32 s; READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/kill-piece/state/SHEET.md
+     killed at: percolator, risk_controller, feed_relay, launcher, push_feed, insurance_module
+ok    what the runs counted together is what is gone: 1.891524 SOL
+
+## kill-step: killed: step (from 66 s to 121 s)
+ok    killed between two steps, at each of 25 points: the set-up ends READY: 25 kills, 39 s; READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/kill-step/state/SHEET.md
+     killed at: program percolator, program risk_controller, program feed_relay, program launcher, program push_feed, program insurance_module, hashes, relay root, price root, exchange, launcher, hand over, hand over seen, price accounts, price set, first price, market accounts, market, market price, pool accounts, pool, seat account, seat and cap, seat record, set-up key leaves
+ok    what the runs counted together is what is gone: 1.891524 SOL
+
+## what the kills cost
+ok    kill-piece: 1.891524 SOL, 0.000000 against the clean run
+ok    kill-step: 1.891524 SOL, 0.000000 against the clean run
+
+11 right, 0 wrong (121 s)
+
+==================== rehearse (clean kill-random): success
+mainnet 4.5.2: 262 features active, 39 not; rent of 1000 bytes 2904600
+practice chain H3GtDGZw4TU7wr5C18GW6o6jD4XCiYuegbf43EiehwsK: solana-test-validator "4.5.2" with the feature set, the Squads program and the USDC of mainnet
+files: percolator baf7946f, risk_controller 6974447d, feed_relay 7047de28, launcher 3d3419e8, push_feed f93d7ae6, insurance_module 9c4d01fa
+
+## clean: from nothing to a market, without a stop (from 19 s to 71 s)
+     05:48:03  0.631104 SOL  deploy percolator (244752 bytes)
+     05:48:03  0.485359 SOL  deploy risk_controller (188152 bytes)
+     05:48:03  0.191068 SOL  deploy feed_relay (73864 bytes)
+     05:48:03  0.187112 SOL  deploy launcher (72328 bytes)
+     05:48:03  0.130895 SOL  deploy push_feed (50496 bytes)
+     05:48:03  0.120966 SOL  deploy insurance_module (46640 bytes)
+     05:48:03  0.070825 SOL  price relay: registrar = admin multisig, price set named
+     05:48:03  0.000824 SOL  price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:48:03  0.001290 SOL  the closed exchange for USDC
+     05:48:03  0.031230 SOL  launcher: owner = admin multisig
+     05:48:03  0.000000 SOL  upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:48:03  0.004545 SOL  empty accounts of the price set, the SOL price and the multisig's USDC
+     05:48:03  0.005088 SOL  SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:48:03  0.003111 SOL  empty accounts of the market
+     05:48:03  0.016027 SOL  SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:48:03  0.001236 SOL  the market follows the SOL price; only the admin multisig can halt it
+     05:48:03  0.006860 SOL  empty accounts of the pool and the seat
+     05:48:03  0.000000 SOL  SIGNERS: the pool with 130 USDC
+     05:48:03  0.001154 SOL  empty account of our own seat
+     05:48:03  0.000000 SOL  SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:48:03  0.001448 SOL  the seat's record at the pool
+     05:48:03  0.002184 SOL  SIGNERS: the set-up key leaves the admin multisig
+     05:48:03  up to 1.896933 SOL, 1.892324 SOL of it rent. For the approval: costSol 2.09 (a tenth more, for restarts), costUsdc 200. The set-up key has 4.000000 SOL. Plan ad0bc5347f39f4d93bba841e6f18827f5372eb82aa6fb7c5880b754ab252d060
+     05:48:04  practice chain on this computer
+     05:48:04  plan ad0bc5347f39f4d9; 22 steps left, up to 1.896933 SOL (1.892324 SOL of it rent); the set-up key has 4.000000 SOL
+     05:48:04  -> deploy percolator (244752 bytes)
+     05:48:04  percolator: 0 of 255 pieces are there, sending 255
+     05:48:07     done: deploy percolator (244752 bytes)
+     05:48:07  -> deploy risk_controller (188152 bytes)
+     05:48:08  risk_controller: 0 of 196 pieces are there, sending 196
+     05:48:11     done: deploy risk_controller (188152 bytes)
+     05:48:11  -> deploy feed_relay (73864 bytes)
+     05:48:11  feed_relay: 0 of 77 pieces are there, sending 77
+     05:48:13     done: deploy feed_relay (73864 bytes)
+     05:48:13  -> deploy launcher (72328 bytes)
+     05:48:13  launcher: 0 of 76 pieces are there, sending 76
+     05:48:15     done: deploy launcher (72328 bytes)
+     05:48:15  -> deploy push_feed (50496 bytes)
+     05:48:15  push_feed: 0 of 53 pieces are there, sending 53
+     05:48:16     done: deploy push_feed (50496 bytes)
+     05:48:16  -> deploy insurance_module (46640 bytes)
+     05:48:17  insurance_module: 0 of 49 pieces are there, sending 49
+     05:48:18     done: deploy insurance_module (46640 bytes)
+     05:48:18  -> check all six programs on both nodes
+     05:48:18  all six programs: the same bytes on both nodes, and they are the reviewed files
+     05:48:18     done: check all six programs on both nodes
+     05:48:18  -> price relay: registrar = admin multisig, price set named
+     05:48:19     done: price relay: registrar = admin multisig, price set named
+     05:48:19  -> price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:48:19     done: price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:48:19  -> the closed exchange for USDC
+     05:48:19     done: the closed exchange for USDC
+     05:48:19  -> launcher: owner = admin multisig
+     05:48:20     done: launcher: owner = admin multisig
+     05:48:20  -> upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:48:20     done: upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:48:20  -> both nodes show the new upgrade key
+     05:48:20  the set-up key can no longer change any program; every role that stays for ever is the plan's, on both nodes
+     05:48:20     done: both nodes show the new upgrade key
+     05:48:20  -> empty accounts of the price set, the SOL price and the multisig's USDC
+     05:48:21     done: empty accounts of the price set, the SOL price and the multisig's USDC
+     05:48:21  -> SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:48:21  proposal 2: price-set
+     05:48:21  "price-set" (proposal 2 of 8B9jzxrkpNvKn5T7SEwWCGAmN984dzds23pt5eGKhCRw) has 0 of 2 signatures
+     05:48:23     done: SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:48:23  -> ROBOTS: every price key posts, two agree, and the price is inside the plan's limits
+     05:48:23  the SOL price waits for the robots: 0 of 3 keys post
+     05:48:25  SOL price 60.30 USD, all 3 keys post
+     05:48:25     done: ROBOTS: every price key posts, two agree, and the price is inside the plan's limits
+     05:48:25  -> empty accounts of the market
+     05:48:25     done: empty accounts of the market
+     05:48:25  -> SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:48:25  proposal 3: market
+     05:48:26  proposal 4: pool
+     05:48:26  proposal 5: seat-and-cap
+     05:48:27  proposal 6: set-up-key-leaves
+     05:48:27  "pool" (proposal 4 of 8B9jzxrkpNvKn5T7SEwWCGAmN984dzds23pt5eGKhCRw) has 1 of 2 signatures
+     05:48:29     done: SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:48:29  -> the market follows the SOL price; only the admin multisig can halt it
+     05:48:29     done: the market follows the SOL price; only the admin multisig can halt it
+     05:48:29  -> empty accounts of the pool and the seat
+     05:48:29     done: empty accounts of the pool and the seat
+     05:48:29  -> SIGNERS: the pool with 130 USDC
+     05:48:29  proposal 4: pool
+     05:48:30     done: SIGNERS: the pool with 130 USDC
+     05:48:30  -> empty account of our own seat
+     05:48:30     done: empty account of our own seat
+     05:48:30  -> SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:48:30  proposal 5: seat-and-cap
+     05:48:31     done: SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:48:31  -> the seat's record at the pool
+     05:48:31     done: the seat's record at the pool
+     05:48:31  -> SIGNERS: the set-up key leaves the admin multisig
+     05:48:31  proposal 6: set-up-key-leaves
+     05:48:31     done: SIGNERS: the set-up key leaves the admin multisig
+     05:48:31  READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/clean/state/SHEET.md
+ok    clean run ends READY, nothing moved: 29 s
+ok    the SOL it says is the SOL that is gone: 1.891524 SOL; estimated at most 1.896933
+ok    the estimate was not too low
+     SOL counted: programs 1.746504, network fees 0.003830, all other accounts 0.141190; this chain asks 2575 lamports a byte
+ok    verify, by itself, on both nodes: 194 checks right on both nodes
+ok    a second run finds nothing to do: 2 looks, no SOL spent
+
+## kill-random: killed at random moments (from 19 s to 72 s)
+ok    killed at random moments: the set-up ends READY: 9 kills; READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/kill-random/state/SHEET.md
+
+6 right, 0 wrong (72 s)
+
+==================== rehearse (clean kill-sent): success
+mainnet 4.5.2: 262 features active, 39 not; rent of 1000 bytes 2904600
+practice chain CuvWxrA2YHbqXmZj65Du2NHrgmVYsqiWfrNAULaCtA9k: solana-test-validator "4.5.2" with the feature set, the Squads program and the USDC of mainnet
+files: percolator baf7946f, risk_controller 6974447d, feed_relay 7047de28, launcher 3d3419e8, push_feed f93d7ae6, insurance_module 9c4d01fa
+
+## clean: from nothing to a market, without a stop (from 19 s to 69 s)
+     05:45:06  0.631104 SOL  deploy percolator (244752 bytes)
+     05:45:06  0.485359 SOL  deploy risk_controller (188152 bytes)
+     05:45:06  0.191068 SOL  deploy feed_relay (73864 bytes)
+     05:45:06  0.187112 SOL  deploy launcher (72328 bytes)
+     05:45:06  0.130895 SOL  deploy push_feed (50496 bytes)
+     05:45:06  0.120966 SOL  deploy insurance_module (46640 bytes)
+     05:45:06  0.070825 SOL  price relay: registrar = admin multisig, price set named
+     05:45:06  0.000824 SOL  price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:45:06  0.001290 SOL  the closed exchange for USDC
+     05:45:06  0.031230 SOL  launcher: owner = admin multisig
+     05:45:06  0.000000 SOL  upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:45:06  0.004545 SOL  empty accounts of the price set, the SOL price and the multisig's USDC
+     05:45:06  0.005088 SOL  SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:45:06  0.003111 SOL  empty accounts of the market
+     05:45:06  0.016027 SOL  SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:45:06  0.001236 SOL  the market follows the SOL price; only the admin multisig can halt it
+     05:45:06  0.006860 SOL  empty accounts of the pool and the seat
+     05:45:06  0.000000 SOL  SIGNERS: the pool with 130 USDC
+     05:45:06  0.001154 SOL  empty account of our own seat
+     05:45:06  0.000000 SOL  SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:45:06  0.001448 SOL  the seat's record at the pool
+     05:45:06  0.002184 SOL  SIGNERS: the set-up key leaves the admin multisig
+     05:45:06  up to 1.896933 SOL, 1.892324 SOL of it rent. For the approval: costSol 2.09 (a tenth more, for restarts), costUsdc 200. The set-up key has 4.000000 SOL. Plan b5b095642b2589f07dc161decb533fb30f309027131b496c861587759455337f
+     05:45:07  practice chain on this computer
+     05:45:07  plan b5b095642b2589f0; 22 steps left, up to 1.896933 SOL (1.892324 SOL of it rent); the set-up key has 4.000000 SOL
+     05:45:07  -> deploy percolator (244752 bytes)
+     05:45:07  percolator: 0 of 255 pieces are there, sending 255
+     05:45:11     done: deploy percolator (244752 bytes)
+     05:45:11  -> deploy risk_controller (188152 bytes)
+     05:45:11  risk_controller: 0 of 196 pieces are there, sending 196
+     05:45:14     done: deploy risk_controller (188152 bytes)
+     05:45:14  -> deploy feed_relay (73864 bytes)
+     05:45:15  feed_relay: 0 of 77 pieces are there, sending 77
+     05:45:16     done: deploy feed_relay (73864 bytes)
+     05:45:16  -> deploy launcher (72328 bytes)
+     05:45:16  launcher: 0 of 76 pieces are there, sending 76
+     05:45:18     done: deploy launcher (72328 bytes)
+     05:45:18  -> deploy push_feed (50496 bytes)
+     05:45:18  push_feed: 0 of 53 pieces are there, sending 53
+     05:45:20     done: deploy push_feed (50496 bytes)
+     05:45:20  -> deploy insurance_module (46640 bytes)
+     05:45:20  insurance_module: 0 of 49 pieces are there, sending 49
+     05:45:22     done: deploy insurance_module (46640 bytes)
+     05:45:22  -> check all six programs on both nodes
+     05:45:22  all six programs: the same bytes on both nodes, and they are the reviewed files
+     05:45:22     done: check all six programs on both nodes
+     05:45:22  -> price relay: registrar = admin multisig, price set named
+     05:45:22     done: price relay: registrar = admin multisig, price set named
+     05:45:22  -> price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:45:22     done: price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:45:22  -> the closed exchange for USDC
+     05:45:23     done: the closed exchange for USDC
+     05:45:23  -> launcher: owner = admin multisig
+     05:45:23     done: launcher: owner = admin multisig
+     05:45:23  -> upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:45:24     done: upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:45:24  -> both nodes show the new upgrade key
+     05:45:24  the set-up key can no longer change any program; every role that stays for ever is the plan's, on both nodes
+     05:45:24     done: both nodes show the new upgrade key
+     05:45:24  -> empty accounts of the price set, the SOL price and the multisig's USDC
+     05:45:24     done: empty accounts of the price set, the SOL price and the multisig's USDC
+     05:45:24  -> SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:45:24  proposal 2: price-set
+     05:45:24  "price-set" (proposal 2 of 5rDUc4FRacsWV4tZUxPmNKHzDkxuiN8DCEJVLxPsRM4k) has 0 of 2 signatures
+     05:45:26     done: SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:45:26  -> ROBOTS: every price key posts, two agree, and the price is inside the plan's limits
+     05:45:26  the SOL price waits for the robots: 0 of 3 keys post
+     05:45:28  SOL price 60.30 USD, all 3 keys post
+     05:45:28     done: ROBOTS: every price key posts, two agree, and the price is inside the plan's limits
+     05:45:28  -> empty accounts of the market
+     05:45:28     done: empty accounts of the market
+     05:45:28  -> SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:45:29  proposal 3: market
+     05:45:29  proposal 4: pool
+     05:45:29  proposal 5: seat-and-cap
+     05:45:30  proposal 6: set-up-key-leaves
+     05:45:30  "seat-and-cap" (proposal 5 of 5rDUc4FRacsWV4tZUxPmNKHzDkxuiN8DCEJVLxPsRM4k) has 0 of 2 signatures
+     05:45:32     done: SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:45:32  -> the market follows the SOL price; only the admin multisig can halt it
+     05:45:32     done: the market follows the SOL price; only the admin multisig can halt it
+     05:45:32  -> empty accounts of the pool and the seat
+     05:45:32     done: empty accounts of the pool and the seat
+     05:45:32  -> SIGNERS: the pool with 130 USDC
+     05:45:32  proposal 4: pool
+     05:45:33     done: SIGNERS: the pool with 130 USDC
+     05:45:33  -> empty account of our own seat
+     05:45:33     done: empty account of our own seat
+     05:45:33  -> SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:45:33  proposal 5: seat-and-cap
+     05:45:34     done: SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:45:34  -> the seat's record at the pool
+     05:45:34     done: the seat's record at the pool
+     05:45:34  -> SIGNERS: the set-up key leaves the admin multisig
+     05:45:34  proposal 6: set-up-key-leaves
+     05:45:34     done: SIGNERS: the set-up key leaves the admin multisig
+     05:45:34  READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/clean/state/SHEET.md
+ok    clean run ends READY, nothing moved: 28 s
+ok    the SOL it says is the SOL that is gone: 1.891524 SOL; estimated at most 1.896933
+ok    the estimate was not too low
+     SOL counted: programs 1.746504, network fees 0.003830, all other accounts 0.141190; this chain asks 2575 lamports a byte
+ok    verify, by itself, on both nodes: 194 checks right on both nodes
+ok    a second run finds nothing to do: 2 looks, no SOL spent
+
+## kill-sent: killed: sent (from 19 s to 78 s)
+ok    killed right after sending, not knowing each of 33 points: the set-up ends READY: 33 kills, 42 s; READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/kill-sent/state/SHEET.md
+     killed at: upload account percolator, deploy percolator, upload account risk_controller, deploy risk_controller, upload account feed_relay, deploy feed_relay, upload account launcher, deploy launcher, upload account push_feed, deploy push_feed, upload account insurance_module, deploy insurance_module, relay root, price root, exchange, launcher, hand over, price accounts, propose price-set, execute price-set, market accounts, propose market, propose pool, propose seat-and-cap, propose set-up-key-leaves, execute market, market price, pool accounts, execute pool, seat account, execute seat-and-cap, seat record, execute set-up-key-leaves
+ok    what the runs counted together is what is gone: 1.891524 SOL
+
+## what the kills cost
+ok    kill-sent: 1.891524 SOL, 0.000000 against the clean run
+
+8 right, 0 wrong (78 s)
+
+==================== rehearse (clean roles trade fix names): success
+mainnet 4.5.2: 262 features active, 39 not; rent of 1000 bytes 2904600
+practice chain 3XYEkk65CsfRLiGPJ5kaqsqHirWmSNzVXGTap55vRXdb: solana-test-validator "4.5.2" with the feature set, the Squads program and the USDC of mainnet
+files: percolator baf7946f, risk_controller 6974447d, feed_relay 7047de28, launcher 3d3419e8, push_feed f93d7ae6, insurance_module 9c4d01fa
+
+## clean: from nothing to a market, without a stop (from 19 s to 66 s)
+     05:41:24  0.631104 SOL  deploy percolator (244752 bytes)
+     05:41:24  0.485359 SOL  deploy risk_controller (188152 bytes)
+     05:41:24  0.191068 SOL  deploy feed_relay (73864 bytes)
+     05:41:24  0.187112 SOL  deploy launcher (72328 bytes)
+     05:41:24  0.130895 SOL  deploy push_feed (50496 bytes)
+     05:41:24  0.120966 SOL  deploy insurance_module (46640 bytes)
+     05:41:24  0.070825 SOL  price relay: registrar = admin multisig, price set named
+     05:41:24  0.000824 SOL  price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:41:24  0.001290 SOL  the closed exchange for USDC
+     05:41:24  0.031230 SOL  launcher: owner = admin multisig
+     05:41:24  0.000000 SOL  upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:41:24  0.004545 SOL  empty accounts of the price set, the SOL price and the multisig's USDC
+     05:41:24  0.005088 SOL  SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:41:24  0.003111 SOL  empty accounts of the market
+     05:41:24  0.016027 SOL  SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:41:24  0.001236 SOL  the market follows the SOL price; only the admin multisig can halt it
+     05:41:24  0.006860 SOL  empty accounts of the pool and the seat
+     05:41:24  0.000000 SOL  SIGNERS: the pool with 130 USDC
+     05:41:24  0.001154 SOL  empty account of our own seat
+     05:41:24  0.000000 SOL  SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:41:24  0.001448 SOL  the seat's record at the pool
+     05:41:24  0.002184 SOL  SIGNERS: the set-up key leaves the admin multisig
+     05:41:24  up to 1.896933 SOL, 1.892324 SOL of it rent. For the approval: costSol 2.09 (a tenth more, for restarts), costUsdc 200. The set-up key has 4.000000 SOL. Plan 62a1deb3f22c81ece00e8548d32b05b73f9f752f1ff28884b3c6fe33a2e6e4b2
+     05:41:25  practice chain on this computer
+     05:41:25  plan 62a1deb3f22c81ec; 22 steps left, up to 1.896933 SOL (1.892324 SOL of it rent); the set-up key has 4.000000 SOL
+     05:41:25  -> deploy percolator (244752 bytes)
+     05:41:25  percolator: 0 of 255 pieces are there, sending 255
+     05:41:28     done: deploy percolator (244752 bytes)
+     05:41:28  -> deploy risk_controller (188152 bytes)
+     05:41:28  risk_controller: 0 of 196 pieces are there, sending 196
+     05:41:31     done: deploy risk_controller (188152 bytes)
+     05:41:31  -> deploy feed_relay (73864 bytes)
+     05:41:31  feed_relay: 0 of 77 pieces are there, sending 77
+     05:41:33     done: deploy feed_relay (73864 bytes)
+     05:41:33  -> deploy launcher (72328 bytes)
+     05:41:33  launcher: 0 of 76 pieces are there, sending 76
+     05:41:35     done: deploy launcher (72328 bytes)
+     05:41:35  -> deploy push_feed (50496 bytes)
+     05:41:35  push_feed: 0 of 53 pieces are there, sending 53
+     05:41:36     done: deploy push_feed (50496 bytes)
+     05:41:36  -> deploy insurance_module (46640 bytes)
+     05:41:37  insurance_module: 0 of 49 pieces are there, sending 49
+     05:41:38     done: deploy insurance_module (46640 bytes)
+     05:41:38  -> check all six programs on both nodes
+     05:41:38  all six programs: the same bytes on both nodes, and they are the reviewed files
+     05:41:38     done: check all six programs on both nodes
+     05:41:38  -> price relay: registrar = admin multisig, price set named
+     05:41:38     done: price relay: registrar = admin multisig, price set named
+     05:41:38  -> price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:41:39     done: price program: admin = admin multisig, guardian = guardian multisig, two pausers
+     05:41:39  -> the closed exchange for USDC
+     05:41:39     done: the closed exchange for USDC
+     05:41:39  -> launcher: owner = admin multisig
+     05:41:39     done: launcher: owner = admin multisig
+     05:41:39  -> upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:41:40     done: upgrade key of all six programs = upgrade multisig (waits 24 h)
+     05:41:40  -> both nodes show the new upgrade key
+     05:41:40  the set-up key can no longer change any program; every role that stays for ever is the plan's, on both nodes
+     05:41:40     done: both nodes show the new upgrade key
+     05:41:40  -> empty accounts of the price set, the SOL price and the multisig's USDC
+     05:41:40     done: empty accounts of the price set, the SOL price and the multisig's USDC
+     05:41:40  -> SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:41:41  proposal 2: price-set
+     05:41:41  "price-set" (proposal 2 of J76yddQpEBLZcSg3qko5GjtYVGHY1d6PdBZX2CkspiR7) has 0 of 2 signatures
+     05:41:42     done: SIGNERS: the three price keys, the SOL price, the risk controller named
+     05:41:42  -> ROBOTS: every price key posts, two agree, and the price is inside the plan's limits
+     05:41:42  the SOL price waits for the robots: 0 of 3 keys post
+     05:41:44  SOL price 60.30 USD, all 3 keys post
+     05:41:44     done: ROBOTS: every price key posts, two agree, and the price is inside the plan's limits
+     05:41:44  -> empty accounts of the market
+     05:41:44     done: empty accounts of the market
+     05:41:44  -> SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:41:45  proposal 3: market
+     05:41:45  proposal 4: pool
+     05:41:45  proposal 5: seat-and-cap
+     05:41:46  proposal 6: set-up-key-leaves
+     05:41:46  "pool" (proposal 4 of J76yddQpEBLZcSg3qko5GjtYVGHY1d6PdBZX2CkspiR7) has 0 of 2 signatures
+     05:41:48     done: SIGNERS: all that is left (market, pool, seat and cap, the set-up key leaves); then the SOL market with its loss buffer filled
+     05:41:48  -> the market follows the SOL price; only the admin multisig can halt it
+     05:41:48     done: the market follows the SOL price; only the admin multisig can halt it
+     05:41:48  -> empty accounts of the pool and the seat
+     05:41:48     done: empty accounts of the pool and the seat
+     05:41:48  -> SIGNERS: the pool with 130 USDC
+     05:41:49  proposal 4: pool
+     05:41:49     done: SIGNERS: the pool with 130 USDC
+     05:41:49  -> empty account of our own seat
+     05:41:49     done: empty account of our own seat
+     05:41:49  -> SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:41:49  proposal 5: seat-and-cap
+     05:41:50     done: SIGNERS: our own seat with 20 USDC, open interest at most 40 USD a side for now
+     05:41:50  -> the seat's record at the pool
+     05:41:50     done: the seat's record at the pool
+     05:41:50  -> SIGNERS: the set-up key leaves the admin multisig
+     05:41:50  proposal 6: set-up-key-leaves
+     05:41:50     done: SIGNERS: the set-up key leaves the admin multisig
+     05:41:50  READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/clean/state/SHEET.md
+ok    clean run ends READY, nothing moved: 26 s
+ok    the SOL it says is the SOL that is gone: 1.891524 SOL; estimated at most 1.896933
+ok    the estimate was not too low
+     SOL counted: programs 1.746504, network fees 0.003830, all other accounts 0.141190; this chain asks 2575 lamports a byte
+ok    verify, by itself, on both nodes: 194 checks right on both nodes
+ok    a second run finds nothing to do: 2 looks, no SOL spent
+
+## roles: who can do what afterwards (from 66 s to 72 s)
+ok    the set-up key cannot take a program back: Simulation failed. Message: Transaction simulation failed: Error processing Instruction 1: Incorrect authority provided. Logs: [ "Program ComputeBudget111111111
+ok    the set-up key cannot name a controller: error 974
+ok    the set-up key cannot make a price: error 1305
+ok    the set-up key cannot propose in the admin multisig any more: error 6005
+ok    one signer of three cannot take the pool out: error 6008
+ok    two of three can (5 USDC out of the pool)
+ok    any one of the three pauses the price
+ok    and starts it again
+ok    a pause key pauses
+ok    and cannot start it again: error 1314
+ok    a pause key pauses once, not twice: error 1314
+ok    until one of the three arms it again
+ok    the admin multisig halts the market
+
+## trade: a stranger trades on the market that was made (from 72 s to 80 s)
+ok    a stranger buys 0.08 SOL (about 5 USD) from the pool: LANDED; crank LANDED
+ok    0.9 SOL (54 USD) is more than the pool takes: error 1024
+ok    and closes it: LANDED
+ok    and takes the money home: 30.00 in, 29.95 out
+ok    after all of that verify still finds code, keys and limits right: 194 checks right on both nodes
+
+## fix: larger fixes go in through the upgrade multisig (from 80 s to 135 s)
+ok    two signatures alone do not do it, the waiting time counts: error 6021
+ok    5,000 bytes longer: goes in after the wait, the room comes by itself (SIMD-0433): LANDED
+ok    12,000 bytes longer than that: refused, an account grows by 10,240 bytes at most in a call through the multisig: Simulation failed. Message: Transaction simulation failed: Error processing Instruction 1: Failed to reallocate account data. Logs: [ "Program ComputeBudget1111
+ok    anybody makes the room, in a transaction of its own: LANDED
+ok    and then the same fix goes in through the multisig: LANDED
+ok    the price goes on with the new file
+ok    verify notices that the code is not the plan's any more: REFUSED (check-failed): 2 of 194 checks are wrong
+
+## names: names that are taken, and strangers who are first (from 66 s to 145 s)
+ok    somebody paid to the first program's data address: that name is dead: REFUSED (used-name): the data account of percolator: 7eYeE2i3VJJaFVo3W8aCRC8gxEMPqH2PQwVaiFtKM7TL is taken on this chain by something else. Make new keys (a new state folder with `new`) and start again.
+ok    the program address of an earlier set-up: REFUSED (wrong-authority): program percolator: its upgrade key is H7p3nR8wtpT4L2M5cD6v4iSv5RA9eXueTo1CoxHD1Kek, neither the set-up key nor the multisig
+ok    a stranger paid to 15 of our addresses and took the first step of the exchange: the set-up goes through: the stranger's step: LANDED; READY. 194 checks right on both nodes. Spent by the set-up key: 1.876822 SOL. Sheet: /tmp/out/strangers/state/SHEET.md
+
+33 right, 0 wrong (145 s)
+
+==================== rehearse (gate keys nodes sol): success
+mainnet 4.5.2: 262 features active, 39 not; rent of 1000 bytes 2904600
+practice chain 9sEvDYgGSqPaYPuDg7hQkBmNcVbi3k5pearSLmT8Dnia: solana-test-validator "4.5.2" with the feature set, the Squads program and the USDC of mainnet
+files: percolator baf7946f, risk_controller 6974447d, feed_relay 7047de28, launcher 3d3419e8, push_feed f93d7ae6, insurance_module 9c4d01fa
+
+## keys: wrong keys, wrong files, wrong multisigs: refused before anything is sent (from 19 s to 55 s)
+ok    another set-up key: REFUSED (wrong-key): the set-up key file is CZ2yH9BZ6ccThVMagpEETj5kpbMzyFp96VRNCSZwMDTQ, the plan says J5BjVNDUKZPLhN1BB8qPET6pevaFfuAJ4uXd1fpXCUWV
+ok    no key file: REFUSED (no-key): the set-up key: no usable key file at /tmp/out/keys/none.json
+ok    an account's key was changed: REFUSED (wrong-key): the key file market.json is not the plan's market
+ok    one bit of one program file is wrong: REFUSED (wrong-file): launcher.so is not the reviewed file: 72328 bytes, sha256 b93af51f1e3a5b81b2c7c122306248a7309cfc13b9e265275cdab5c3812d6cf5; wanted 72328 bytes, 3d3419e8ba7348eacf6fcf26c1e99099c0001286199b1504e39457d6d3e18410
+ok    the vault's address in the place of the multisig's: REFUSED (not-a-multisig): admin: F4pfqHDzQ8KobDNzAKRd3VoEARuCx8rzyT1HsrSEBWUF is not a Squads multisig. (A vault's address does not do either: give the multisig, the vault is worked out from it.)
+ok    a wallet in the place of the guardian multisig: REFUSED (not-a-multisig): guardian: 6vBRnWp5YQbZLQ3N3rjfRhmqQbsUbtVCT5xRFvtYz8u is not a Squads multisig. (A vault's address does not do either: give the multisig, the vault is worked out from it.)
+ok    a voter who is not in the multisig: REFUSED (wrong-multisig): upgrade: may vote on chain: 4xJHbpEFiHG8VSbhpgM5gNB71wUJ3UiXoNpKwQKbnUP9, 6vBRnWp5YQbZLQ3N3rjfRhmqQbsUbtVCT5xRFvtYz8u, EwatHFQDT6pMU5RpsqJHSY5sZfaPwq5GbBvRn67xdA5h; in the settings: 6vBRnWp5YQbZLQ3N3rjfRhmqQbsUbtVCT5xRFvtYz8u, CZ2yH9BZ6ccThVMagpEETj5kpbMzyFp96VRNCSZwMDTQ, EwatHFQDT6pMU5RpsqJHSY5sZfaPwq5
+ok    the upgrade multisig waits less than the settings say: REFUSED (wrong-multisig): upgrade: waits 12 s on chain, 86400 s in the settings
+ok    the guardian needs another number of signatures: REFUSED (wrong-multisig): guardian: 1 signatures on chain, 2 in the settings
+ok    two signers who may vote and nothing else: REFUSED (wrong-multisig): admin: 4xJHbpEFiHG8VSbhpgM5gNB71wUJ3UiXoNpKwQKbnUP9, EwatHFQDT6pMU5RpsqJHSY5sZfaPwq5GbBvRn67xdA5h may vote, but not also propose and execute. If the others are lost, the role is dead: every signer needs all three rights.
+ok    a multisig that has never signed: REFUSED (never-signed): the guardian multisig has never signed anything. Roles that can never be changed are not given to a multisig that nobody has tried: let its signers send one small transaction from its vault first.
+ok    a stranger may propose in the multisig: REFUSED (wrong-multisig): guardian: CZ2yH9BZ6ccThVMagpEETj5kpbMzyFp96VRNCSZwMDTQ may propose or execute and is not in the settings
+ok    the set-up key is not in the admin multisig: REFUSED (no-helper): the set-up key J5BjVNDUKZPLhN1BB8qPET6pevaFfuAJ4uXd1fpXCUWV must stand in the admin multisig with the rights to propose and to execute, and without a vote
+ok    money with other decimals (wrapped SOL): REFUSED (wrong-mint): So11111111111111111111111111111111111111112 has 9 decimals, USDC has 6
+ok    one signature for the admin: REFUSED (weak-multisig): upgrade and admin need at least 2 signatures
+ok    a price key that is also a signer: REFUSED (key-twice): 6vBRnWp5YQbZLQ3N3rjfRhmqQbsUbtVCT5xRFvtYz8u is a price or pause key and also a voter or the set-up key
+ok    somebody changed a hash in the plan: REFUSED (plan-changed): the plan's launcher is not the reviewed file of programs.json
+ok    through all of that nothing was sent
+
+## gate: mainnet stays shut without an approval (from 19 s to 58 s)
+ok    a node that says it is mainnet: no approval, no run: REFUSED (no-approval): This is MAINNET. It runs only with --approval FILE: a file that the owner wrote, that names this plan, today's date and the cost. Nothing was sent.
+ok    one host twice: REFUSED (two-nodes): the two nodes are the same host; they must be two providers
+ok    an approval file that is not there: REFUSED (no-approval): This is MAINNET, and there is no approval file at /tmp/out/gate/none.json. Nothing was sent.
+ok    an approval of yesterday: REFUSED (approval-other-day): the approval is for 2026-01-01, today is 2026-12-30 (UTC)
+ok    an approval of another plan: REFUSED (approval-other-plan): the approval is for plan 0000000000000000000000000000000000000000000000000000000000000000, this is 9127e0329d54d025ba4d370bd94918cade9e59677ca426ae5648490eabddb5ef
+ok    an approval of another chain: REFUSED (approval-other-chain): the approval is for chain 5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d, this is 9sEvDYgGSqPaYPuDg7hQkBmNcVbi3k5pearSLmT8Dnia
+ok    an approval without a cost: REFUSED (approval-no-cost): the approval names no cost (costSol and costUsdc, numbers)
+ok    an approval of less than it costs: REFUSED (approval-too-little): the set-up costs up to 1.896933 SOL, the approval allows 0.500000 SOL
+ok    an approval of less USDC: REFUSED (approval-too-little): the set-up moves 200.00 USDC, the approval allows 100.00
+ok    through all of that nothing was sent
+ok    look has nothing to show before code and roles stand: REFUSED (wrong-root): code and roles: programs, percolator: code: unreadable (Cannot read properties of null (reading 'bytes')), wanted baf7946f841d16ef6936db719108dbecc234e80d14ac3ab33e925c353682decf; programs, percolator: length: unreadable (Cannot read properties of null (reading 'data')), wanted 244752; programs, percolator:
+ok    look with the hash of another plan: REFUSED (approval-other-plan): this folder's plan is 9127e0329d54d025ba4d370bd94918cade9e59677ca426ae5648490eabddb5ef, you were told 0000000000000000000000000000000000000000000000000000000000000000. Sign nothing.
+ok    the right one lets it go on (here: to the point where the signers are needed): WAITING (signatures): "price-set" (proposal 2 of AGv8hzUeLX5kzpEG8WhW9Zx1CjAY3sxF9cY2Hpi1m5LV) has 0 of 2 signatures. Run the same command again when the signers are done.
+ok    look, on a signer's computer, knows the first proposal: proposal 2: IS "price-set", 0 of 2 signatures | 1 open, 0 not from this plan
+
+## sol: too little SOL (from 58 s to 104 s)
+ok    too little from the start: refused, nothing sent, and it says how much is missing: REFUSED (too-little-sol): the set-up key 2REXe6QrNaHRjQ1S1Q6Jtp2ZcHTLyLJUH9f4JxcVAZUP has 1.000000 SOL, the rest of the set-up needs up to 1.896933 SOL: send 0.896933 SOL more. Nothing was sent.
+ok    not a lamport is gone
+ok    the SOL is taken away in the middle: it stops: LANDED; at the reason, then run the same command again: it goes on from here.
+ok    the next start says how much is missing: REFUSED (too-little-sol): the set-up key 2REXe6QrNaHRjQ1S1Q6Jtp2ZcHTLyLJUH9f4JxcVAZUP has 0.060000 SOL, the rest of the set-up needs up to 0.586465 SOL: send 0.526465 SOL more. Nothing was sent.
+ok    with exactly that much it goes on to the end: READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/sol/state/SHEET.md
+ok    money paid in between hides nothing: what it counted is what it spent: 1.891524 SOL
+
+## nodes: a node that lies, sleeps or is away (from 55 s to 183 s)
+ok    the second node is away: REFUSED (node-silent): node 2 (127.0.0.1:18992) does not answer (which chain): fetch failed
+ok    the second node is 1000 slots behind: REFUSED (node-behind): one node is 1000 slots behind the other
+ok    the two nodes are on different chains: REFUSED (nodes-differ): the two nodes are on different chains: 9sEvDYgGSqPaYPuDg7hQkBmNcVbi3k5pearSLmT8Dnia and 5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d
+ok    nothing was sent
+ok    one node shows other code for one program: it stops before the roots: REFUSED (nodes-differ): the two nodes do not show the same program data (9wXaobmiadh3YJ43v78SyBSBeFZyMgjoKFJrMmWFCkY6). Stop and find out which one is wrong.
+ok    no root was made
+ok    and the upgrade key has not moved
+ok    when the node is right again it goes on from there: WAITING (signatures): "price-set" (proposal 2 of Cnf1ZbZWeaqVg4cxFPKUjDu7H6zVvJnqCP1YuT8nrQoK) has 0 of 2 signatures. Run the same command again when the signers are done.
+
+46 right, 0 wrong (183 s)
+
+==================== rehearse (people price stranger): success
+mainnet 4.5.2: 262 features active, 39 not; rent of 1000 bytes 2904600
+practice chain 2WvmB8FvUopdf81y7cF3DUmRXfp3ZBpXv6Ec2tGN1Tpa: solana-test-validator "4.5.2" with the feature set, the Squads program and the USDC of mainnet
+files: percolator baf7946f, risk_controller 6974447d, feed_relay 7047de28, launcher 3d3419e8, push_feed f93d7ae6, insurance_module 9c4d01fa
+
+## people: signers, robots and money that are not as they should be (from 19 s to 106 s)
+ok    the signers refuse the price set: REFUSED (signers-said-no): The signers refused "price-set" (proposal 2). Nothing of it was done.
+ok    the next run does not ask again by itself: REFUSED (signers-said-no): The signers refused "price-set" (proposal 2). Find out why. If it is right after all: run again with --again price-set
+ok    asked again and signed; then the robots say 95 USD for a SOL, the plan allows 90: no market: REFUSED (wrong-price): the price robots say SOL = 95 USD; the plan allows 40 to 90. No market is made on it.
+ok    there is no market account
+ok    the price is right again; it waits for the money and says where to: WAITING (money): 0.00 of 200.00 USDC are at 9r2kz4p6XSxrBco6CJfFhS4gifFRDWEZVh5rWaYFc9FA. Send the rest and run the same command again.
+ok    two runs at the same time: REFUSED (runs-already): another run (process 2784) works on /tmp/out/people/state
+ok    look: a proposal that is not from the plan is named: proposal 4: NOT FROM THIS PLAN. Do not sign it. | 1 open, 1 not from this plan
+
+## price: the price moves while the signers are asleep (from 19 s to 134 s)
+ok    all that is left to sign is proposed at once, and no market is made before all of it is signed: WAITING (signatures): "market" (proposal 3 of HfbBH7frXNgtfWmtNPLCUfFcob7drDHVWbtu72qa1u9Q) has 0 of 2 signatures. Run the same command again when the signers are done.
+ok    look knows all four: proposal 3: IS "market", 0 of 2 signatures | proposal 4: IS "pool", 0 of 2 signatures | proposal 5: IS "seat-and-cap", 0 of 2 signatures | proposal 6: IS "set-up-key-leaves", 0 of 2 signatures | 4 open, 0 not from this plan
+     the feed says 75.001 / 75.001 USD
+ok    look: the old market proposal does not fit the new price
+ok    SOL went from 60 to 75 USD: a new market proposal, and the set-up ends READY: READY. 194 checks right on both nodes. Spent by the set-up key: 1.895780 SOL. Sheet: /tmp/out/price/state/SHEET.md
+
+## stranger: a stranger makes a market on our launcher first (from 106 s to 149 s)
+ok    his market is number 1, ours comes after it and the set-up ends READY: his: LANDED; READY. 194 checks right on both nodes. Spent by the set-up key: 1.891524 SOL. Sheet: /tmp/out/stranger/state/SHEET.md
+
+12 right, 0 wrong (149 s)
