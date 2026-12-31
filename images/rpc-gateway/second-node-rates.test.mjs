@@ -152,14 +152,14 @@ test("25 an answer that is cut off is an error at once with a second node too, a
 // ---- rows 26 on: one keyed node and the free one, at the rates the task runs with (keyed 60 a second, free 1.9, burst 20) ----
 const REAL = { nodes: [], upstreams: [`${K1};rate=60;notmethods=getProgramAccounts`, `${F};rate=1.9`], burstCap: 20, methodRate: 40, deadlineMs: 30_000 };
 const R429 = { status: 429, text: "" }, R503 = { status: 503, text: "" }, gone = () => { throw new Error("socket hang up"); };
-const soon = async (p, ms = 12_000) => { const t = Date.now(), r = await Promise.race([p, sleep(ms).then(() => ({ error: { message: `nothing in ${ms} ms` } }))]); return { r, ms: Date.now() - t }; };
+const inTime = async (p, ms = 12_000) => { const t = Date.now(), r = await Promise.race([p, sleep(ms).then(() => ({ error: { message: `nothing in ${ms} ms` } }))]); return { r, ms: Date.now() - t }; };
 
 test("26 the first node fails a question once and the free node says no (429 or quota): the first node is asked again, in seconds", async () => {
   const fails = { "-32005": () => IMAX, "401": () => ({ status: 401, text: "" }), "no JSON": () => ({ status: 200, text: "<html>" }), "503": () => R503, "no such slot": () => no(-32004, "not here"), "no connection": gone };
   const noes = [R429, { status: 429, text: "max usage reached" }];
   await Promise.all(Object.entries(fails).flatMap(([why, bad]) => noes.map(async (said) => {
     let n = 0; const { g } = mk((node) => (node !== "one" ? said : ++n === 1 ? bad() : ok("one")), REAL);
-    const { r, ms } = await soon(read(g)); assert.equal(r.result, "one", `${why} then ${said.text || 429}: ${r.error?.message}`); assert.ok(ms < 9000, `${why}: ${ms} ms`);
+    const { r, ms } = await inTime(read(g)); assert.equal(r.result, "one", `${why} then ${said.text || 429}: ${r.error?.message}`); assert.ok(ms < 9000, `${why}: ${ms} ms`);
   })));
 });
 
@@ -179,7 +179,7 @@ test("28 a node that rests is asked at once when no other node can answer", asyn
   await Promise.all(Object.entries(bads).flatMap(([why, bad]) => ["getBalance", "sendTransaction"].map(async (m) => {
     let one = true, two = false; const { g } = mk((node) => (node === "one" ? (one ? IMAX : ok("one")) : two ? bad() : ok("two")), REAL);
     for (let i = 0; i < 4; i++) assert.equal((await read(g, m)).result, "two");
-    one = false; two = true; const { r, ms } = await soon(read(g, m), 6000); assert.equal(r.result, "one", `${m}, free ${why}: ${r.error?.message}`); assert.ok(ms < 2000, `${m}, free ${why}: ${ms} ms`);
+    one = false; two = true; const { r, ms } = await inTime(read(g, m), 6000); assert.equal(r.result, "one", `${m}, free ${why}: ${r.error?.message}`); assert.ok(ms < 2000, `${m}, free ${why}: ${ms} ms`);
   })));
 });
 
@@ -190,5 +190,5 @@ test("29 the same for lists: the resting list node is asked when the free node c
     { ...REAL, gpaRate: 20, gpaComplete: { badMs: 0, retryMs: 1 } });
   g.feat.gpaComplete = true; const list = () => g.submit("keeper", LIST, ["Prog1111111111111111111111111111111111111111", { encoding: "base64", commitment: "confirmed", withContext: true }]);
   assert.equal((await list()).result.value.length, 1); paid = true; for (let i = 0; i < 3; i++) assert.equal((await list()).result.value.length, 1);
-  paid = false; free = true; const { r, ms } = await soon(list(), 6000); assert.equal(r.result?.value?.length, 1, r.error?.message); assert.ok(ms < 3000, `${ms} ms`);
+  paid = false; free = true; const { r, ms } = await inTime(list(), 6000); assert.equal(r.result?.value?.length, 1, r.error?.message); assert.ok(ms < 3000, `${ms} ms`);
 });
