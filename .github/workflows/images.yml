@@ -122,7 +122,7 @@ jobs:
           mkdir -p ctx/gateway ctx/sup && mv src-keeper ctx/keeper && mv src-saver ctx/saver && mv src-price ctx/price && mv src-indexer ctx/indexer && mv src-lean/companions ctx/lean
           cp images/devnet-one/shim.mjs ctx/lean/orders-server/shim.mjs
           cp images/rpc-gateway/gateway.mjs images/rpc-gateway/gpa-complete.mjs images/rpc-gateway/features.json ctx/gateway/
-          cp images/devnet-one/main.mjs images/devnet-one/stack.mjs images/devnet-one/supervisor.mjs images/devnet-one/env-from-file.mjs images/devnet-one/limits.mjs ctx/sup/
+          cp images/devnet-one/main.mjs images/devnet-one/stack.mjs images/devnet-one/supervisor.mjs images/devnet-one/env-from-file.mjs images/devnet-one/limits.mjs images/devnet-one/quiet.mjs ctx/sup/
           cp images/obs/obs.mjs ctx/
           args=(); for v in KEEPER_SHA INDEXER_SHA SAVER_SHA PRICE_SHA ORDERS_SHA; do args+=(--build-arg "$v=${!v}"); done
           docker build -f images/devnet-one/Dockerfile --build-arg "GIT_SHA=${{ github.sha }}" "${args[@]}" -t one:ci ctx

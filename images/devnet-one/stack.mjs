@@ -4,14 +4,16 @@
 // The least that starts it: the keeper's key and the keyed RPC url. No tunnel token = no tunnel; the price pushers are switches, both off.
 // LIMITS_TOKEN = the site's limit store runs too.
 // KEEPER=saver runs the keeper of #612 (a saver with its own nodes, and the outsider that says whether it does its work) in place of the launch keeper.
+// HELPER=on runs #612's helper beside them with a key of its own: a second one beside the Mac's. QUIET_KEEPERS says which keepers to miss (quiet.mjs).
 // ROLE=seat is another task from the same image: ONE home of one price key outside the Mac. Gateway, the node shim, the price robot (#610), the
 // orders feed, one price server (percolator-lean orders-server) and its tunnel; nothing else of the stack.
 import { createPrivateKey, createPublicKey, generateKeyPairSync } from "node:crypto";
 import { chmodSync, chownSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { parseKeepers, quietWatch } from "./quiet.mjs";
 
-export const UID = { gateway: 10001, keeper: 10002, pusher: 10003, indexer: 10004, tunnel: 10005, pushfeed: 10006, saver: 10007, outsider: 10008, shim: 10009, limits: 10010 };
+export const UID = { gateway: 10001, keeper: 10002, pusher: 10003, indexer: 10004, tunnel: 10005, pushfeed: 10006, saver: 10007, outsider: 10008, shim: 10009, limits: 10010, helper: 10011 };
 const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 /** the options of the Mac's keyed upstream, for one that names none: without a rate the gateway gives it 1 request a second; and Helius devnet leaves
  *  accounts out of getProgramAccounts with no error, so lists are not simply asked of it (the gateway's gpaComplete puts them together) */
@@ -205,6 +207,8 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   const seat = role === "seat";
   const keeperKind = env.KEEPER?.trim() || "launch";
   if (keeperKind !== "launch" && keeperKind !== "saver") throw new Error("KEEPER is launch or saver");
+  const helper = !seat && env.HELPER?.trim() === "on";
+  if (helper && keeperKind !== "saver") throw new Error("HELPER=on goes with KEEPER=saver: the helper is its second process");
 
   const secrets = [];
   const dir = (path, mode, uid) => { mkdirSync(path, { recursive: true }); chmodSync(path, mode); if (asRoot && uid !== undefined) chownSync(path, uid, uid); return path; };
@@ -305,6 +309,26 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     const own = keyedFirst("outsider", "OUTSIDER_RPC_URL"), keyed = own ?? keyedFirst("outsider", "SAVER_RPC_URL"), free = nodes("OUTSIDER_NODES");
     if (!own && free.length < 2) throw new Error("the outsider needs at least two nodes");
     outsiderHealth = part("outsider", "outsider", keyed, free, { LEAN_WATCH_KEYS: need("KEEPER_KEYS"), LEAN_PAYER_WARN_SOL: "3", LEAN_PAYER_CRIT_SOL: "1" }, keyed ? [] : [gw("outsider")]);
+    if (helper) {
+      // The helper lives off lists. From AWS the free nodes refuse them (429), and this task's gateway asks the paid node for a list only after a
+      // free one has given one: so, like the outsider, it asks the keyed node itself. That node's lists can miss accounts; the keeper keeps what it
+      // has seen until a read by address says that it is gone, so a miss only delays. It signs only when LIVE and HELPER_LIVE both say so.
+      // Two helpers do the same work; the programs take the first. Its key is its own: not the saver's, not one that another keeper signs with.
+      const h = signer("helper", "HELPER_KEYPAIR", "HELPER_PUBKEY"), url = keyedFirst("helper", "SAVER_RPC_URL");
+      if (!url) throw new Error("the helper needs the keyed node (SAVER_RPC_URL): from AWS the free ones refuse lists");
+      const health = join(state("helper"), "health.json"), signs = live.length > 0 && env.HELPER_LIVE?.trim() === "on";
+      specs.push({
+        name: "helper", uid: UID.helper, cwd: join(app, "saver"), stopPhase: 0, stopMs: 10_000,
+        cmd: [node, "--import", `file://${join(app, "sup/env-from-file.mjs")}`, "--import", "tsx/esm", "src/lean-keeper.ts", ...(signs ? live : [])],
+        env: sentry("helper", "lean-keeper\\.ts$", {
+          ...base, LEAN_KEEPER: "helper", LEAN_CLUSTER: "devnet", LEAN_STACK_MANIFEST: manifestFile, LEAN_KEYPAIR: h.keyFile, LEAN_HEALTH_FILE: health,
+          LEAN_RPC_URL_SECRET_FILE: url, LEAN_RPC_FALLBACKS: nodes("HELPER_NODES").join(",") || "off", LEAN_RPC_PER_MIN: env.HELPER_RPC_PER_MIN ?? "120",
+        }),
+        // the keeper begins a worker anew after a minute without a look, so only a process that writes nothing can be told from here; a blind one
+        // shows as a quiet keeper
+        refused: h.refused, alive: fileFresh(health, 300_000), graceMs: 180_000, everyMs: 15_000, failures: 3,
+      });
+    }
   } else {
     const k = signer("keeper", "KEEPER_KEYPAIR", "KEEPER_PUBKEY");
     specs.push({
@@ -397,6 +421,14 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   const watch = watchWork({ keeperHealth: outsiderHealth ? (live.length ? outsiderHealth : undefined) : join(keeperData, "health.json"), keeperFaultMs: outsiderHealth ? 120_000 : 600_000, pusherHealth });
   setInterval(() => { void fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(8_000) }).then((r) => r.json()).then((h) => watch.indexer(h)).catch(() => {}); }, 60_000).unref();
   const notes = (now) => watch.notes(now);
+  // a keeper that has gone quiet: a line of its own, with an alarm of its own, so that it neither hides nor is hidden by the process alarm
+  let keepers = [];
+  // a wrong setting of the watch must never stop the task: it is said, and the rest runs
+  try { keepers = parseKeepers(env.QUIET_KEEPERS); } catch (e) { console.log(`ALERT devnet-one process=keeper-watch is off: ${e.message}`); }
+  if (keepers.length) {
+    const look = quietWatch({ keepers, rpc: gw("keeper") });
+    setInterval(() => { void look().then((found) => { for (const line of found) console.log(`KEEPER-QUIET ${line}`); }); }, 60_000).unref();
+  }
 
   return { specs, secrets, notes, skipped };
 
@@ -483,5 +515,5 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
 
 /** The names of the environment variables that carry secrets: the entry point drops them as soon as the files are written. */
 export const SECRET_ENV = ["KEEPER_KEYPAIR", "PUSHER_KEYPAIR", "PUSHFEED_KEYPAIR", "HERMES_KEY", "TUNNEL_TOKEN", "RPC_URLS", "INDEXER_WS_URL", "SENTRY_DSN",
-  "SAVER_RPC_URL", "OUTSIDER_RPC_URL", "ORDERS_WS_KEY", "POOL_KEY_1", "POOL_KEY_3", "LIMITS_TOKEN"];
+  "SAVER_RPC_URL", "OUTSIDER_RPC_URL", "HELPER_KEYPAIR", "ORDERS_WS_KEY", "POOL_KEY_1", "POOL_KEY_3", "LIMITS_TOKEN"];
 export const readManifest = (path) => JSON.parse(readFileSync(path, "utf8"));

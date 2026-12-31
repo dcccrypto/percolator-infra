@@ -8,6 +8,10 @@
                                   the main task to an image with a new indexer, on a NEW copy of its database that seed-indexer.py put there.
                                   The copy of before is left as it is: `back` reads it again. Indexer away some minutes.
   step.py keeper-live             the saver signs (W6)
+  step.py helper-on PUBKEY        a helper beside the Mac's, DRY, with its own key (parameter helper-keypair). RUNBOOK-second-keeper.md
+  step.py helper-live             that helper signs
+  step.py quiet-watch role:name=address ..
+                                  the keepers elsewhere that the task misses when they stop signing, and the alarm for it
   step.py manifest [FILE]         the public stack manifest of the switch (W6b). Main task and seats are replaced.
   step.py price-live a|b          a seat's robot posts (W7). The Mac's robot keeps running: the program takes either.
   step.py orders-live a|b         a seat's price server takes over the Mac's (W7): Mac, then AWS, then DNS
@@ -36,6 +40,10 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 IMAGE = "ghcr.io/dcccrypto/percolator-devnet-one@"
 COPY = re.compile(r"lean-[0-9a-f]{8}\.sqlite")  # a new copy of the indexer's database, named after its head
 FORBIDDEN = [r"ALERT devnet-one", r"cannot write", r"PFP ALERT kind=no_list", r"PFP ALERT kind=key_not_live"]
+PUBKEY = re.compile(r"[1-9A-HJ-NP-Za-km-z]{32,44}")
+KEEPER_NAMED = re.compile(r"(saver|helper):[a-z0-9-]{1,20}=[1-9A-HJ-NP-Za-km-z]{32,44}")
+HELPER_ENV = ("HELPER", "HELPER_LIVE", "HELPER_PUBKEY", "HELPER_NODES", "HELPER_RPC_PER_MIN")
+QUIET_FOLLOWS = {"QUIET_KEEPERS": None}  # which AWS keepers are missed follows from which of them sign
 
 
 class Refused(Exception):
@@ -222,6 +230,12 @@ def check_task(address, change, rule):
                 continue
             if key == "image" and rule.get("image") and b.get(key) == rule["image"]:
                 continue
+            if key == "secrets" and rule.get("secrets"):  # a step may add or take away exactly the ones it names; none is ever pointed elsewhere
+                sa, sb = a.get(key, {}), b.get(key, {})
+                for n in sorted(set(sa) | set(sb)):
+                    if sa.get(n) != sb.get(n) and not (n in rule["secrets"] and None in (sa.get(n), sb.get(n))):
+                        problems.append(f"{address}: secret {n} changes")
+                continue
             if key == "environment":
                 ea, eb = a.get(key, {}), b.get(key, {})
                 for n in sorted(set(ea) | set(eb)):
@@ -297,7 +311,8 @@ def run_rules(seat):
     keys = ("desired_count", "wait_for_steady_state")
     if seat is None:
         return {"aws_ecs_service.stack": {"kind": "service", "keys": keys}, "terraform_data.ready": {"kind": "data"},
-                **{f"aws_cloudwatch_metric_alarm.{n}[0]": {"kind": "alarm"} for n in ("down", "memory")}}
+                **{f"aws_cloudwatch_metric_alarm.{n}[0]": {"kind": "alarm"} for n in ("down", "memory")},
+                **{f'aws_cloudwatch_metric_alarm.quiet["{r}"]': {"kind": "alarm"} for r in ("saver", "helper")}}
     return {f"aws_ecs_service.seat_{seat}[0]": {"kind": "service", "keys": keys}, f'terraform_data.seats_ready["{seat}"]': {"kind": "data"},
             **{f'aws_cloudwatch_metric_alarm.{n}["{seat}"]': {"kind": "alarm"} for n in ("seat_down", "seat_process")}}
 
@@ -349,7 +364,30 @@ def build(name, args, tf):
             checks = [(None, INDEXER_UP, {"image": image})]
     elif name == "keeper-live":
         new = top_set(tf, "live", "true")
-        rules, checks = main_rules(env={"LIVE": "on"}), [(None, [r'"keeper":"saver","mode":"live"'], {"env": {"LIVE": "on"}})]
+        rules, checks = main_rules(env={"LIVE": "on", **QUIET_FOLLOWS}), [(None, [r'"keeper":"saver","mode":"live"'], {"env": {"LIVE": "on"}})]
+    elif name == "helper-on":
+        if len(args) != 1 or not PUBKEY.fullmatch(args[0]):
+            raise Refused("give the helper's PUBLIC address (new-keys.mjs DIR helper-keypair prints it)")
+        new = top_put(top_put(tf, "helper", "true"), "helper_pubkey", f'"{args[0]}"')
+        rules = main_rules(env=dict.fromkeys(HELPER_ENV), secrets=("HELPER_KEYPAIR",))
+        rules.update({"aws_iam_role_policy.exec": {"kind": "data"}, "terraform_data.helper_ready[0]": {"kind": "alarm"}})  # alarm: made or removed, never changed
+        # (markets that it sees, not only that it started: one whose lists are refused runs and says markets 0)
+        checks = [(None, [SAVER, r'"keeper":"helper","mode":"dry",[^\n]*"markets":[1-9]'], {"env": {"HELPER": "on", "HELPER_LIVE": "off"}})]
+    elif name == "helper-live":
+        if not re.search(r"(?m)^helper[ \t]*=[ \t]*true\b", tf):
+            raise Refused("there is no helper yet: helper-on first")
+        if not re.search(r"(?m)^live[ \t]*=[ \t]*true\b", tf):
+            raise Refused("live = false: no keeper of this task signs (keeper-live first)")
+        new = top_put(tf, "helper_live", "true")
+        rules = main_rules(env={"HELPER_LIVE": "on", **QUIET_FOLLOWS})
+        checks = [(None, [r'"keeper":"helper","mode":"live"'], {"env": {"HELPER_LIVE": "on"}})]
+    elif name == "quiet-watch":
+        if not args or not all(KEEPER_NAMED.fullmatch(a) for a in args):
+            raise Refused("name the keepers elsewhere, each as role:name=address (role saver or helper)")
+        new = top_put(tf, "quiet_keepers", f'"{",".join(args)}"')
+        rules = main_rules(env=dict(QUIET_FOLLOWS))
+        rules.update({f'aws_cloudwatch_{a}.quiet["{r}"]': {"kind": "alarm"} for a in ("log_metric_filter", "metric_alarm") for r in ("saver", "helper")})
+        checks = [(None, [SAVER], {})]
     elif name == "manifest":
         new = tf
         rules, checks = main_rules(env={"MANIFEST_GZ_B64": None}), [(None, [SAVER], {})]
@@ -705,6 +743,7 @@ def orders_after(k):
 # ---- way back ------------------------------------------------------------------------------------------------------------------------------
 # step -> (setting, the task's variable, its dry value, the line a dry task logs)
 SIGNING = {"keeper-live": ("live", "LIVE", "off", lambda k: r'"keeper":"saver","mode":"dry"'),
+           "helper-live": ("helper_live", "HELPER_LIVE", "off", lambda k: r'"keeper":"helper","mode":"dry"'),
            "price-live": ("live", "LIVE", "off", lambda k: start_line(k, "dryrun")),
            "orders-live": ("orders_live", "ORDERS", "dry", lambda k: r"price server slot=\d+ peers=0 ")}
 
@@ -723,7 +762,7 @@ def back_signing(root, name, seat, before):
     setting, variable, dry, line = SIGNING[name]
     now = (root / TF).read_text()
     off = top_set(now, setting, "false") if seat is None else seat_set(now, seat, setting, "false")  # off, whatever `before` said
-    task = main_rules(env={variable: dry}) if seat is None else seat_rules(seat, env={variable: dry})
+    task = main_rules(env={variable: dry, **QUIET_FOLLOWS}) if seat is None else seat_rules(seat, env={variable: dry})
     stop_rules = {**task, **run_rules(seat)}
     (root / TF).write_text(run_set(off, seat, "false"))
     try:
@@ -763,7 +802,7 @@ def back(root):
     name, args, before = e["step"], e["args"], e["before"]
     say(f"back: undoing {name} {' '.join(args)}")
     if name in SIGNING:
-        left = back_signing(root, name, args[0] if name != "keeper-live" else None, before[TF])
+        left = back_signing(root, name, args[0] if name in ("price-live", "orders-live") else None, before[TF])
         if left:
             raise Failed(left)
     else:
@@ -774,6 +813,8 @@ def back(root):
             rules, checks = main_rules(image=top), [(None, [SAVER], {"image": top})]
         elif name == "indexer-new":
             rules, checks = main_rules(image=top, env={"LITESTREAM_GZ_B64": None}), [(None, INDEXER_UP, {"image": top})]
+        elif name in ("helper-on", "quiet-watch"):  # the rules of the step let what it made go again
+            checks = [(None, [SAVER], {})]
         elif name == "seats-image":
             rules, checks = {}, []
             for k in seats_of(prev):
@@ -802,6 +843,18 @@ def seeded(copy):
         raise Refused(f"cannot look for the new copy:\n{e}")
     if not (json.loads(got.strip() or "null") or {}).get("Contents"):
         raise Refused(f"there is no copy at {copy}: the indexer would start with an empty history. Run seed-indexer.py {copy} FILLED first")
+
+
+def parameter_there(name):
+    """that the parameter exists, by its name only: its value is never asked for"""
+    try:
+        login()
+        got = run(AWSCLI + ["ssm", "describe-parameters", "--region", REGION, "--parameter-filters", f"Key=Name,Values=/{CLUSTER}/{name}",
+                            "--query", "Parameters[].Name", "--output", "json"])
+    except Failed as e:
+        raise Refused(f"cannot look for the parameter {name}:\n{e}")
+    if f"/{CLUSTER}/{name}" not in (json.loads(got.strip() or "null") or []):
+        raise Refused(f"there is no parameter /{CLUSTER}/{name}: make the key and put-secrets.sh first")
 
 
 def registry(path, token=None):
@@ -837,6 +890,8 @@ def step(root, name, args):
         if "programs" not in json.loads(text):
             raise Refused(f"{src} is not a stack manifest")
     new, rules, checks = build(name, args, files[TF])
+    if name == "helper-on":
+        parameter_there("helper-keypair")  # without it the whole task would not start: the indexer too
     if name == "indexer-new":
         of_that_indexer(args[0], args[1])
         seeded(args[1])  # before anything changes: on an empty name the indexer would start with no history

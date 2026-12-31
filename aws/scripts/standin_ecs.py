@@ -245,4 +245,12 @@ def robot(n, d):
 
 if __name__ == "__main__":
     kind, rest = sys.argv[1], sys.argv[2:]
-    sys.exit(aws(rest) if kind == "aws" else launchctl(rest) if kind == "launchctl" else robot(*rest))
+    if kind == "robot":
+        robot(*rest)
+    code = aws(rest) if kind == "aws" else launchctl(rest)
+    if os.environ.get("FAKE_CUT") and (kind == "launchctl" and rest[0] != "print" or rest[:1] == ["ecs"] and rest[1].startswith(("update", "register"))):
+        n = int((W / "cut").read_text()) - 1  # the caller is killed right after its n-th change, and never sees the answer
+        (W / "cut").write_text(str(n))
+        if n == 0:
+            os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit(code)

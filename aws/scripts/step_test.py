@@ -44,9 +44,16 @@ def want():
         env = {"LIVE": "on" if get("live", "false") == "true" else "off", "ORDERS": "live" if get("orders_live", "false") == "true" else "dry", "MANIFEST_GZ_B64": m}
         if feeds: env["PFP_FIRST_FEEDS"] = feeds.group(1)
         out[k] = {"image": get("image", top("image")), "env": env, "run": get("run", "false") == "true"}
+    said = lambda n: (re.search(rf'(?m)^{n}[ \t]*=[ \t]*"?([^"\s#]*)', t) or [None, ""])[1]
+    s = out["stack"]; signs = said("live") == "true"; helps = said("helper") == "true"; helps_live = helps and said("helper_live") == "true"
+    if helps:
+        s["env"].update(HELPER="on", HELPER_LIVE="on" if helps_live else "off", HELPER_PUBKEY=said("helper_pubkey"), HELPER_NODES="n", HELPER_RPC_PER_MIN="60")
+        s["secrets"] = ["HELPER_KEYPAIR"]
+    if said("quiet_keepers"):
+        s["env"]["QUIET_KEEPERS"] = ",".join([said("quiet_keepers"), *(["saver:aws=own"] if signs else []), *(["helper:aws=h"] if signs and helps_live else [])])
     return out
 def td(s): return {"family": "f", "cpu": "256", "volume": [{"name": "data", "efs_volume_configuration": []}],
-    "container_definitions": json.dumps([{"name": "c", "image": s["image"], "environment": [{"name": k, "value": v} for k, v in s["env"].items()], "secrets": [], "portMappings": []}])}
+    "container_definitions": json.dumps([{"name": "c", "image": s["image"], "environment": [{"name": k, "value": v} for k, v in s["env"].items()], "secrets": [{"name": n, "valueFrom": "arn:" + n} for n in s.get("secrets", [])], "portMappings": []}])}
 if cmd == "apply" and os.environ.get("FAKE_APPLY_FAIL"):
     sys.exit("Error: the apply fails")
 if cmd == "fmt":  # as tofu fmt: the signs of neighbouring one-line settings are aligned
@@ -68,8 +75,15 @@ elif cmd == "show":
         o, n = old[k], new[k]; main = k == "stack"
         task = "aws_ecs_task_definition.stack" if main else f'aws_ecs_task_definition.seat["{k}"]'
         svc = "aws_ecs_service.stack" if main else f"aws_ecs_service.seat_{k}[0]"
-        replaced = (o["image"], o["env"]) != (n["image"], n["env"])
+        replaced = (o["image"], o["env"], o.get("secrets")) != (n["image"], n["env"], n.get("secrets"))
         if replaced: add(task, ["delete", "create"], td(o), td(n), {"arn": True})
+        if main:
+            has = lambda x, key: key in x["env"]
+            if has(o, "HELPER") != has(n, "HELPER"):
+                add("aws_iam_role_policy.exec", ["update"]); add("terraform_data.helper_ready[0]", ["create"] if has(n, "HELPER") else ["delete"])
+            watched = lambda x, alarm: has(x, "QUIET_KEEPERS") and (x["run"] or not alarm)
+            for address, alarm in ((f'aws_cloudwatch_{a}.quiet["{r}"]', a == "metric_alarm") for a in ("log_metric_filter", "metric_alarm") for r in ("saver", "helper")):
+                if watched(o, alarm) != watched(n, alarm): add(address, ["create"] if watched(n, alarm) else ["delete"])
         if replaced or o["run"] != n["run"]:
             b = {"desired_count": int(o["run"]), "wait_for_steady_state": o["run"], "task_definition": "x"}
             add(svc, ["update"], b, {"desired_count": int(n["run"]), "wait_for_steady_state": n["run"], "task_definition": "x"}, {"task_definition": True} if replaced else {})
@@ -117,6 +131,9 @@ if a[:2] == ["sts", "get-caller-identity"]:
 if a[:2] == ["s3api", "list-objects-v2"]:
     assert opt("--bucket") == "percolator-devnet-indexer-111122223333"
     print(json.dumps({"Contents": [{"Key": "x"}]}) if opt("--prefix") == os.environ.get("FAKE_COPY", "") + "/" else ""); sys.exit(0)
+if a[:2] == ["ssm", "describe-parameters"]:  # names only: a value is never asked for
+    name = opt("--parameter-filters").split("Values=")[1]
+    print(json.dumps([name] if os.environ.get("FAKE_PARAMETER") else [])); sys.exit(0)
 def unit(family): return "stack" if family.endswith("-one") else family[-1]
 def old():  # FAKE_ROLLBACK: ECS went back to the task before (the first state)
     return json.loads(pathlib.Path(world + ".first").read_text())
@@ -150,6 +167,7 @@ else:
         print("[]"); sys.exit(0)
     if u == "stack":
         lines = [f'[saver] {{"keeper":"saver","mode":"{"live" if s["env"]["LIVE"] == "on" else "dry"}","looks":3}}', '[outsider] {"keeper":"outsider"}']
+        if s["env"].get("HELPER"): lines.append(f'[helper] {{"keeper":"helper","mode":"{"live" if s["env"]["LIVE"] == "on" and s["env"]["HELPER_LIVE"] == "on" else "dry"}","looks":3,"markets":{os.environ.get("FAKE_HELPER_MARKETS", "64")}}}')
         if not os.environ.get("FAKE_NO_INDEXER"): lines.append("[indexer] 2026-12-29T00:00:00Z lean *** on http://127.0.0.1:8791  coreRules rewrite-v1")  # as AWS writes it: the word is in its rpc path, so it masks it
     else:
         idx = {"a": 1, "b": 2}[u]
@@ -421,6 +439,54 @@ class Steps(unittest.TestCase):
         code, out = self.step("back")
         self.assertEqual((code, self.state()["stack"]["env"]["LIVE"], self.state()["stack"]["run"]), (0, "off", True), out)
 
+    HELPER = "H" * 44
+    WATCHED = ("saver:mac=" + "S" * 44, "helper:mac=" + "M" * 44)
+
+    def settings(self):
+        return self.state()["stack"]["env"]
+
+    def test_the_helper_starts_dry_then_signs_and_each_step_goes_back(self):
+        code, out = self.step("helper-on", self.HELPER, FAKE_PARAMETER="1")
+        self.assertEqual((code, self.settings()["HELPER"], self.settings()["HELPER_LIVE"], self.state()["stack"]["secrets"]), (0, "on", "off", ["HELPER_KEYPAIR"]), out)
+        self.assertEqual(self.step("keeper-live")[0], 0)
+        code, out = self.step("helper-live")
+        self.assertEqual((code, self.settings()["HELPER_LIVE"]), (0, "on"), out)
+        code, out = self.step("back")
+        self.assertEqual((code, self.settings()["HELPER_LIVE"], self.settings()["LIVE"], self.state()["stack"]["run"]), (0, "off", "on", True), out)
+        self.assertEqual(self.step("back")[0], 0)  # keeper-live
+        code, out = self.step("back")
+        self.assertEqual((code, "HELPER" in self.settings(), self.state()["stack"].get("secrets")), (0, False, None), out)
+
+    def test_no_helper_without_its_parameter_or_address(self):
+        for args, said in ((("helper-on", self.HELPER), "there is no parameter"), (("helper-on", "x"), "PUBLIC address"), (("helper-live",), "helper-on first")):
+            code, out = self.step(*args)
+            self.assertEqual((code, self.applies(), self.tf()), (2, [], TFVARS), out)
+            self.assertIn(said, out)
+
+    def test_a_helper_that_sees_no_market_does_not_pass(self):
+        code, out = self.step("helper-on", self.HELPER, FAKE_PARAMETER="1", FAKE_HELPER_MARKETS="0")
+        self.assertEqual(code, 3, out)
+        self.assertIn("Way back", out)
+
+    def test_no_live_helper_on_a_task_that_signs_nothing(self):
+        self.assertEqual(self.step("helper-on", self.HELPER, FAKE_PARAMETER="1")[0], 0)
+        code, out = self.step("helper-live")
+        self.assertEqual((code, self.settings()["HELPER_LIVE"]), (2, "off"), out)
+
+    def test_the_quiet_watch_goes_on_follows_who_signs_and_goes_back(self):
+        code, out = self.step("quiet-watch", *self.WATCHED)
+        self.assertEqual((code, self.settings()["QUIET_KEEPERS"]), (0, ",".join(self.WATCHED)), out)
+        code, out = self.step("keeper-live")
+        self.assertEqual((code, self.settings()["QUIET_KEEPERS"].split(",")[-1]), (0, "saver:aws=own"), out)
+        code, out = self.step("back")
+        self.assertEqual((code, self.settings()["LIVE"], self.settings()["QUIET_KEEPERS"]), (0, "off", ",".join(self.WATCHED)), out)
+        code, out = self.step("back")
+        self.assertEqual((code, "QUIET_KEEPERS" in self.settings()), (0, False), out)
+
+    def test_quiet_watch_wants_named_keepers(self):
+        code, out = self.step("quiet-watch", "S" * 44)
+        self.assertEqual((code, self.applies()), (2, []), out)
+
     def main_adds(self, line):
         f = self.origin / "aws/devnet/devnet.tfvars"
         f.write_text(f.read_text() + line + "\n")
@@ -686,6 +752,10 @@ class Guard(unittest.TestCase):
         self.assertIn("image changes", self.task({}, {"image": "j"}, image="k")[0])
         self.assertIn("secrets changes", self.task({}, {"secrets": [{"name": "K", "valueFrom": "arn"}]})[0])
         self.assertIn("volumes change", self.task({"volume": [{"name": "keep"}]}, {"volume": []})[0])
+        key = lambda n, arn: {"secrets": [{"name": n, "valueFrom": arn}]}
+        self.assertEqual(self.task({}, key("H", "arn"), secrets=("H",)), [])
+        self.assertIn("secret K changes", self.task({}, key("K", "arn"), secrets=("H",))[0])
+        self.assertIn("secret H changes", self.task(key("H", "arn"), key("H", "other"), secrets=("H",))[0])  # never pointed elsewhere
         self.assertIn("setting LIVE changes", self.task({"environment": [{"name": "LIVE", "value": "on"}]}, {"environment": [{"name": "LIVE", "value": "off"}]}, env={"LIVE": "on"})[0])
 
 
