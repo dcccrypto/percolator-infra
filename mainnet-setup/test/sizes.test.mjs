@@ -12,7 +12,7 @@ import { verify, wrongIn } from "../lib/verify.mjs";
 
 test("every transaction fits", async () => {
   const json = (f) => JSON.parse(readFileSync(new URL(`../${f}`, import.meta.url))), key = () => Keypair.generate(), k = () => key().publicKey.toBase58(), PROG = json("programs.json").programs, setup = key(), voters = [k(), k(), k()];
-  const s = { ...json("settings.mainnet.example.json"), setupKey: setup.publicKey.toBase58() }; s.feed.policyHash = "ab".repeat(32); for (const n of ["upgrade", "admin", "guardian"]) Object.assign(s.roles[n], { multisig: k(), voters }); s.roles.pausers = [k(), k()]; s.roles.pushers = [k(), k(), k()];
+  const s = { ...json("settings.mainnet.example.json"), setupKey: setup.publicKey.toBase58() }; s.priceLag = { seconds: 2, hours: 48, day: "2026-12-30", how: "invented for a test, measured by nobody" }; for (const n of ["upgrade", "admin", "guardian"]) Object.assign(s.roles[n], { multisig: k(), voters }); s.roles.pausers = [k(), k()]; s.roles.pushers = [k(), k(), k()];
   const keys = Object.fromEntries([...FRESH, ...PROGRAMS.flatMap((n) => [`program_${n}`, `buffer_${n}`])].map((n) => [n, key()])), of = (names, f) => Object.fromEntries(names.map((n) => [n, f(n)]));
   const plan = makePlan(s, of(FRESH, (n) => keys[n].publicKey.toBase58()), of(PROGRAMS, (n) => keys[`program_${n}`].publicKey.toBase58()), PROG), d = derive(plan);
   const sizes = {}, sender = new Sender({ nodes: null, key: setup, microLamports: 20_000 }); sender.send = async (label, ixs, signers = []) => { sizes[label] = sender.size(ixs, signers); };
@@ -34,6 +34,6 @@ test("every transaction fits", async () => {
 });
 test("the read-back says what is missing, it does not fall over", async () => {
   const json = (f) => JSON.parse(readFileSync(new URL(`../${f}`, import.meta.url))), k = () => Keypair.generate().publicKey.toBase58(), of = (names, f) => Object.fromEntries(names.map((n) => [n, f(n)])), voters = [k(), k(), k()], s = { ...json("settings.mainnet.example.json"), setupKey: k() };
-  s.feed.policyHash = "ab".repeat(32); for (const n of ["upgrade", "admin", "guardian"]) Object.assign(s.roles[n], { multisig: k(), voters }); s.roles.pausers = [k(), k()]; s.roles.pushers = [k(), k(), k()]; const plan = makePlan(s, of(FRESH, k), of(PROGRAMS, k), json("programs.json").programs);
+  s.priceLag = { seconds: 2, hours: 48, day: "2026-12-30", how: "invented for a test, measured by nobody" }; for (const n of ["upgrade", "admin", "guardian"]) Object.assign(s.roles[n], { multisig: k(), voters }); s.roles.pausers = [k(), k()]; s.roles.pushers = [k(), k(), k()]; const plan = makePlan(s, of(FRESH, k), of(PROGRAMS, k), json("programs.json").programs);
   const x = { plan, d: derive(plan), nodes: { each: async (ks) => [ks.map(() => null), ks.map(() => null)], both: async (ks) => ks.map(() => null), owned: async () => [] } }, rows = await verify(x); assert.ok(rows.length > 180, `${rows.length}`); assert.ok(rows.filter((r) => !r.ok).length > 150); assert.ok((await wrongIn("roots", x)).length > 60); assert.ok((await wrongIn("market", x)).length > 40);
 });

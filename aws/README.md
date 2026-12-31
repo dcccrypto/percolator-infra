@@ -1,6 +1,6 @@
 # Devnet on AWS, London only (eu-west-2): one container
 
-One Fargate task (ARM, 0.5 vCPU, 2 GB) with **one container**, `images/devnet-one`, for the stack the devnet test site runs (rewritten Core, closed dex). No inbound rule, no NAT gateway, load balancer or RDS. `RUNBOOK.md`: switch on and way back.
+One Fargate task (ARM, 0.5 vCPU, 2 GB) with **one container**, `images/devnet-one`, for the stack the devnet test site runs (rewritten Core, closed dex). No inbound rule, no NAT gateway, load balancer or RDS. `RUNBOOK.md`: switch on and way back. `RUNBOOK-failures.md`: a seat, the Mac or the login fails.
 
 ## Inside the container
 | Process | What | Restarted when | Stops |

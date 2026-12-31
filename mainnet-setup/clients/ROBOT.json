@@ -1,0 +1,10 @@
+{
+  "repo": "dcccrypto/percolator-oracle-keeper",
+  "commit": "50b6fd7c31ef92e6d86d1f4d19a41af9e054bca9",
+  "files": {
+    "sol-robot.mjs": "72f12a333ca0b4ae8d34f4abf152ca6609cb734dc23a4d35e53ac0a6088157bf",
+    "sol-robot.settings.json": "c02683175664e544c48552a729f736bb5259259ad9c06bf3c0f1046d3f2ece27",
+    "sol-robot-main.mjs": "95b2dd5bf1d7797244dae0617870c04d671171952ad292c045dbfbcdec3907a5",
+    "sol-robot-kit.mjs": "343f3d8411885dbcc6940b42cc4c660ebe63e847d80af4daa6c3fde9d7408a4b"
+  }
+}

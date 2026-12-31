@@ -14,17 +14,19 @@ const addresses = (block) => [...(block?.[1] ?? "").matchAll(/"([1-9A-HJ-NP-Za-k
 const deny = new Set(addresses(list));
 if (!deny.size) { console.error(`no mac_pubkeys found in ${vars}`); process.exit(2); }
 // the price set's admin and guardian never go up either
+const others = addresses(/^watch_pubkeys[ \t]*=[ \t]*\[([\s\S]*?)\]/m.exec(existsSync(join(vars, "../devnet.tfvars")) ? readFileSync(join(vars, "../devnet.tfvars"), "utf8") : ""));
 for (const a of addresses(/variable "push_admin_pubkeys"[\s\S]*?default = \[([\s\S]*?)\]/.exec(readFileSync(vars, "utf8")))) deny.add(a);
 const movable = new Set(addresses(/variable "movable_pubkeys"[\s\S]*?default = \[([\s\S]*?)\]/.exec(readFileSync(vars, "utf8"))));
 const takesOver = (process.env.SEAT_TAKES_OVER ?? "").split(/[\s,]+/).filter((a) => movable.has(a));
 const admin = adminKeys(JSON.parse(readFileSync(manifest, "utf8"))), used = [];
 let bad = 0;
-for (const name of ["keeper-keypair", "pusher-keypair", "pushfeed-keypair", "seat-a-keypair", "seat-b-keypair"]) {
+for (const name of ["keeper-keypair", "pusher-keypair", "pushfeed-keypair", "seat-a-keypair", "seat-b-keypair", "helper-keypair"]) {
   const path = join(dir, name);
   if (!existsSync(path)) continue;
   const text = readFileSync(path, "utf8").trim();
   const allowed = name.startsWith("seat-") ? new Set([...deny].filter((a) => !takesOver.includes(a))) : deny;
-  const why = refusal(text, { deny: allowed, admin, others: used });
+  // a key that another keeper signs with (watch_pubkeys) is refused for every process of the main task
+  const why = refusal(text, { deny: name.startsWith("seat-") ? allowed : new Set([...allowed, ...others]), admin, others: used });
   if (why) { console.error(`${name} refused: ${why}`); bad++; } else { used.push(pubkeyOf(text)); console.log(`${name}: ${pubkeyOf(text)} ok`); }
 }
 process.exit(bad ? 1 : 0);

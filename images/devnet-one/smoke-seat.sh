@@ -23,7 +23,9 @@ const gz = (s) => gzipSync(s).toString("base64");
 // places 1 and 3 of one operator, as aws/devnet/variables.tf has them: the pinned robot must take that
 const providers = JSON.stringify([{ url: "https://a.one.invalid/", header: "x-api-key", key: "POOL_KEY_1" }, { url: "https://b.two.invalid/", callsPerSecond: 0.3 }, { url: "https://c.one.invalid/", header: "x-api-key", key: "POOL_KEY_3", sameOperator: true }]);
 const secrets = { "smoke-rpc": "smoke-rpc-key-0123456789", pool1: "smoke-pool-key-one-0123456789", pool3: "smoke-pool-key-three-0123456789", ws: "smoke-ws-key-0123456789" };
-const common = { LIVE: "off", MANIFEST_GZ_B64: gz(manifestText), GW_UPSTREAMS: "http://127.0.0.1:18898;rate=50", GW_RATE: "50", RPC_URLS: `http://127.0.0.1:18898/?api-key=${secrets["smoke-rpc"]};rate=50` };
+const more = readFileSync(`${root}/hosts/manifest/devnet2/stack-manifest.earlier.public.json`, "utf8");
+// 18897 = the free node as AWS sees it: it refuses every list (429)
+const common = { LIVE: "off", MANIFEST_GZ_B64: gz(manifestText), MANIFEST_MORE_GZ_B64: gz(more), GW_UPSTREAMS: "http://127.0.0.1:18897;rate=50", GW_RATE: "50", RPC_URLS: `http://127.0.0.1:18898/?api-key=${secrets["smoke-rpc"]};rate=50` };
 const file = (name, env) => writeFileSync(`${dir}/${name}`, Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
 file("seat", { ...common, ROLE: "seat", ORDERS: "dry", SEAT_IDX: "1", SET_KEYS: keys.map((k) => k.pub).join(","), PUSHFEED_PUBKEY: seat.pub, PUSHFEED_KEYPAIR: seat.text,
   DENY_PUBKEYS: key().pub, PFP_TICK_PHASE_MS: "3333", ROBOT_PROVIDERS: providers, FEED_PROVIDERS: providers, POOL_KEY_1: secrets.pool1, POOL_KEY_3: secrets.pool3,
@@ -48,7 +50,8 @@ w.onclose = () => say(asked ? "refused" : "closed before it asked");
 setTimeout(() => say("never asked"), 8000);
 JS
 node "$ROOT/images/devnet-one/fake-rpc.mjs" 18898 "$T/accounts.json" ws > "$T/rpc.log" 2>&1 & RPC=$!
-cleanup() { docker rm -f "$NAME" > /dev/null 2>&1 || true; kill "$RPC" 2>/dev/null || true; rm -rf "$T"; }
+NOLISTS=1 node "$ROOT/images/devnet-one/fake-rpc.mjs" 18897 "$T/accounts.json" ws > "$T/free.log" 2>&1 & FREE=$!
+cleanup() { docker rm -f "$NAME" > /dev/null 2>&1 || true; kill "$RPC" "$FREE" 2>/dev/null || true; rm -rf "$T"; }
 trap cleanup EXIT
 fail() { echo "SMOKE FAIL: $*"; docker logs "$NAME" 2>&1 | tail -80 || true; docker exec "$NAME" cat /run/sup/status.json 2>/dev/null || true; exit 1; }
 status() { docker exec "$NAME" cat /run/sup/status.json 2>/dev/null || echo '{}'; }
@@ -56,7 +59,7 @@ field() { status | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",(
 
 # the same list as linuxParameters.capabilities.drop in aws/devnet/main.tf
 DROP=(); for c in AUDIT_WRITE FSETID MKNOD NET_BIND_SERVICE NET_RAW SETFCAP SETPCAP SYS_CHROOT; do DROP+=(--cap-drop "$c"); done
-run() { docker rm -f "$NAME" > /dev/null 2>&1 || true; docker run -d --name "$NAME" --network host --read-only "${DROP[@]}" --env-file "$T/$1" --tmpfs /data:mode=0755 --tmpfs /run/sup:mode=0755 --tmpfs /tmp:mode=0755 --tmpfs /keep:mode=0700,uid=10006,gid=10006 --tmpfs /copy:mode=0700,uid=10006,gid=10006 "$IMG" > /dev/null; } # /keep, /copy: as the access points of seats.tf make them
+run() { docker rm -f "$NAME" > /dev/null 2>&1 || true; docker run -d --name "$NAME" --network host --add-host devnet.helius-rpc.com:127.0.0.1 --read-only "${DROP[@]}" --env-file "$T/$1" --tmpfs /data:mode=0755 --tmpfs /run/sup:mode=0755 --tmpfs /tmp:mode=0755 --tmpfs /keep:mode=0700,uid=10006,gid=10006 --tmpfs /copy:mode=0700,uid=10006,gid=10006 "$IMG" > /dev/null; } # /keep, /copy: as the access points of seats.tf make them
 up() { # the named processes run
   for _ in $(seq 1 90); do
     sleep 2
@@ -101,7 +104,12 @@ second=$(curl -s -m 5 http://127.0.0.1:24852/ | node -e 'let s="";process.stdin.
 curl -s -m 5 http://127.0.0.1:24870/ | grep -q '"ok":true' || fail "the shim has no blockhash"
 curl -s -m 5 http://127.0.0.1:24860/ | grep -q '"nodes"' || fail "the orders feed does not answer"
 docker exec -u 10006:10006 "$NAME" sh -c 'grep -q "\"keyIdx\": *1" /data/pushfeed/health.json && grep -q "\"dryRun\": *true" /data/pushfeed/health.json' || fail "the robot is not dry at place 1"
-docker logs "$NAME" > "$T/logs" 2>&1
+# lists: the free node refuses them, so the paid one has to be asked
+list=$(curl -s -m 20 -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getProgramAccounts","params":["AcJrdUVA11111111111111111111111111111111111",{"encoding":"base64","commitment":"confirmed","filters":[{"dataSize":300}]}]}' http://127.0.0.1:8821/pushfeed)
+grep -q '"result"' <<< "$list" || fail "no list while the free node refuses them: ${list:0:300}"
+sleep 35; docker logs "$NAME" > "$T/logs" 2>&1
+grep -q 'sup: robot idx=1 mode=dryrun' "$T/logs" || fail "the log does not say what the robot does"
+grep -q 'stage=feedmarkets' "$T/logs" && fail "the robot can not read the markets"
 grep -qF 'ALERT devnet-one' "$T/logs" && fail "an alert on a first start"
 grep -qF 'PFP POST ' "$T/logs" && fail "a dry seat sent a post"
 hidden gateway:10001 shim:10009 pushfeed:10006 feed:10006 orders:10006

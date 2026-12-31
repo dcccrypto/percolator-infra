@@ -8,6 +8,18 @@ concurrency:
   group: mainnet-setup-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  robot:
+    # the robot's code in this folder is what its repository has at the commit in clients/ROBOT.json
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - working-directory: mainnet-setup
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          commit=$(node -p "JSON.parse(require('fs').readFileSync('clients/ROBOT.json')).commit")
+          git init -q /tmp/robot && git -C /tmp/robot fetch -q --depth 1 https://github.com/dcccrypto/percolator-oracle-keeper.git "$commit" && git -C /tmp/robot checkout -q FETCH_HEAD
+          clients/build-robot.sh /tmp/robot --check
   rehearse:
     strategy:
       fail-fast: false
@@ -27,7 +39,10 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund
           for n in 1 2 3 4 5; do node rehearse/fetch-mainnet.mjs /tmp/mainnet && break; sleep $((n * 10)); done
-          MAINNET=/tmp/mainnet ATONCE=2 node rehearse/rehearse.mjs /tmp/out ${{ matrix.part }}
+          KEEP=/tmp/finished.json MAINNET=/tmp/mainnet ATONCE=2 node rehearse/rehearse.mjs /tmp/out ${{ matrix.part }}
+      - name: the accounts of the finished set-up, for test/finished.json (base64 of gzip)
+        if: matrix.part == 'clean names'
+        run: gzip -9 -c /tmp/finished.json | base64 -w 200 | sed 's/^/KEPT /'
       - name: what the validator said
         if: failure()
         run: tail -c 3000 /tmp/out/chain/validator.log

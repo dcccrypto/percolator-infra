@@ -32,22 +32,24 @@ locals {
 
   # as many tokens as the Helius plan carries (keeper#610), the same for every robot of the set; pushfeed_env may say another number
   seat_environment = { for k, s in local.seats : k => merge({ PFP_MAX_TOKENS = "100" }, var.pushfeed_env, {
-    ROLE              = "seat"
-    SEAT_IDX          = tostring(s.idx)
-    SET_KEYS          = join(",", var.set_pubkeys)
-    LIVE              = s.live ? "on" : "off"
-    ORDERS            = s.orders_live ? "live" : "dry"
-    ORDERS_PEERS      = join(",", var.orders_peers)
-    MANIFEST_GZ_B64   = base64gzip(local.manifest)
-    SEAT_KEEP_DIR     = "/keep"
-    SEAT_COPY_DIR     = "/copy"
-    PUSHFEED_PUBKEY   = s.pubkey
-    DENY_PUBKEYS      = join(",", local.seat_deny[k])
-    GW_UPSTREAMS      = var.gw_upstreams
-    GW_RATE           = "1.9"
-    PFP_TICK_PHASE_MS = tostring(s.phase_ms)
-    ROBOT_PROVIDERS   = jsonencode(jsondecode(var.robot_providers))
-    FEED_PROVIDERS    = jsonencode(jsondecode(var.feed_providers))
+    ROLE            = "seat"
+    SEAT_IDX        = tostring(s.idx)
+    SET_KEYS        = join(",", var.set_pubkeys)
+    LIVE            = s.live ? "on" : "off"
+    ORDERS          = s.orders_live ? "live" : "dry"
+    ORDERS_PEERS    = join(",", var.orders_peers)
+    MANIFEST_GZ_B64 = base64gzip(local.manifest)
+    # the first exchange of the same stack: its markets keep their prices too (keeper#654)
+    MANIFEST_MORE_GZ_B64 = base64gzip(file("${path.module}/../../hosts/manifest/devnet2/stack-manifest.earlier.public.json"))
+    SEAT_KEEP_DIR        = "/keep"
+    SEAT_COPY_DIR        = "/copy"
+    PUSHFEED_PUBKEY      = s.pubkey
+    DENY_PUBKEYS         = join(",", local.seat_deny[k])
+    GW_UPSTREAMS         = var.gw_upstreams
+    GW_RATE              = "1.9"
+    PFP_TICK_PHASE_MS    = tostring(s.phase_ms)
+    ROBOT_PROVIDERS      = jsonencode(jsondecode(var.robot_providers))
+    FEED_PROVIDERS       = jsonencode(jsondecode(var.feed_providers))
     }, var.snap_url == "" ? {} : { SNAP_URL = var.snap_url }, s.list_from == null ? {} : { SEAT_LIST_FROM = s.list_from })
   }
 
@@ -86,6 +88,10 @@ resource "terraform_data" "seats_ready" {
     precondition {
       condition     = can(regex(local.address, each.value.pubkey)) && !contains(local.seat_deny[each.key], each.value.pubkey) && !contains(local.admin_keys, each.value.pubkey) && !(var.pyth_pusher && var.pusher_pubkey == each.value.pubkey)
       error_message = "a seat needs its own key: not a Mac key (unless moved_key takes over that price seat), admin, guardian, keeper or pusher key, and not the other seat's."
+    }
+    precondition {
+      condition     = local.held == "" || var.plan_read == local.held
+      error_message = "HELD: ecs.py changed what runs and tofu has not caught up; an apply can stop prices and orders. RUNBOOK-ecs.md, When EC2 answers again."
     }
     precondition {
       condition     = each.value.pubkey == var.set_pubkeys[each.value.idx]

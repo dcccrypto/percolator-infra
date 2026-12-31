@@ -5,7 +5,7 @@
 name: images
 on:
   push: { branches: [main], paths: ["images/**", "hosts/manifest/devnet2/**", ".github/workflows/images.yml"] }
-  pull_request: { paths: ["images/**", "hosts/manifest/devnet2/**", ".github/workflows/images.yml"] }
+  pull_request: { paths: ["images/**", "hosts/manifest/devnet2/**", ".github/workflows/images.yml", "aws/rehearse/**", "aws/scripts/*ecs*.py"] }
   workflow_dispatch:
 permissions: { contents: read }
 env:
@@ -15,12 +15,13 @@ env:
   KEEPER_SHA: a169991f0d5e069d2d08157a483d7c428b0e85c6
   # indexer: percolator-indexer#597 head (on #596)
   INDEXER_SHA: b99be257f8d01a906b7612a1372d67feb861efdd # #597 head with a plain council PASS (round 15, 8.0, 29 Dec)
-  # saver and outsider (KEEPER=saver): percolator-oracle-keeper#612
-  SAVER_SHA: 317e08e6ef86a1e3a6d0fe8d3af17bf29499f1df
-  # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#610
-  PRICE_SHA: a88337c9baf7d139dd9b005444b0a50ee1e13fc0
-  # price server of the price seats: percolator-lean#104 (on #103)
-  ORDERS_SHA: 224cc6ac0092c0c9a54e3e55926b71ab6697f090
+  # saver, helper and outsider (KEEPER=saver): percolator-oracle-keeper rw/longtail-keeper with #672, #673, #668, #675, #677
+  SAVER_SHA: 9f165b457a7e02e84b8f7c27b8e23dd8603ecca1
+  # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#654 (council PASS 8.0), the robot that the Mac runs since
+  # 30 Dec, and its orders feed #655 (PASS 8.0). With #657 (volume lifts the room no further than the depth does), #681 and #682 (repairs)
+  PRICE_SHA: 19e953430d5f4c46f5bcab99daad39ab327c839b
+  # price server of the price seats and its relay: percolator-lean#136 on #135 (aws/scripts/ecs.py SERVERS names it too)
+  ORDERS_SHA: db2877d567a07184696929c1bbbd5250199a4718
 # A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.
 concurrency:
   group: images-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -78,7 +79,7 @@ jobs:
         run: mkdir -p ctx && cp images/rpc-gateway/* images/obs/obs.mjs ctx/ && docker build --build-arg "GIT_SHA=${{ github.sha }}" -t gw:ci ctx
       - name: the image is really ${{ matrix.arch }}
         run: a=$(docker image inspect gw:ci -f '{{.Architecture}}'); echo "image architecture $a, host $(uname -m)"; [ "$a" = "${{ matrix.arch }}" ]
-      - name: the gateway files are the ones the devnet Mac runs (sha256 lines in the Dockerfile header)
+      - name: the gateway files are the ones whose hashes the Dockerfile names (sha256 lines in the Dockerfile header)
         run: |
           n=0
           while read -r want file; do
@@ -119,9 +120,8 @@ jobs:
           # the saver and the price robot run on the launch keeper's installed packages
           for d in src-saver src-price; do cmp src-keeper/pnpm-lock.yaml "$d/pnpm-lock.yaml"; diff -r src-keeper/vendor "$d/vendor"; done
           mkdir -p ctx/gateway ctx/sup && mv src-keeper ctx/keeper && mv src-saver ctx/saver && mv src-price ctx/price && mv src-indexer ctx/indexer && mv src-lean/companions ctx/lean
-          cp images/devnet-one/shim.mjs ctx/lean/orders-server/shim.mjs
           cp images/rpc-gateway/gateway.mjs images/rpc-gateway/gpa-complete.mjs images/rpc-gateway/features.json ctx/gateway/
-          cp images/devnet-one/main.mjs images/devnet-one/stack.mjs images/devnet-one/supervisor.mjs images/devnet-one/env-from-file.mjs images/devnet-one/limits.mjs ctx/sup/
+          cp images/devnet-one/main.mjs images/devnet-one/stack.mjs images/devnet-one/supervisor.mjs images/devnet-one/env-from-file.mjs images/devnet-one/limits.mjs images/devnet-one/quiet.mjs ctx/sup/
           cp images/obs/obs.mjs ctx/
           args=(); for v in KEEPER_SHA INDEXER_SHA SAVER_SHA PRICE_SHA ORDERS_SHA; do args+=(--build-arg "$v=${!v}"); done
           docker build -f images/devnet-one/Dockerfile --build-arg "GIT_SHA=${{ github.sha }}" "${args[@]}" -t one:ci ctx
@@ -133,12 +133,49 @@ jobs:
         run: bash images/devnet-one/smoke-saver.sh one:ci "$PWD"
       - name: "smoke: the same image as a price seat, dry (fake RPC, nothing signs)"
         run: bash images/devnet-one/smoke-seat.sh one:ci "$PWD"
-      - name: keep the tested image (publishing pushes exactly this)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      - name: keep the tested image (publishing pushes exactly this; the rehearsal of a pull request runs it)
         run: docker save one:ci | gzip -1 > one-arm64.tar.gz
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         with: { name: "image-one-arm64", path: "one-arm64.tar.gz", retention-days: 2, if-no-files-found: error }
+  rehearse-robots:
+    # the robots' move to the seats and back (aws/scripts/ecs.py) with that image. Throwaway keys and a copy of the chain: nothing signs for devnet
+    if: github.event_name != 'push'
+    needs: devnet-one
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: image-one-arm64, path: images-in }
+      - name: the move and the way back
+        run: |
+          gunzip -c images-in/one-arm64.tar.gz | docker load && rm -r images-in
+          mkdir "$RUNNER_TEMP/svm" && (cd "$RUNNER_TEMP/svm" && npm init -y > /dev/null && npm i --ignore-scripts --no-audit --no-fund litesvm@1.6.6 > /dev/null)
+          LITESVM_AT="$RUNNER_TEMP/svm/x.js" python3 aws/rehearse/robots.py one:ci "$RUNNER_TEMP/rehearsal"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: "rehearsal-robots", path: "${{ runner.temp }}/rehearsal", retention-days: 14 }
+  rehearse-servers:
+    # the same for the order servers, once the robots are there
+    if: github.event_name != 'push'
+    needs: devnet-one
+    runs-on: ubuntu-24.04-arm
+    strategy: { fail-fast: false, matrix: { mode: [move, kill] } }
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: image-one-arm64, path: images-in }
+      - name: the move and the way back
+        run: |
+          gunzip -c images-in/one-arm64.tar.gz | docker load && rm -r images-in
+          mkdir "$RUNNER_TEMP/svm" && (cd "$RUNNER_TEMP/svm" && npm init -y > /dev/null && npm i --ignore-scripts --no-audit --no-fund litesvm@1.6.6 > /dev/null)
+          LITESVM_AT="$RUNNER_TEMP/svm/x.js" python3 aws/rehearse/servers.py one:ci "$RUNNER_TEMP/rehearsal" ${{ matrix.mode == 'kill' && 'kill' || '' }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: "rehearsal-servers-${{ matrix.mode }}", path: "${{ runner.temp }}/rehearsal", retention-days: 14 }
   publish:
     # the only job with a registry token; pushes the artifacts of the jobs above
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

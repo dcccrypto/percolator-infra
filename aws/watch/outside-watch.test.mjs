@@ -39,6 +39,13 @@ test("the indexer and the wallets are watched", () => {
   assert.match(out, /price key 1: its balance could not be read/);
 });
 
+test("a keeper that has gone quiet, or cannot be asked about, is said", () => {
+  const [mac, aws] = ["mac", "aws"].map((name, i) => ({ role: "saver", name, pubkey: String(i + 1).repeat(44), at: 1_000 }));
+  assert.deepEqual(judge(seen(undefined, { keepers: [mac, aws], now: 1_100_000 })), []);
+  assert.match(judge(seen(undefined, { keepers: [mac, { ...aws, at: 1_700 }], now: 1_700_000 })).join(), /saver mac .* while aws signs/);
+  assert.match(judge(seen(undefined, { keepers: [{ ...mac, at: undefined, error: "status 429" }], now: 1_100_000 })).join(), /saver mac: whether it signs could not be read \(status 429\)/);
+});
+
 test("the limit store is asked when it is named, and its silence is said", () => {
   assert.deepEqual(judge(seen(undefined, { limits: { body: { ok: true } } })), []);
   for (const limits of [{ error: "status 502" }, { body: {} }]) assert.match(judge(seen(undefined, { limits })).join(), /limit store: no answer .*faucet is closed/);

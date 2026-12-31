@@ -1,6 +1,8 @@
 # What makes each check of the read-back red
+
 Made by `node test/sweep.mjs`; `npm test` makes it again and compares. On the accounts of a finished set-up every byte of every account was changed, one at a time; every number was set to 0; the set-up key was written into every account; every account was taken away, emptied and given to another program.
 A row is red on the first day and later at the changes named here. "Told": the row stays right and says that its number moved.
+
 | part | check | red on the first day | red later | only told later |
 |---|---|---|---|---|
 | programs | percolator: code | d:percolator: gone; one byte of the code; last byte gone | the same |  |
@@ -55,6 +57,7 @@ A row is red on the first day and later at the changes named here. "Told": the r
 | price set | confCapBps | set: gone; empty; the set-up key in it; bytes 0-3, 48-55 | the same |  |
 | price set | live keys in the other places | set: gone; empty; bytes 0-3, 388, 436, 484, 532, 580 | the same |  |
 | price set | change waiting | set: gone; empty; bytes 0-3, 104 | the same |  |
+| price set | would the robots run on it? (their own check) | pushRoot: gone; empty; bytes 0-3 / set: gone; empty; 0 in 8-15; 0 in 24-31; 0 in 40-47; 0 in 48-55; 0 in 240-247; 0 in 288-295; 0 in 336-343; bytes 5, 16-23, 200-231, 244, 248-279, 292, 296-327, 340, 388, 436, 484, 532, 580 | the same |  |
 | SOL price | program | feed: gone; owner | the same |  |
 | SOL price | price set | feed: gone; empty; the set-up key in it; bytes 0-3, 32-35, 40-71 | the same |  |
 | SOL price | policy | feed: gone; empty; bytes 0-3, 32-35, 72-103 | the same |  |
@@ -231,7 +234,9 @@ A row is red on the first day and later at the changes named here. "Told": the r
 | our seat | rcfg | seat: gone; owner; empty; the set-up key in it; bytes 0-3, 5-6, 48-79 | the same |  |
 | our seat | portfolio | seat: gone; owner; empty; bytes 0-3, 5-6, 80-111 | the same |  |
 | set-up key | stands in no account of the set-up | relayRoot: the set-up key in it / pushRoot: the set-up key in it / dex: the set-up key in it / dexVault: the set-up key in it / set: the set-up key in it / feed: the set-up key in it / launcherCfg: the set-up key in it / registry: the set-up key in it / record: the set-up key in it / market: the set-up key in it / receipt: the set-up key in it / relayCfg: the set-up key in it / pool: the set-up key in it / seatPortfolio: the set-up key in it / bufPool: the set-up key in it / riskCfg: the set-up key in it / seat: the set-up key in it / upgrade: the set-up key in it / admin: the set-up key in it / guardian: the set-up key in it / money: the set-up key in it / seatRecord: the set-up key in it / d:percolator: gone / d:risk_controller: gone / d:feed_relay: gone / d:launcher: gone / d:push_feed: gone / d:insurance_module: gone | the same |  |
+
 ## Bytes that no check reads
+
 | account | bytes in all | not read | what they are |
 |---|---|---|---|
 | relayRoot | 10048 | bytes 4-7, 176-9871, 9904-10047 | version and bump, free bytes, 55 free places for feeds (none is used while the count is 0) |

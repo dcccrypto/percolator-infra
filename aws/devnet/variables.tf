@@ -113,6 +113,51 @@ variable "watch_pubkeys" {
   default = []
 }
 
+# the helper of keeper#612 beside the Mac's, in the main task, with a key of its own (parameter helper-keypair). The saver already has one home here
+# and one on the Mac; the helper (first prices, prices of empty markets, closes that owners ask for on the chain, fees) has only the Mac's.
+variable "helper" {
+  type     = bool
+  default  = false
+  nullable = false
+}
+variable "helper_pubkey" {
+  type    = string
+  default = "" # only with helper
+}
+variable "helper_live" {
+  type     = bool
+  default  = false
+  nullable = false # false: the helper signs nothing, whatever `live` says
+}
+# further nodes for the helper after the task's gateway, keyless
+variable "helper_nodes" {
+  type    = list(string)
+  default = ["https://api.devnet.solana.com"]
+  validation {
+    condition     = alltrue([for u in var.helper_nodes : startswith(u, "https://") && !can(regex("[?@]|api[-_]?key|[^/]/[A-Za-z0-9_-]{20,}", u))])
+    error_message = "keyless https urls only: a key never goes into a setting"
+  }
+}
+# requests a minute of each of its nodes, as the Mac's helper. An owner's close on the chain lives 150 slots (under a minute), and a look at a launch
+# of 64 markets takes about 23 requests: with fewer than 120 a helper that is alone can miss one. They go through the keyed node, so they cost credits
+# (at most about 5 million requests a month).
+variable "helper_rpc_per_min" {
+  type    = number
+  default = 120
+}
+
+# the keepers elsewhere that the task misses when they are quiet, "role:name=address,..." (role saver or helper). Empty: no watch, no alarm.
+# The AWS saver and helper are added by themselves.
+variable "quiet_keepers" {
+  type     = string
+  default  = ""
+  nullable = false
+  validation {
+    condition     = var.quiet_keepers == "" || can(regex("^(saver|helper):[a-z0-9-]{1,20}=[1-9A-HJ-NP-Za-km-z]{32,44}(,(saver|helper):[a-z0-9-]{1,20}=[1-9A-HJ-NP-Za-km-z]{32,44})*$", var.quiet_keepers))
+    error_message = "role:name=address, role saver or helper, commas between"
+  }
+}
+
 # the launch keeper on the Mac uses about 27 requests a minute of its 240
 variable "keeper_rpc_per_min" {
   type    = number

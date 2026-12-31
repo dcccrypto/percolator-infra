@@ -17,10 +17,11 @@ const gz = (s) => gzipSync(s).toString("base64");
 const secrets = { "smoke-rpc": "smoke-rpc-key-0123456789", saver: "smoke-saver-key-0123456789" };
 const common = { LIVE: "off", MANIFEST_GZ_B64: gz(manifestText), GW_UPSTREAMS: "http://127.0.0.1:18898;rate=50", GW_RATE: "50", RPC_URLS: `http://127.0.0.1:18898/?api-key=${secrets["smoke-rpc"]};rate=50` };
 const file = (name, env) => writeFileSync(`${dir}/${name}`, Object.entries(env).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
-const keeper = key();
-file("saver", { ...common, KEEPER: "saver", KEEPER_KEYPAIR: keeper.text, KEEPER_PUBKEY: keeper.pub, KEEPER_KEYS: keeper.pub, LITESTREAM_GZ_B64: gz("dbs:\n  - path: /data/indexer/lean.sqlite\n    replica:\n      type: file\n      path: /tmp/replica\n"),
+const keeper = key(), helper = key();
+file("saver", { ...common, KEEPER: "saver", KEEPER_KEYPAIR: keeper.text, KEEPER_PUBKEY: keeper.pub, KEEPER_KEYS: `${keeper.pub},${helper.pub}`, HELPER: "on", HELPER_KEYPAIR: helper.text, HELPER_PUBKEY: helper.pub, HELPER_NODES: "http://127.0.0.1:18898/h",
+  QUIET_KEEPERS: `saver:other=${key().pub}`, LITESTREAM_GZ_B64: gz("dbs:\n  - path: /data/indexer/lean.sqlite\n    replica:\n      type: file\n      path: /tmp/replica\n"),
   SAVER_RPC_URL: `http://127.0.0.1:18898/?api-key=${secrets.saver}`, SAVER_NODES: "http://127.0.0.1:18898/b,http://127.0.0.1:18898/c", OUTSIDER_NODES: "http://127.0.0.1:18898/d,http://127.0.0.1:18898/e" });
-writeFileSync(`${dir}/hunt`, [keeper.text, ...Object.values(secrets)].join("\n") + "\n");
+writeFileSync(`${dir}/hunt`, [keeper.text, helper.text, ...Object.values(secrets)].join("\n") + "\n");
 JS
 node "$ROOT/images/devnet-one/fake-rpc.mjs" 18898 "" > "$T/rpc.log" 2>&1 & RPC=$!
 cleanup() { docker rm -f "$NAME" > /dev/null 2>&1 || true; kill "$RPC" 2>/dev/null || true; rm -rf "$T"; }
@@ -62,19 +63,21 @@ stop() {
   [ "$took" -lt 45 ] || fail "stop took ${took}s"
 }
 
-# ---- the saver and the outsider ----
-run saver; up gateway saver outsider
+# ---- the saver, the outsider and the helper ----
+run saver; up gateway saver outsider helper
 sleep 30
 echo "status: $(status)"
-for p in gateway saver outsider; do [ "$(field "$p" restarts1h)" = 0 ] || fail "$p restarted"; done
+for p in gateway saver outsider helper; do [ "$(field "$p" restarts1h)" = 0 ] || fail "$p restarted"; done
 [ -z "$(field keeper state)" ] || fail "the launch keeper runs beside the saver"
 docker exec -u 10007:10007 "$NAME" sh -c 'grep -q "\"mode\": *\"dry\"" /data/saver/health.json' || fail "the saver is not dry"
 docker exec -u 10007:10007 "$NAME" node -e 'const h=JSON.parse(require("fs").readFileSync("/data/saver/health.json")).health;process.exit(h.sinceLookMs<10000&&h.looks>0&&h.sent===0?0:1)' || fail "the saver does not look, or it sent something"
 docker exec -u 10008:10008 "$NAME" grep -q '"code"' /data/outsider/health.json || fail "the outsider gives no verdict"
-hidden gateway:10001 saver:10007 outsider:10008
+docker exec -u 10011:10011 "$NAME" sh -c 'grep -q "\"mode\": *\"dry\"" /data/helper/health.json' || fail "the helper is not dry"
+hidden gateway:10001 saver:10007 outsider:10008 helper:10011
+docker exec -u 10011:10011 "$NAME" cat /run/sup/secrets/saver/keypair.json > /dev/null 2>&1 && fail "the helper can read the saver's key"
 docker exec -u 10008:10008 "$NAME" cat /run/sup/secrets/saver/keypair.json > /dev/null 2>&1 && fail "the outsider can read the saver's key"
 echo "memory: $(docker stats --no-stream --format '{{.MemUsage}}' "$NAME")"
 stop
-echo "VERIFIED: a dry saver keeper runs from the image, saver and outsider as their own users, with their secrets hidden; stop in ${took}s"
+echo "VERIFIED: a dry saver keeper runs from the image, saver, outsider and helper as their own users, with their secrets hidden; stop in ${took}s"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then echo "- smoke saver: verified, stop ${took}s" >> "$GITHUB_STEP_SUMMARY"; fi
 exit 0

@@ -1,14 +1,17 @@
 /** A practice chain with mainnet's rules (its feature set, its Squads, its USDC), the people and robots of the set-up, and a second node that can lie. */
 import { execFile, spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ComputeBudgetProgram, Connection, Keypair, PublicKey, SystemProgram, TransactionMessage, VersionedTransaction } from "@solana/web3.js";
 import { createAssociatedTokenAccountIdempotentInstruction, createTransferInstruction } from "@solana/spl-token";
 import * as C from "../clients/lean-clients.mjs";
-import { GENESIS, MEMO, SCHEMA, SQUADS, derive, vaultOf } from "../lib/plan.mjs";
+import { GENESIS, MEMO, SCHEMA, SQUADS, derive, sha256, vaultOf } from "../lib/plan.mjs";
+import { DATA_HEAD } from "../lib/loader.mjs";
 import { MAY, squads as S } from "../lib/squads.mjs";
+import { accountsOf } from "../lib/verify.mjs";
+import * as RK from "./sol-robot-kit.mjs";
 
 export const HERE = dirname(fileURLToPath(import.meta.url)), SETUP = join(HERE, "..", "setup.mjs"), USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -72,7 +75,7 @@ export async function makeWorld(chain, dir, { solUsd = 60.3, sol = 4, edit = (s)
   const ms = multisigs ?? Object.fromEntries(await Promise.all([["upgrade", { threshold: 2, timeLock: upgradeWait }], ["admin", { threshold: 2, helper: setup.publicKey }], ["guardian", { threshold: 1 }]].map(async ([n, o]) => [n, await makeMultisig(chain, { voters, ...o })])));
   const v = voters.map((k) => k.publicKey.toBase58()), settings = edit({ schema: SCHEMA, genesis: chain.genesis, setupKey: setup.publicKey.toBase58(), mint: USDC, adapterStandIn: MEMO, pyth: { push: "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT", receiver: "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ" },
     roles: { upgrade: { multisig: ms.upgrade.toBase58(), threshold: 2, timeLockSeconds: upgradeWait, voters: v }, admin: { multisig: ms.admin.toBase58(), threshold: 2, timeLockSeconds: 0, voters: v }, guardian: { multisig: ms.guardian.toBase58(), threshold: 1, timeLockSeconds: 0, voters: v }, pausers: pausers.map((k) => k.publicKey.toBase58()), pushers: pushers.map((k) => k.publicKey.toBase58()) },
-    pushSet: { k: 2, maxAgeSlots: 75, maxAgeSecs: 30, maxFutureSecs: 10, bandBps: 50, confCapBps: 50, addDelaySlots: 216_000 }, feed: { policyHash: "07".repeat(32), unitExp: 0, minUsd: 40, maxUsd: 90, capUsd: 200, capNowUsd: 40 }, money: { poolUsd: 130, bufferUsd: 50, seatUsd: 20 }, spreadBps: 100, microLamports });
+    pushSet: { k: 2, maxAgeSlots: 75, maxAgeSecs: 30, maxFutureSecs: 10, bandBps: 100, confCapBps: 100, addDelaySlots: 216_000 }, feed: { minUsd: 40, maxUsd: 90, capUsd: 200, capNowUsd: 40 }, money: { poolUsd: 130, bufferUsd: 50, seatUsd: 20 }, priceLag: { seconds: 2, hours: 48, day: new Date().toISOString().slice(0, 10), how: "invented for the rehearsal, measured by nobody" }, spreadBps: 100, microLamports });
   writeFileSync(join(dir, "settings.json"), JSON.stringify(settings, null, 2)); const key = save(join(dir, "setup-key.json"), setup), state = join(dir, "state");
   return { chain, dir, state, key, setup, voters, pushers, pausers, ms, settings, solUsd, out: [] };
 }
@@ -90,12 +93,39 @@ export async function sendRaw(chain, ixs, signers, payer) { const { blockhash } 
   for (let n = 0; n < 200; n++) { const s = (await chain.conn.getSignatureStatuses([sig])).value[0]; if (s?.err) throw new Error(JSON.stringify(s.err)); if (s && s.confirmationStatus !== "processed") return sig; await sleep(200); } throw new Error("did not land"); }
 /** what the network took in fees from the set-up key: every transaction it paid for, read from the chain */
 export async function feesOf(chain, w) { let sum = 0, before; for (;;) { const l = await chain.conn.getSignaturesForAddress(w.setup.publicKey, { before, limit: 1000 }, "confirmed"); for (let i = 0; i < l.length; i += 100) for (const t of await chain.conn.getTransactions(l.slice(i, i + 100).map((x) => x.signature), { maxSupportedTransactionVersion: 0, commitment: "confirmed" })) if (t && t.transaction.message.staticAccountKeys[0].equals(w.setup.publicKey)) sum += t.meta.fee; if (l.length < 1000) return sum; before = l.at(-1).signature; } }
-/** the three price robots: each posts every second and a half, once its set is there */
-export function robots(w, { who = [0, 1, 2] } = {}) {
-  let on = true; const done = (async () => { while (on) { try { const plan = planOf(w), d = derive(plan), a = await w.chain.conn.getMultipleAccountsInfo([d.A.set, d.A.feed]); if (a[1] && a[1].data.readUInt32LE(0) !== 0) { const t = BigInt(Math.floor(Date.now() / 1000)), h = Buffer.from(plan.feed.policyHash, "hex");
-    const slot = await w.chain.conn.getSlot("processed"), ts = BigInt((await w.chain.conn.getBlockTime(slot).catch(() => null)) ?? Number(t)); await Promise.all(who.map((i) => send(w.chain, [C.pushfeed.post(d.P.push_feed, { pusher: w.pushers[i].publicKey, set: d.A.set, keyIdx: i, entries: [{ feed: d.A.feed, price: BigInt(Math.round(w.solUsd * 1e6)) + BigInt(i * 1000), conf: 10_000n, pubTime: ts, policyTag: C.pushfeed.policyTagOf(h) }] })], [w.pushers[i]], { payer: w.pushers[i], cu: 200_000 }).catch((e) => { w.robotError = e.message; }))); } } catch (e) { w.robotError = e.message; } await sleep(1500); } })();
-  return async () => { on = false; await done; };
+process.on("exit", () => { for (const c of everyRobot) c.kill("SIGKILL"); }); const everyRobot = new Set();
+/** the outside price services, each on a port of its own, as the robot's own tests play them: all say `w.solUsd` */
+async function services(w) {
+  const serve = (f) => new Promise((done) => { const s = createServer((q, r) => { let b = ""; q.on("data", (x) => { b += x; }); q.on("end", () => { r.setHeader("content-type", "application/json"); r.end(JSON.stringify(f(b))); }); }); s.listen(0, "127.0.0.1", () => done({ url: `http://127.0.0.1:${s.address().port}`, close: () => { s.closeAllConnections(); s.close(); } })); });
+  // the pools of a real picture, moved to the price: root of USDC atoms per SOL atom, in 2^-64
+  const pools = () => { const root = BigInt(Math.round(Math.sqrt(w.solUsd / 1_000) * 2 ** 40)) << 24n; return Object.fromEntries(Object.entries(RK.pictures.accounts).map(([k, [owner, b64]]) => { const d = Buffer.from(b64, "base64"), o = k === RK.POOLS[0].pool ? 65 : k === RK.POOLS[1].pool ? 253 : null; if (o === null) d.writeBigInt64LE(BigInt(Math.floor(Date.now() / 1000)), 32); else { d.writeBigUInt64LE(root & 0xffffffffffffffffn, o); d.writeBigUInt64LE(root >> 64n, o + 8); } return [k, { owner, data: [d.toString("base64"), "base64"] }]; })); };
+  const node = await serve((b) => { const q = JSON.parse(b), a = pools(); return { jsonrpc: "2.0", id: q.id, result: { context: { slot: 5 }, value: q.params[0].map((k) => a[k] ?? null) } }; }), hosts = {}, all = [node];
+  for (const id of ["jupiter", "pyth", "coinbase", "kraken", "bitstamp"]) { const s = await serve(() => RK.answer(id, w.solUsd, Date.now(), Math.floor(Date.now() / 400))); all.push(s); hosts[id] = s.url; }
+  return { node: `${node.url}/`, hosts, close: () => all.forEach((s) => s.close()) };
 }
+/** The three price robots, as they run on mainnet: three processes of the robot's own program (rehearse/sol-robot-main.mjs, built from its repository), each in a home of its own, with the settings file of this set-up. Like a service, each is started again when it ends. */
+export function robots(w, { who = [0, 1, 2] } = {}) {
+  let on = true, out = null; const kids = new Set(), runs = [], dir = join(w.dir, `robots-${(w.robotRuns = (w.robotRuns ?? 0) + 1)}`), put = (f, v) => { mkdirSync(dirname(f), { recursive: true, mode: 0o700 }); writeFileSync(f, typeof v === "string" ? v : JSON.stringify(v, null, 2), { mode: 0o600 }); return f; }, day = (n) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10); w.robotSays = ["", "", ""];
+  const done = (async () => {
+    while (on) { const d = existsSync(join(w.state, "plan.json")) ? derive(planOf(w)) : null, a = d ? await w.chain.conn.getMultipleAccountsInfo([d.A.set, d.A.feed]).catch(() => []) : []; if (a[1]?.data.length && a[1].data.readUInt32LE(0) !== 0) break; await sleep(1000); } if (!on) return;
+    const text = readFileSync(join(w.state, "robots.settings.json"), "utf8"), s = JSON.parse(text), file = put(join(dir, "settings.json"), text); out = await services(w);
+    const yes = put(join(dir, "approval.json"), { v: 1, approves: "percolator SOL price robot", cluster: s.cluster, settingsSha256: sha256(Buffer.from(text)), robots: s.robots.map((r) => r.key), mode: "live", licensed: [], by: "the rehearsal", words: "a practice chain", date: day(-1), until: day(30) });
+    for (const i of who) { const home = join(dir, s.robots[i].home), h = put(join(home, "home.json"), { v: 1, robot: s.robots[i].name, home: s.robots[i].home, keyFile: "key.json", rpc: [{ url: `${w.chain.url}/` }], poolsNode: { url: out.node }, keyFiles: { jupiter: "jupiter.key", pyth: "pyth.key" }, hosts: out.hosts, healthFile: "health.json" }); put(join(home, "key.json"), JSON.stringify([...w.pushers[i].secretKey])); put(join(home, "jupiter.key"), "PRACTICE"); put(join(home, "pyth.key"), "PRACTICE");
+      runs.push((async () => { while (on) { await new Promise((end) => { const c = spawn(process.execPath, [join(HERE, "sol-robot-main.mjs"), "--settings", file, "--approval", yes, "--home", h, "--live"], { cwd: join(HERE, ".."), env: { PATH: process.env.PATH ?? "" } }); kids.add(c); everyRobot.add(c); for (const o of [c.stdout, c.stderr]) o.on("data", (x) => { w.robotSays[i] = (w.robotSays[i] + x).slice(-4000); }); c.on("exit", () => { kids.delete(c); everyRobot.delete(c); end(); }); }); if (on) await sleep(1000); } })()); }
+  })();
+  return async () => { on = false; await done; for (const c of kids) c.kill("SIGKILL"); await Promise.all(runs); out?.close(); };
+}
+/** test/finished.json: the accounts of this finished set-up, for the tests that need no chain. Public data only; of the programs only the head, their bytes are in programs/ */
+export async function keep(w, file) {
+  const d = derive(planOf(w)), list = accountsOf(d), read = async (k, head) => { const a = await w.chain.conn.getAccountInfo(k, "confirmed"); return a && { address: k.toBase58(), owner: a.owner.toBase58(), lamports: a.lamports, executable: a.executable, data: Buffer.from(head ? a.data.subarray(0, DATA_HEAD) : a.data).toString("base64"), size: a.data.length }; }, out = {};
+  for (const [n, k] of list) out[n] = await read(k, n.startsWith("d:"));
+  for (const m of ["upgrade", "admin", "guardian"]) for (let i = 1n; i < await nextIndex(w.chain, d.multisig[m]); i++) { out[`${m} tx ${i}`] = await read(S.getTransactionPda({ multisigPda: d.multisig[m], index: i })[0]); out[`${m} proposal ${i}`] = await read(S.getProposalPda({ multisigPda: d.multisig[m], transactionIndex: i })[0]); }
+  writeFileSync(file, JSON.stringify({ plan: planOf(w), accounts: out }, null, 1));
+}
+/** what the robots said last, one line each */
+export const robotsSaid = (w) => (w.robotSays ?? []).map((t) => t.trimEnd().split("\n").at(-1)?.slice(25, 260)).join(" | ");
+/** until all three posts and the price are of the last seconds */
+export async function priced(w, seconds = 60) { const d = derive(planOf(w)); for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(500)) { const f = C.pushfeed.parseFeed((await w.chain.conn.getAccountInfo(d.A.feed, "confirmed")).data), slot = BigInt(await w.chain.conn.getSlot("confirmed")); if (slot - f.publishSlot < 40n) return true; } return false; }
 /** two of three signers, who sign what is open; `yes: false` refuses it */
 export function signers(w, { yes = () => true, hold = () => false } = {}) {
   let on = true; const seen = new Set(); const done = (async () => { while (on) { try { const m = S.accounts.Multisig.fromAccountInfo(await w.chain.conn.getAccountInfo(w.ms.admin, "confirmed"))[0]; for (let i = 1; i <= Number(m.transactionIndex); i++) { if (seen.has(i) || hold(i)) continue; const a = await w.chain.conn.getAccountInfo(S.getProposalPda({ multisigPda: w.ms.admin, transactionIndex: BigInt(i) })[0], "confirmed"); if (!a) continue; const p = S.accounts.Proposal.fromAccountInfo(a)[0]; if (p.status.__kind !== "Active") { seen.add(i); continue; }

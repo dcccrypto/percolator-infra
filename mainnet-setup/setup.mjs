@@ -11,15 +11,16 @@ import { Keypair } from "@solana/web3.js";
 import { MintLayout, TOKEN_PROGRAM_ID } from "@solana/spl-token";
 import { Nodes, Rents, Sender, TrialFailed, point } from "./lib/chain.mjs";
 import { gate, isPractice } from "./lib/gate.mjs";
-import { FRESH, PROGRAMS, checkPlan, checkSettings, derive, makePlan, moneyOf, planHash, readPrograms } from "./lib/plan.mjs";
+import { FRESH, PROGRAMS, checkPlan, checkSettings, derive, makePlan, moneyOf, planHash, readPrograms, sha256 } from "./lib/plan.mjs";
 import { MAY, checkMultisig, checkPast, readMultisig } from "./lib/squads.mjs";
+import { robotsText } from "./lib/robots.mjs";
 import { buildSteps } from "./lib/steps.mjs";
 import { addresses, sheet, verify } from "./lib/verify.mjs";
 import { Refused, Waiting, need, refuse, sol } from "./lib/words.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url)), PROG = JSON.parse(readFileSync(join(HERE, "programs.json"))).programs;
 const HELP = `node setup.mjs COMMAND
-  new    --settings FILE --state DIR                             fresh keys and the plan; sends nothing
+  new    --settings FILE --state DIR [--robots FILE]             fresh keys, the plan and the price robots' settings; sends nothing
   cost   --state DIR --node URL --node URL                       what is left to do and what it costs; sends nothing
   run    --state DIR --node URL --node URL --key FILE [--approval FILE] [--programs DIR] [--minutes N] [--again PROPOSAL]
   look   --state DIR --node URL --node URL --plan HASH           for signers: is each open proposal what the plan says? sends nothing
@@ -40,8 +41,10 @@ function cmdNew(o) {
   mkdirSync(join(dir, "keys"), { recursive: true, mode: 0o700 }); chmodSync(dir, 0o700); chmodSync(join(dir, "keys"), 0o700);
   const one = (n) => { const f = join(dir, "keys", `${n}.json`); if (!existsSync(f)) put(f, JSON.stringify([...Keypair.generate().secretKey])); return keyFile(f, n).publicKey.toBase58(); };
   const programs = Object.fromEntries(PROGRAMS.map((n) => [n, one(`program_${n}`)])); PROGRAMS.forEach((n) => one(`buffer_${n}`));
-  const plan = makePlan(settings, Object.fromEntries(FRESH.map((n) => [n, one(n)])), programs, PROG);
+  const plan = makePlan(settings, Object.fromEntries(FRESH.map((n) => [n, one(n)])), programs, PROG, o.robots === undefined ? undefined : JSON.parse(readFileSync(resolve(o.robots), "utf8")));
+  { const age = Date.now() - Date.parse(plan.priceLag.day); need(age > -86_400_000 && age < 31 * 86_400_000, "no-measurement", `priceLag.day is ${plan.priceLag.day}: the measurement has to be of the last 30 days`); }
   put(join(dir, "plan.json"), `${JSON.stringify(plan, null, 2)}\n`, 0o400);
+  put(join(dir, "robots.settings.json"), robotsText(plan)); say(`the price robots get ${join(dir, "robots.settings.json")}, all three the same file; their approval names its sha256 ${sha256(Buffer.from(robotsText(plan)))}`);
   say(`plan ${planHash(plan)} is in ${join(dir, "plan.json")}. Keep the folder private until the programs are deployed: who knows an address before can spoil it.`);
 }
 const need2 = (v, what) => { if (v === undefined) { console.error(`${what} is missing\n\n${HELP}`); process.exit(2); } return v; };
@@ -123,7 +126,7 @@ async function cmdVerify(o) { const x = await open(o, { withKey: false }), rows 
 
 const cmd = process.argv[2], CMDS = { new: cmdNew, cost: cmdCost, run: cmdRun, look: cmdLook, verify: cmdVerify };
 if (!CMDS[cmd]) { console.log(HELP); process.exit(cmd ? 2 : 0); }
-let o; try { o = parseArgs({ args: process.argv.slice(3), options: { settings: { type: "string" }, state: { type: "string" }, node: { type: "string", multiple: true }, key: { type: "string" }, programs: { type: "string" }, approval: { type: "string" }, minutes: { type: "string" }, sheet: { type: "string" }, plan: { type: "string" }, again: { type: "string", multiple: true }, "ask-anyway": { type: "boolean" } } }).values; } catch (e) { console.error(`${e.message}\n\n${HELP}`); process.exit(2); }
+let o; try { o = parseArgs({ args: process.argv.slice(3), options: { settings: { type: "string" }, robots: { type: "string" }, state: { type: "string" }, node: { type: "string", multiple: true }, key: { type: "string" }, programs: { type: "string" }, approval: { type: "string" }, minutes: { type: "string" }, sheet: { type: "string" }, plan: { type: "string" }, again: { type: "string", multiple: true }, "ask-anyway": { type: "boolean" } } }).values; } catch (e) { console.error(`${e.message}\n\n${HELP}`); process.exit(2); }
 try { await CMDS[cmd](o); } catch (e) {
   if (e instanceof Waiting) { say(`WAITING (${e.code}): ${e.message}`); process.exit(75); }
   if (e instanceof Refused) { say(`REFUSED (${e.code}): ${e.message}`); process.exit(1); }
