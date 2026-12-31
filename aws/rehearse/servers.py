@@ -140,6 +140,8 @@ try:
     first = re.search(r'PFP_FIRST_FEEDS = "([^"]+)"', (ROOT / "aws/devnet/devnet.tfvars").read_text())[1]
     nodes = json.dumps([{"url": f"http://127.0.0.1:{p}/"} for p in (18901, 18902, 18903)])
     (m.w / "secrets").mkdir()
+    earlier = "hosts/manifest/devnet2/stack-manifest.earlier.public.json"  # robot-image takes it from its checkout
+    (m.root / earlier).write_text((ROOT / earlier).read_text())
     for n in (1, 2):  # the robots have moved: the Mac's are out
         for what in ("disable", "bootout"):
             lctl(what, f"gui/1/com.percolator.pushfeed2-p{n}")
