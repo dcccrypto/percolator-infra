@@ -409,15 +409,27 @@ def build(name, args, tf):
 
 
 # ---- tofu, logs ----------------------------------------------------------------------------------------------------------------------------
+def held(root):
+    """the word in hold.tf while tofu's state is older than what runs; "" when nothing is held"""
+    f = root / "aws/devnet/hold.tf"
+    if not f.exists():
+        return ""
+    m = re.search(r'(?m)^locals \{ held = "([^"]*)" \}$', f.read_text())
+    if not m:
+        raise Refused("aws/devnet/hold.tf does not say whether tofu is held")
+    return m[1]
+
+
 def plan_apply(root, rules, label):
     """plan, look at what it would change, apply that very plan. -> True if something was applied"""
     d = [f"-chdir={root / 'aws/devnet'}"]
+    word = [f"-var=plan_read={held(root)}"] if not rules and held(root) else []  # without rules any change is refused: that plan is only read
     rules = with_waiting(rules) if rules else rules
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "step.plan")
         try:
             run(TOFU + d + ["fmt", "devnet.tfvars"])  # what a step writes is recorded in the repo, and CI wants it formatted
-            run(TOFU + d + ["plan", "-input=false", "-no-color", "-var-file=devnet.tfvars", f"-out={out}"])
+            run(TOFU + d + ["plan", "-input=false", "-no-color", "-var-file=devnet.tfvars", *word, f"-out={out}"])
             changed, problems = guard(json.loads(run(TOFU + d + ["show", "-json", out])), rules)
         except Failed as e:
             raise Refused(f"the plan failed:\n{e}")
@@ -992,6 +1004,9 @@ def main(argv, root=ROOT):
         if (root / "aws/scripts/step.py").read_bytes() != mine and os.environ.get("STEP_SYNCED") != "1":
             os.environ["STEP_SYNCED"] = "1"  # main brought a newer step.py: that one runs (the lock goes with this process image)
             os.execv(sys.executable, [sys.executable, str(root / "aws/scripts/step.py"), *argv])
+        if held(root) and name != "plan":
+            raise Refused("ecs.py changed what runs and tofu's state is older: no step and no `back` until a plan was read (aws/RUNBOOK-ecs.md, When EC2 answers again). "
+                          "Until then: aws/scripts/ecs.py")
         if name == "plan":
             plan_apply(root, {}, "plan")
         elif name == "back":

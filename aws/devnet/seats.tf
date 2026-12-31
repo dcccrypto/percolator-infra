@@ -90,6 +90,10 @@ resource "terraform_data" "seats_ready" {
       error_message = "a seat needs its own key: not a Mac key (unless moved_key takes over that price seat), admin, guardian, keeper or pusher key, and not the other seat's."
     }
     precondition {
+      condition     = local.held == "" || var.plan_read == local.held
+      error_message = "HELD: ecs.py changed what runs and tofu has not caught up; an apply can stop prices and orders. RUNBOOK-ecs.md, When EC2 answers again."
+    }
+    precondition {
       condition     = each.value.pubkey == var.set_pubkeys[each.value.idx]
       error_message = "a seat holds the key at its place in the price set: a is set_pubkeys[1], b is set_pubkeys[2]. The robot and the price server do not run with another."
     }

@@ -1,5 +1,5 @@
 """ecs.py, whole steps against standin_ecs.py. After each: did two sides ever sign with one key?"""
-import base64, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, threading, unittest
+import base64, gzip, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -88,7 +88,7 @@ class Move(unittest.TestCase):
             services[k] = {"td": arn, "good": arn, "desired": 1, "state": "COMPLETED"}
             tasks[f"t00{i}{k}"] = {"k": k, "td": arn, "status": "RUNNING", "at": 0, "looks": 9}
         arn, par = "arn:aws:ecs:eu-west-2:0:task-definition/percolator-devnet-one:1", "arn:aws:ssm:eu-west-2:0:parameter/percolator-devnet/"
-        tds[arn] = {**tds["arn:aws:ecs:eu-west-2:0:task-definition/percolator-devnet-seat-a:1"], "taskDefinitionArn": arn, "family": "percolator-devnet-one", "cpu": "512",
+        tds[arn] = {**tds["arn:aws:ecs:eu-west-2:0:task-definition/percolator-devnet-seat-a:1"], "taskDefinitionArn": arn, "family": "percolator-devnet-one", "cpu": "512", "executionRoleArn": "arn:aws:iam::0:role/percolator-devnet-one-exec",
                     "containerDefinitions": [{"name": "stack", "image": IMG + OLD, "environment": [{"name": n, "value": v} for n, v in (("LIVE", "on"), ("KEEPER", "saver"), ("KEEPER_PUBKEY", SAVER), ("KEEPER_KEYS", f"{SAVER},{MACS}"), ("DENY_PUBKEYS", DENIED))],
                                               "secrets": [{"name": "KEEPER_KEYPAIR", "valueFrom": par + "keeper-keypair"}, {"name": "SAVER_RPC_URL", "valueFrom": par + "saver-rpc-url"}]}]}
         services["e"] = {"td": arn, "good": arn, "desired": 1, "state": "COMPLETED"}
@@ -506,6 +506,76 @@ class Move(unittest.TestCase):
         code, out = self.step("helper-on", HELPER, FAKE_BLIND="1")
         self.assertEqual((code, self.seat("e")), (3, was), out)
         self.assertIn("as before again", out)
+
+    def plan_of(self, change=lambda k, td: None, only="eab"):
+        """an offline plan as tofu writes it, of a file that says what runs now, but for `change`"""
+        w, rows = self.state(), []
+        for k in only:
+            td = json.loads(json.dumps(w["tds"][w["services"][k]["td"]]))
+            box = td["containerDefinitions"][0]
+            for e in box["environment"]:
+                if e["name"].endswith("_GZ_B64"):  # the same text, packed to other bytes
+                    e["value"] = base64.b64encode(gzip.compress(gzip.decompress(base64.b64decode(e["value"])), 1, mtime=7)).decode()
+            box["environment"].reverse()
+            change(k, td)
+            rows.append({"address": "aws_ecs_task_definition.stack" if k == "e" else f'aws_ecs_task_definition.seat["{k}"]', "change": {"after": {
+                "cpu": td["cpu"], "memory": td["memory"], "volume": [{"name": v["name"]} for v in td["volumes"]], "container_definitions": json.dumps(td["containerDefinitions"])}}})
+        (self.w / "plan.json").write_text(json.dumps({"resource_changes": rows}))
+        return {"ECS_PLAN": str(self.w / "plan.json")}
+
+    def test_the_file_is_what_runs(self):
+        self.prepared()
+        self.helper_ready()
+        self.assertEqual(self.step("helper-on", HELPER)[0], 0)
+        w = self.state()
+        for td in w["tds"].values():
+            td["containerDefinitions"][0].update(cpu=0, portMappings=[], volumesFrom=[], systemControls=[])  # ECS adds these by itself
+        (self.w / "ecs.json").write_text(json.dumps(w))
+        plan, n = self.plan_of(lambda k, td: [td["containerDefinitions"][0].pop(x) for x in ("cpu", "portMappings", "volumesFrom", "systemControls")]), self.calls()
+        code, out = self.step("file-check", **plan)
+        self.assertEqual((code, self.calls()), (0, n), out)
+        self.assertIn("devnet.tfvars is what runs", out)
+
+    def test_the_file_is_not_what_runs(self):
+        self.prepared()
+        self.helper_ready()
+        self.assertEqual(self.step("robot-live", "a")[0], 0)
+
+        def setting(seat, name, value):
+            def change(k, td):
+                if k == seat:
+                    box = td["containerDefinitions"][0]
+                    box["environment"] = [e for e in box["environment"] if e["name"] != name] + ([{"name": name, "value": value}] if value is not None else [])
+            return change
+
+        def key(k, td):
+            if k == "e":
+                td["containerDefinitions"][0]["secrets"].append({"name": "HELPER_KEYPAIR", "valueFrom": "arn:aws:ssm:eu-west-2:0:parameter/percolator-devnet/helper-keypair"})
+        n = self.calls()
+        for change, said in ((setting("a", "LIVE", "off"), "seat-a, setting LIVE: runs on, the file says off"), (setting("b", "ORDERS", None), "seat-b, setting ORDERS: runs dry, the file says nothing"),
+                             (lambda k, td: td.update(cpu="1024"), "seat-b, cpu"), (lambda k, td: td["containerDefinitions"][0].update(image=IMG + OLD), "seat-a, seat's image"),
+                             (setting("a", "MANIFEST_MORE_GZ_B64", base64.b64encode(gzip.compress(b"another")).decode()), "MANIFEST_MORE_GZ_B64"), (key, "secret HELPER_KEYPAIR"),
+                             (setting("e", "KEEPER_KEYS", SAVER), "setting KEEPER_KEYS"), (lambda k, td: td["volumes"].clear(), "volumes")):
+            code, out = self.step("file-check", **self.plan_of(change))
+            self.assertEqual((code, self.calls()), (2, n), out)
+            self.assertIn(said, out)
+        code, out = self.step("file-check", **self.plan_of())
+        self.assertEqual(code, 2, "the role may read a key that the file's task does not ask for: " + out)
+        self.assertIn("helper-keypair", out)
+        self.assertEqual(self.step("file-check", **self.plan_of(only="ea"))[0], 2, "a seat that the file does not have")
+
+    def test_a_key_more_to_watch_waits_and_a_stopped_seat_does_not(self):
+        def more(k, td):
+            for e in td["containerDefinitions"][0]["environment"]:
+                if e["name"] == "KEEPER_KEYS":
+                    e["value"] += "," + HELPER
+        code, out = self.step("file-check", **self.plan_of(more))
+        self.assertEqual(code, 0, out)
+        self.assertIn("1 keys more", out)
+        self.assertEqual(self.step("stop")[0], 0)
+        code, out = self.step("file-check", **self.plan_of(more))
+        self.assertEqual(code, 2, out)
+        self.assertIn("seat-a is stopped", out)
 
     def test_the_main_image_keeps_its_indexer(self):
         Web.indexer = "9" * 40

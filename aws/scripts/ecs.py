@@ -3,6 +3,7 @@
 which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). Run by whoever holds the AWS login, on the Mac that runs the robots.
 
   ecs.py look                   what runs where; changes nothing
+  ecs.py file-check             is devnet.tfvars what runs? Changes nothing. Needs tofu, not EC2
   ecs.py robot-image sha256:..  both seats, a then b, to that image (robots of the Mac's version). They stay as they are: dry, or signing
   ecs.py robot-check a|b        may this seat's robot take over? Changes nothing. Good about 15 minutes after robot-image
   ecs.py feed one|all           the Mac's orders feed reads the list of robot 0 alone (needed before a robot leaves the Mac), or of all three as before
@@ -24,7 +25,7 @@ One key never signs in two places: a key moves only when the side that had it is
 What was changed by ECS is not in tofu's state: aws/RUNBOOK-ecs.md, "When EC2 answers again".
 Exit: 0 done. 2 refused, nothing changed. 3 something was changed and a check failed: the text says how it stands.
 """
-import fcntl, json, os, pathlib, plistlib, re, subprocess, sys, tempfile, time
+import base64, fcntl, gzip, json, os, pathlib, plistlib, re, subprocess, sys, tempfile, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import step as S
@@ -320,6 +321,81 @@ def look():
     if not S.is_in(FEED):
         say(FEED_OFF)
     say(f"the Mac's feed reads {'the list of robot 0' if feed_lists() else 'all three lists'}, {feed_state()} markets with a fresh price")
+
+
+# ---- devnet.tfvars against what runs ---------------------------------------------------------------------------------------------------------------
+TASKS = {None: "aws_ecs_task_definition.stack", "a": 'aws_ecs_task_definition.seat["a"]', "b": 'aws_ecs_task_definition.seat["b"]'}
+
+
+def bare(v):
+    """without what ECS fills in by itself and what tofu writes as nothing: 0, "", false, empty lists"""
+    if isinstance(v, dict):
+        return {k: x for k, x in ((k, bare(x)) for k, x in v.items()) if x not in (None, "", 0, [], {})}
+    return [bare(x) for x in v] if isinstance(v, list) else v
+
+
+def flat(text, more):
+    """a task as {what: value}. Packed settings are unpacked: tofu and Python pack the same text to other bytes"""
+    out = dict(more)
+    boxes = S.containers(text)
+    for name, c in boxes.items():
+        for n, v in c.pop("environment", {}).items():
+            try:
+                out[f"setting {n}"] = gzip.decompress(base64.b64decode(v)) if n.endswith("_GZ_B64") else v
+            except (ValueError, OSError, EOFError):
+                out[f"setting {n}"] = v
+        out.update({f"secret {n}": v for n, v in c.pop("secrets", {}).items()})
+        out.update({f"{name}'s {n}": v for n, v in bare(c).items()})
+    return out
+
+
+def of_file(account):
+    """what tofu makes of devnet.tfvars, task by task: an offline plan (no state, no cloud)"""
+    with tempfile.TemporaryDirectory() as tmp:
+        f = os.environ.get("ECS_PLAN") or f"{tmp}/plan.json"  # a ready one in tests
+        if not os.environ.get("ECS_PLAN"):
+            S.run([str(ROOT / "aws/scripts/offline-plan.sh"), f, "-var", f"account_id={account}"])
+        plan = {r["address"]: r["change"]["after"] for r in json.loads(pathlib.Path(f).read_text())["resource_changes"]}
+    out = {}
+    for k, address in TASKS.items():
+        td = plan.get(address)
+        if not td or not td.get("container_definitions"):
+            raise Refused(f"the offline plan does not show {address}")
+        out[k] = flat(td["container_definitions"], {"cpu": td["cpu"], "memory": td["memory"], "volumes": sorted(v["name"] for v in td.get("volume") or [])})
+    return out
+
+
+def file_check():
+    """an apply of a file that differs from what runs would undo a move: a key with nobody, or the old image"""
+    run = {k: definition(service(k)["taskDefinition"]) for k in TASKS}
+    try:
+        file = of_file(run[None]["executionRoleArn"].split(":")[4])
+        may = readable(role_policy())
+    except Failed as e:
+        raise Refused(str(e))
+    off = []
+    for k, td in run.items():
+        have = flat(json.dumps(td["containerDefinitions"]), {"cpu": td["cpu"], "memory": td["memory"], "volumes": sorted(v["name"] for v in td.get("volumes") or [])})
+        for n in sorted(set(have) | set(file[k])):
+            a, b = have.get(n), file[k].get(n)
+            if a == b:
+                continue
+            if n == "setting KEEPER_KEYS" and a and b and set(a.split(",")) <= set(b.split(",")):
+                say(f"{S.family(k)}: the file lets the outsider watch {len(set(b.split(',')) - set(a.split(',')))} keys more; that waits for the apply")  # S.with_waiting
+                continue
+            off.append(f"{S.family(k)}, {n}: runs {show(a)}, the file says {show(b)}")
+        if service(k)["desiredCount"] != 1:
+            off.append(f"{S.family(k)} is stopped; the file says it runs")
+    want = {v for n, v in file[None].items() if n.startswith("secret ")}
+    if set(may) != want:
+        off.append("the main task's start role may read other parameters: " + ", ".join(sorted(x.rsplit("/", 1)[-1] for x in set(may) ^ want)))
+    if off:
+        raise Refused("devnet.tfvars is NOT what runs. No apply; correct the file by a pull request:\n  " + "\n  ".join(off))
+    say("GOOD: devnet.tfvars is what runs (both seats and the main task)")
+
+
+def show(v):
+    return "nothing" if v is None else "another text" if isinstance(v, bytes) else re.sub(r"\d{12}", "<account>", str(v)[-120:])
 
 
 def robot_image(digest):
@@ -742,6 +818,8 @@ def main(argv):
             raise Refused("name the seat: a or b")
         if name == "look":
             look()
+        elif name == "file-check":
+            file_check()
         elif name == "robot-image":
             robot_image(args[0] if args else "")
         elif name == "robot-check":

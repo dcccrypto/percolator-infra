@@ -13,6 +13,8 @@ MUTANTS = [
     ("control: node (unchanged)", P, "", ""),
     # --- the plan
     ("both subnets in one zone allowed", V, "length(distinct(values(var.azs))) == 2", "true"),
+    ("an apply over what ecs.py changed", S, 'local.held == "" || var.plan_read == local.held', 'local.held != "x"'),
+    ("an apply of one seat over what ecs.py changed", Q, 'local.held == "" || var.plan_read == local.held', 'local.held != "x"'),
     ("another Region allowed", V, "^eu-west-2[abc]$", "^eu-west-[12][abc]$"),
     ("unpinned image allowed", S, "@sha256:[0-9a-f]{64}$", "."),
     ("the helper may take the saver's key", S, "[var.keeper_pubkey], var.mac_pubkeys, var.watch_pubkeys,", "var.mac_pubkeys, var.watch_pubkeys,"),

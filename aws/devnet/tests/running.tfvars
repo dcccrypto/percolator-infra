@@ -12,3 +12,7 @@ alert_email      = "alerts@example.invalid"
 keeper           = "launch"
 longtail_pushers = false
 limits_store     = false
+helper           = false
+helper_live      = false
+helper_pubkey    = ""
+seat_cpu         = 256
