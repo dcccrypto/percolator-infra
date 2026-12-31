@@ -149,9 +149,12 @@ export function makeGateway(opts = {}) {
   const fine = (u, m) => { const a = u.away.get(m); if (!a) return; u.away.delete(m); if (a.ms) cfg.log(`upstream ${hostOf(u.url)} answers ${m} again`); };
   /** could this node ever be asked this question (now or when it is back) */
   const could = (u, q) => (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && !u.not.has(q.method) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);
+  const room = (u, q) => cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && u.n >= 1 && bucket(u, q.paidList ? PAID_LIST : q.method).n >= 1;
+  /** a node's rest for a method holds only while another node can take the question now: not tried for it, not resting, with room in its budget */
+  const rests = (u, q) => isAway(u, keyOf(q)) && ups.some((x) => x !== u && could(x, q) && !q.tried?.has(x) && !isAway(x, keyOf(q)) && room(x, q));
   /** could it be asked now, but for its budget */
-  const usable = (u, q) => could(u, q) && cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && !isAway(u, keyOf(q));
-  const allowed = (u, q) => cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && (q.paidList ? shortLists(u) : !u.not.has(q.method)) && !isAway(u, keyOf(q)) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !q.tried?.has(u) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);
+  const usable = (u, q) => could(u, q) && cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && !rests(u, q);
+  const allowed = (u, q) => cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && (q.paidList ? shortLists(u) : !u.not.has(q.method)) && !rests(u, q) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !q.tried?.has(u) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);
   const mprio = (m) => (m === "getSlot" || m === "getGenesisHash" || m === "getBlockHeight" || m === "getVersion" ? -20 : m === "sendTransaction" ? 0 : m === "simulateTransaction" || m === "getSignatureStatuses" || m === "getLatestBlockhash" ? 1 : m === "getProgramAccounts" ? 4 : 2);
   const score = (q) => (mprio(q.method) < -10 ? mprio(q.method) : (cfg.labelPrio[q.label] ?? 5) * 10 + mprio(q.method)) - (cfg.now() - q.at) / 2000;
 
@@ -166,7 +169,9 @@ export function makeGateway(opts = {}) {
     refillLabels();
     queue.sort((a, b) => score(a) - score(b)); newestSends();
     for (let i = 0; i < queue.length && inflight < cfg.maxInflight; ) {
-      const q = queue[i]; let hit = null; if (q.notBefore > t) { i++; continue; } const lb = q.method === "getGenesisHash" || q.method === "getSlot" ? null : labelBucket(q.label);
+      const q = queue[i]; let hit = null; if (q.notBefore > t) { i++; continue; }
+      // no node it has not asked has room: after a moment a node that already failed it is asked once more
+      if (q.tried?.size && !q.back) { q.triedAt ??= t; if (t - q.triedAt >= cfg.againMs && !ups.some((x) => !q.tried.has(x) && could(x, q) && room(x, q))) { q.tried.clear(); q.back = true; } } const lb = q.method === "getGenesisHash" || q.method === "getSlot" ? null : labelBucket(q.label);
       if (lb && lb.n < 1) { lb.throttled++; i++; continue; }
       for (const u of ups.filter((x) => x.labels?.has(q.label)).concat(ups.filter((x) => !x.labels?.has(q.label)))) { if (!allowed(u, q)) continue; const b = bucket(u, q.paidList ? PAID_LIST : q.method); if (u.n >= 1 && b.n >= 1) { hit = [u, b]; break; } }
       if (hit) { hit[0].n -= 1; hit[1].n -= 1; if (lb) lb.n -= 1; queue.splice(i, 1); dispatch(q, hit[0]); } else i++;
@@ -495,7 +500,7 @@ export function makeGateway(opts = {}) {
     if (more.timed) setTimeout(() => resolve({ error: { code: -32005, message: `rpc-gateway: no answer in ${ms} ms` } }), ms).unref?.(); }); // one node that hangs costs ms, not the 12 s of upstreamTimeoutMs
   const askList = ask({ paidList: true, timed: true }), askSingle = ask({ timed: true }), askPlain = ask({});
   const gpaC = makeGpaComplete({
-    paidUp: () => ups.some((u) => shortLists(u) && !isAway(u, PAID_LIST) && !u.noGpaCtx && cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil),
+    paidUp: () => ups.some((u) => shortLists(u) && !rests(u, { method: "getProgramAccounts", paidList: true, label: "gpa-ref" }) && !u.noGpaCtx && cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil),
     paid: (l, p, ms) => askList(l, "getProgramAccounts", p, ms), ref: (l, p, ms) => askPlain(l, "getProgramAccounts", p, ms), single: (l, p, ms) => askSingle(l, "getMultipleAccounts", p, ms),
     cfg: { now: cfg.now, ...cfg.gpaComplete } });
 

@@ -5,6 +5,10 @@ G = os.path.dirname(os.path.abspath(__file__)); T = open(f"{G}/gateway.mjs").rea
 M = [
  ("node-error-is-an-answer", "const nodeError = (c) => ", "const nodeError = (c) => false && "),
  ("old-block-blames", "const NOT_HERE = new Set([-32004, -32016]);", "const NOT_HERE = new Set(); const nodeError0 = nodeError;"),
+ ("no-way-back", "q.tried.clear(); q.back = true; }", "q.back = true; }"),
+ ("rests-with-nobody-to-take-over", "isAway(u, keyOf(q)) && ups.some((x) => x !== u && ", "isAway(u, keyOf(q)) || ups.some((x) => false && "),
+ ("rests-though-the-others-have-no-budget", " && u.n >= 1 && bucket(u, q.paidList ? PAID_LIST : q.method).n >= 1;", ";"),
+ ("list-node-rests-for-good", "!rests(u, { method: \"getProgramAccounts\", paidList: true, label: \"gpa-ref\" })", "!isAway(u, PAID_LIST)"),
  ("never-away", "if (++a.n < cfg.awayAfter) return;", "return;"),
  ("no-doubling", "a.ms ? a.ms * 2 : cfg.awayMs", "cfg.awayMs"),
  ("all-try-at-once", "(cfg.now() < a.until || a.trial)", "cfg.now() < a.until"),
