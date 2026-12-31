@@ -10,3 +10,4 @@ node_modules
 *.auto.tfvars
 *.tfplan
 aws/devnet/.step-*
+aws/devnet/.ecs-*
