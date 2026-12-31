@@ -190,5 +190,11 @@ test("29 the same for lists: the resting list node is asked when the free node c
     { ...REAL, gpaRate: 20, gpaComplete: { badMs: 0, retryMs: 1 } });
   g.feat.gpaComplete = true; const list = () => g.submit("keeper", LIST, ["Prog1111111111111111111111111111111111111111", { encoding: "base64", commitment: "confirmed", withContext: true }]);
   assert.equal((await list()).result.value.length, 1); paid = true; for (let i = 0; i < 3; i++) assert.equal((await list()).result.value.length, 1);
-  paid = false; free = true; const { r, ms } = await inTime(list(), 6000); assert.equal(r.result?.value?.length, 1, r.error?.message); assert.ok(ms < 3000, `${ms} ms`);
+  paid = false; free = true; await sleep(1500); const { r, ms } = await inTime(list(), 6000); assert.equal(r.result?.value?.length, 1, r.error?.message); assert.ok(ms < 3000, `${ms} ms`);
+});
+
+test("30 a resting node that hangs gets one call at a time, also when the free node has no room left", async () => {
+  let hang = false, there = 0, most = 0; const { g } = mk(async (node) => { if (node !== "one") return ok("two"); if (!hang) throw new Error("socket hang up"); most = Math.max(most, ++there); await sleep(2000); there--; throw new Error("upstream timeout"); }, REAL);
+  await read(g, "getTransaction"); hang = true; await sleep(200);
+  const all = Array.from({ length: 12 }, () => read(g, "getTransaction")); await sleep(1500); assert.ok(most <= 1, `${most} calls at once to a node that hangs`); await Promise.all(all);
 });

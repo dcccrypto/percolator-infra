@@ -149,9 +149,10 @@ export function makeGateway(opts = {}) {
   const fine = (u, m) => { const a = u.away.get(m); if (!a) return; u.away.delete(m); if (a.ms) cfg.log(`upstream ${hostOf(u.url)} answers ${m} again`); };
   /** could this node ever be asked this question (now or when it is back) */
   const could = (u, q) => (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && !u.not.has(q.method) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);
-  const room = (u, q) => cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && u.n >= 1 && bucket(u, q.paidList ? PAID_LIST : q.method).n >= 1;
-  /** a node's rest for a method holds only while another node can take the question now: not tried for it, not resting, with room in its budget */
-  const rests = (u, q) => isAway(u, keyOf(q)) && ups.some((x) => x !== u && could(x, q) && !q.tried?.has(x) && !isAway(x, keyOf(q)) && room(x, q));
+  const room = (u, q) => cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && u.n >= 1 && bucket(u, q.method).n >= 1;
+  /** a node's rest for a method holds while another node can take the question now (not tried for it, not resting, with room in its budget) and while one call is already there to see how it is.
+   *  Lists do not wait for a rest: gpa-complete has its own pause for a paid node whose list fails */
+  const rests = (u, q) => !q.paidList && isAway(u, keyOf(q)) && (u.away.get(keyOf(q)).trial || ups.some((x) => x !== u && could(x, q) && !q.tried?.has(x) && !isAway(x, keyOf(q)) && room(x, q)));
   /** could it be asked now, but for its budget */
   const usable = (u, q) => could(u, q) && cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && !rests(u, q);
   const allowed = (u, q) => cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && (q.paidList ? shortLists(u) : !u.not.has(q.method)) && !rests(u, q) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !q.tried?.has(u) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);
@@ -186,7 +187,7 @@ export function makeGateway(opts = {}) {
   // a list the paid node fails on says nothing about its other reads: they are not held back for it (gpa-complete asks once more, then the free node)
   const NO_LIST = { error: { code: -32603, message: "rpc-gateway: the paid node gave no list" } };
   const dispatch = async (q, u) => {
-    inflight++; const mk = keyOf(q), aw = u.away.get(mk), mine = !!aw?.ms && !aw.trial; if (mine) aw.trial = true;
+    inflight++; const mk = keyOf(q), aw = u.away.get(mk), mine = !!aw && !aw.trial && (!!aw.ms || cfg.now() < aw.until); if (mine) aw.trial = true;
     // a node that gave no answer at all is asked by ONE call; while that waits, the others go elsewhere (each would hang for upstreamTimeoutMs)
     const first = !!u.quiet; if (first) u.downUntil = cfg.now() + cfg.upstreamTimeoutMs + 1000;
     try {
@@ -229,7 +230,7 @@ export function makeGateway(opts = {}) {
    *  This node gave no answer, but words. The next one is asked; when none is left that was not asked, those words are the answer. Another one that is only away, down or resting now: up to three more rounds, it or the others may be well again in a moment */
   const next = (q, u, said, wait = true) => {
     (q.tried ??= new Set()).add(u); q.said = said; if (cfg.now() >= q.deadline) { q.done(said); return; } if (ups.some((x) => !q.tried.has(x) && usable(x, q))) { queue.push(q); pump(); return; }
-    if (wait && ups.some((x) => !q.tried.has(x) && could(x, q)) && (q.rounds = (q.rounds ?? 0) + 1) <= 3) { later(q); return; } q.done(said);
+    if (wait && ups.some((x) => could(x, q) && (!q.tried.has(x) || isAway(x, keyOf(q)))) && (q.rounds = (q.rounds ?? 0) + 1) <= 3) { later(q); return; } q.done(said);
   };
   const later = (q) => { q.tried.clear(); q.again = Math.min(4000, q.again ? q.again * 2 : cfg.againMs); q.notBefore = cfg.now() + q.again; queue.push(q); pump(); };
   const requeue = (q, u) => {
@@ -500,7 +501,7 @@ export function makeGateway(opts = {}) {
     if (more.timed) setTimeout(() => resolve({ error: { code: -32005, message: `rpc-gateway: no answer in ${ms} ms` } }), ms).unref?.(); }); // one node that hangs costs ms, not the 12 s of upstreamTimeoutMs
   const askList = ask({ paidList: true, timed: true }), askSingle = ask({ timed: true }), askPlain = ask({});
   const gpaC = makeGpaComplete({
-    paidUp: () => ups.some((u) => shortLists(u) && !rests(u, { method: "getProgramAccounts", paidList: true, label: "gpa-ref" }) && !u.noGpaCtx && cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil),
+    paidUp: () => ups.some((u) => shortLists(u) && !u.noGpaCtx && cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil),
     paid: (l, p, ms) => askList(l, "getProgramAccounts", p, ms), ref: (l, p, ms) => askPlain(l, "getProgramAccounts", p, ms), single: (l, p, ms) => askSingle(l, "getMultipleAccounts", p, ms),
     cfg: { now: cfg.now, ...cfg.gpaComplete } });
 
