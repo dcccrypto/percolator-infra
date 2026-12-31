@@ -1,5 +1,5 @@
-// The websocket of a stand-in node: slot and account subscriptions are told of a new slot twice a second (a price seat's shim and price server need one
-// that moves). `slot` is a function.
+// The websocket of a stand-in node: subscriptions to slots and to the chain's own accounts (Sysvar..) are told of a new slot twice a second (a price seat's
+// shim and price server need one that moves). Of any other account nothing is said, as by a node when it does not change. `slot` is a function.
 import { createHash } from "node:crypto";
 export function takeWs(q, socket, slot) {
   const accept = createHash("sha1").update(`${q.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
@@ -23,7 +23,7 @@ export function takeWs(q, socket, slot) {
       const id = ++subs;
       say({ id: m.id, result: id });
       if (m.method === "slotSubscribe") timers.push(setInterval(() => { say({ method: "slotNotification", params: { subscription: id, result: { slot: slot(), parent: slot() - 1, root: slot() - 32 } } }); }, 500));
-      if (m.method === "accountSubscribe") timers.push(setInterval(() => say({ method: "accountNotification", params: { subscription: id, result: { context: { slot: slot() }, value: { data: [Buffer.alloc(48, 1).toString("base64"), "base64"], owner: "Sysvar1111111111111111111111111111111111111", lamports: 1, executable: false, rentEpoch: 0 } } } }), 500));
+      if (m.method === "accountSubscribe" && String(m.params?.[0]).startsWith("Sysvar")) timers.push(setInterval(() => say({ method: "accountNotification", params: { subscription: id, result: { context: { slot: slot() }, value: { data: [Buffer.alloc(48, 1).toString("base64"), "base64"], owner: "Sysvar1111111111111111111111111111111111111", lamports: 1, executable: false, rentEpoch: 0 } } } }), 500));
     }
   });
 }

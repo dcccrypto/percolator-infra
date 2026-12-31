@@ -74,6 +74,7 @@ def until(what, f, minutes):
             return x
         assert node.poll() is None, "the chain copy ended"
         time.sleep(3)
+    say("the servers show: " + "; ".join("nothing" if not x else f"{x['idx']}: ws {x['ws']}, peers {x['peers']}, markets {len(x['markets'])}, fresh {sum(1 for y in x['markets'] if (y.get('priceAgeMs') or 99_999) < 20_000)}" for x in pages()))
     raise AssertionError(f"not in {minutes} minutes: {what}")
 
 
