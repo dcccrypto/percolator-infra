@@ -1,4 +1,4 @@
-// what a node or a caller sends that is not as it should be: it costs that one call, never the process and never a slot. GW_FILE = another gateway, to see which rows fail on it
+// what a node or a caller sends that is not as it should be: never the process, never a slot for good, and nobody waits for a deadline because of it. GW_FILE = another gateway, to see which rows fail on it
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -12,11 +12,11 @@ const within = (p, ms, what) => { let t; return Promise.race([p, new Promise((_,
 // a node that cuts its answer off: the first `cuts` calls get a status, a part of the body and then nothing (end = the connection is closed, else it is held)
 const node = async (cuts, end) => { let n = 0; const s = http.createServer((q, r) => { q.resume(); q.on("end", () => { if (++n <= cuts) { r.writeHead(200, { "content-length": "1000" }); r.write('{"jsonrpc":'); if (end) setTimeout(() => r.destroy(), 20); return; } r.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result: { value: n } })); }); });
   await new Promise((r) => s.listen(0, "127.0.0.1", r)); after(() => { s.closeAllConnections(); s.close(); }); return { url: `http://127.0.0.1:${s.address().port}`, n: () => n }; };
-for (const end of [true, false]) test(`an answer that is ${end ? "cut off" : "begun and never finished"} gives its place back, and the other node is asked`, async () => {
+for (const end of [true, false]) test(`an answer that is ${end ? "cut off" : "begun and then silent"} gives its place back, and the other node is asked`, async () => {
   const x = await node(2, end), y = await node(0, end), g = makeGateway({ upstreams: [x.url, y.url], rate: 50, burst: 50, methodRate: 50, maxInflight: 2, upstreamTimeoutMs: 300, deadlineMs: 15_000, log: () => {} }); after(() => g.close());
   const two = [g.submit("a", "getBalance", [K("A")]), g.submit("a", "getBalance", [K("B")])]; await sleep(900);
   assert.equal(g.stats().inflight, 0, "both places are free again");
-  const r = await within(Promise.all([...two, g.submit("a", "getBalance", [K("C")])]), 13_000, "after two answers without an end"); assert.ok(r.every((v) => v.result), "all three are answered"); assert.equal(x.n(), 2);
+  const r = await within(Promise.all([...two, g.submit("a", "getBalance", [K("C")])]), 13_000, "after two answers without an end"); assert.ok(r.every((v) => v.result), "all three are answered"); assert.equal(x.n(), end ? 3 : 2, "a node that cuts off is asked for the next call, one that falls silent is left alone for 5 s");
 });
 
 const bad = { "null": null, "no value": { context: { slot: 5 } }, "value null": { context: { slot: 5 }, value: null }, "no context": { value: [acc(1), acc(2)] }, "one account too few": { context: { slot: 5 }, value: [acc(1)] } };
@@ -39,4 +39,30 @@ for (const label of ["constructor", "__proto__", "toString"]) test(`a label or a
     assert.equal(Object.keys, keys, "nothing of the language was changed"); const s = JSON.parse(JSON.stringify(g.stats())); assert.equal(Object.entries(s.byLabel).find(([k]) => k === label)?.[1].getBalance, 1);
     assert.equal((await within(g.submit("a", "getAccountInfo", [K("A"), O]), 3000, "an account after it")).result.value.lamports, 1);
   } finally { Object.keys = keys; }
+});
+
+// one node only, or a second one that may not take the call: the same node once more, and then an error at once
+const one = { upstreams: ["http://one.test"] }, notThis = { upstreams: ["http://one.test", "http://two.test;methods=sendTransaction"] };
+for (const [name, result] of Object.entries(bad)) for (const [who, up] of [["one node", one], ["a second node for other calls only", notThis]]) test(`${who}, accounts, answer "${name}": right at the second try, and an error at once when it stays so`, async () => {
+  for (const [m, p] of [["getMultipleAccounts", [[K("A"), K("B")], O]], ["getAccountInfo", [K("A"), O]]]) { const all = m === "getAccountInfo" && name === "one account too few" ? { context: { slot: 5 }, value: [] } : result, good = (b) => text({ context: { slot: 9 }, value: b.params[0].map((_, i) => acc(i + 1)) });
+    const a = mk((b, n) => (n === 1 ? text(all) : good(b)), up); after(() => a.g.close()); const v = await within(a.g.submit("a", m, p), 1500, `${name} ${m}`); assert.ok(v.result?.value, JSON.stringify(v)); assert.equal(a.calls.length, 2);
+    const z = mk(() => text(all), up); after(() => z.g.close()); assert.ok((await within(z.g.submit("a", m, p), 1500, `always ${name} ${m}`)).error); assert.equal(z.calls.length, 2); assert.equal(z.g.stats().inflight, 0); }
+});
+test("a list that is cut off holds none of the node's other calls up", async () => {
+  const s = http.createServer((q, r) => { let b = ""; q.on("data", (d) => (b += d)); q.on("end", () => { if (/getProgramAccounts/.test(b)) { r.writeHead(200, { "content-length": "1000" }); r.write("{"); setTimeout(() => r.destroy(), 20); } else r.end('{"jsonrpc":"2.0","id":1,"result":7}'); }); }); await new Promise((r) => s.listen(0, "127.0.0.1", r)); after(() => { s.closeAllConnections(); s.close(); });
+  const g = makeGateway({ upstreams: [`http://127.0.0.1:${s.address().port}`], rate: 50, methodRate: 50, gpaRate: 50, log: () => {} }); after(() => g.close()); const list = g.submit("a", "getProgramAccounts", ["P"]); await sleep(300);
+  assert.equal((await within(g.submit("a", "getBalance", [K("A")]), 1000, "another call")).result, 7); assert.ok((await within(list, 3000, "the list")).error); assert.equal(g.stats().inflight, 0);
+});
+test("an answer that comes byte by byte ends after the time for a whole call", async () => {
+  const s = http.createServer((q, r) => { q.resume(); r.writeHead(200); const t = setInterval(() => r.write(" "), 50); r.on("close", () => clearInterval(t)); }); await new Promise((r) => s.listen(0, "127.0.0.1", r)); after(() => { s.closeAllConnections(); s.close(); });
+  const g = makeGateway({ upstreams: [`http://127.0.0.1:${s.address().port}`], upstreamTimeoutMs: 400, upstreamTotalMs: 800, deadlineMs: 1000, rate: 50, methodRate: 50, log: () => {} }); after(() => g.close());
+  assert.ok((await within(g.submit("a", "getBalance", [K("A")]), 4000, "a dripping answer")).error); assert.equal(g.stats().inflight, 0);
+});
+test("a node that answers no accounts for a while is left alone with them: the other one serves, its own other calls go on, one line in the log for each pause", async () => {
+  const log = [], { g, calls } = mk((b) => (b.method === "getBalance" ? text(7) : b.host === "one.test" ? text({ context: { slot: 5 }, value: [] }) : text({ context: { slot: 9 }, value: b.params[0].map(() => acc(1)) })), { log: (l) => log.push(l), batchMs: 0 }); after(() => g.close());
+  const v = []; for (let i = 0; i < 20; i++) { v.push(g.submit("a", "getMultipleAccounts", [[K(String.fromCharCode(65 + i))], O])); await sleep(100); } assert.ok((await within(Promise.all(v), 3000, "20 reads")).every((x) => x.result?.value.length === 1)); assert.equal((await g.submit("a", "getBalance", [K("a")])).result, 7);
+  const n = calls.filter((c) => c.host === "one.test"); assert.ok(n.filter((c) => c.method !== "getBalance").length <= 5, `${n.length} calls to the odd node`); assert.equal(n.filter((c) => c.method === "getBalance").length, 1); assert.ok(log.length <= 2, log.join("\n"));
+});
+test("one thing in a batch that is no request gets its own error, the others their answers", async () => {
+  const { g } = mk(() => text(7)); after(() => g.close()); const v = await within(g.handle("a", [null, { id: 1, method: "getBalance", params: [K("A")] }, 5, { id: 2 }]), 3000, "the batch"); assert.deepEqual(v.map((x) => x.result ?? x.error.code), [-32600, 7, -32600, -32600]); assert.deepEqual(v.map((x) => x.id), [null, 1, null, 2]);
 });

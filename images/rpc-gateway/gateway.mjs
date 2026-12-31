@@ -28,6 +28,7 @@ const keepBigNumbers = (_k, v, ctx) => (typeof v === "number" && ctx?.source !==
 // a table whose keys come from callers (labels, methods): without a prototype, or "constructor" would find (and overwrite) a part of the language
 const names = (o) => Object.assign(Object.create(null), o);
 // what getAccountInfo and getMultipleAccounts must answer; anything else is the node's fault and must not be read as "this account does not exist"
+const ofAccounts = (q) => q.method === "getMultipleAccounts" || q.method === "getAccountInfo";
 const accountsOk = (q, r) => typeof r?.context?.slot === "number" && (q.method === "getAccountInfo" ? r.value !== undefined : Array.isArray(r.value) && (!Array.isArray(q.params?.[0]) || r.value.length === q.params[0].length));
 export function makeGateway(opts = {}) {
   const cfg = {
@@ -45,7 +46,8 @@ export function makeGateway(opts = {}) {
     maxInflight: opts.maxInflight ?? num("GW_INFLIGHT", 4),
     maxSockets: opts.maxSockets ?? num("GW_SOCKETS", 3),
     deadlineMs: opts.deadlineMs ?? num("GW_DEADLINE_MS", 40_000),
-    upstreamTimeoutMs: opts.upstreamTimeoutMs ?? num("GW_UPSTREAM_TIMEOUT_MS", 12_000),
+    upstreamTimeoutMs: opts.upstreamTimeoutMs ?? num("GW_UPSTREAM_TIMEOUT_MS", 12_000), // this long without a byte
+    upstreamTotalMs: opts.upstreamTotalMs ?? num("GW_UPSTREAM_TOTAL_MS", 60_000), // one call as a whole, also when its answer drips
     ttl: { getLatestBlockhash: 1500, getSlot: 1000, getSignatureStatuses: 1200, getBlockHeight: 800, getGenesisHash: 3_600_000, getVersion: 3_600_000, getBlockTime: 600_000, getMinimumBalanceForRentExemption: 600_000, getEpochInfo: 5000,
       getAccountInfo: 600, getMultipleAccounts: 600, getBalance: 600, getTokenAccountBalance: 1000, getProgramAccounts: 20_000, getRecentPrioritizationFees: 5000, getRecentPerformanceSamples: 30_000, getFeeForMessage: 5000,
       ...(env.GW_GPA_TTL_MS ? { getProgramAccounts: num("GW_GPA_TTL_MS", 20_000) } : {}), ...(opts.ttl ?? {}) },
@@ -75,7 +77,7 @@ export function makeGateway(opts = {}) {
   const mkUp = (spec, keyed = false) => {
     const [url, ...kv] = spec.split(";").map((x) => x.trim()), o = Object.fromEntries(kv.map((x) => x.split("=")).filter((x) => x.length === 2));
     const rate = Number(o.rate ?? cfg.rate);
-    return { url, keyed, rate, burst: Math.max(1, Math.min(cfg.burstCap, rate * 2)), n: Math.max(1, Math.min(cfg.burstCap, rate)), last: cfg.now(), perM: new Map(), pauseUntil: 0, backoffMs: 0, downUntil: 0, why: "",
+    return { url, keyed, rate, burst: Math.max(1, Math.min(cfg.burstCap, rate * 2)), n: Math.max(1, Math.min(cfg.burstCap, rate)), last: cfg.now(), perM: new Map(), pauseUntil: 0, backoffMs: 0, downUntil: 0, oddRow: 0, noAccountsUntil: 0, why: "",
       labels: o.labels ? new Set(o.labels.split(",")) : null, methods: o.methods ? new Set(o.methods.split(",")) : null, not: new Set(o.notmethods ? o.notmethods.split("+") : []), // "notmethods=a+b": never sent there. Helius devnet, 25 Dec 04:50Z: 4 of 95 accounts missing in 10 of 25 getProgramAccounts answers, no error
       calls: 0, n429: 0 };
   };
@@ -104,14 +106,16 @@ export function makeGateway(opts = {}) {
   const cache = new Map(), inflightKeys = new Map(), queue = [];
   let inflight = 0, timer = null;
   const defaultRequest = (url, body) => new Promise((resolve, reject) => {
+    // ended in the middle of the answer: `cut` when the node ended it, not when we did (`late`)
+    let late = false; const giveUp = () => { late = true; req.destroy(new Error("upstream timeout")); }, end = setTimeout(giveUp, cfg.upstreamTotalMs), broken = () => { clearTimeout(end); reject(late ? new Error("upstream timeout") : Object.assign(new Error("answer cut off"), { cut: true })); };
     const u = new URL(url), mod = u.protocol === "https:" ? https : http;
     const req = mod.request({ hostname: u.hostname, port: u.port || (u.protocol === "https:" ? 443 : 80), path: u.pathname + u.search, method: "POST", agent: u.protocol === "https:" ? agent : undefined,
       headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, timeout: cfg.upstreamTimeoutMs }, (res) => {
-      const ch = []; res.on("data", (c) => ch.push(c)); res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(ch).toString("utf8") }));
-      res.on("error", reject); res.on("aborted", () => reject(new Error("answer cut off"))); // cut off in the middle: without this the call never ends and its place in `inflight` is lost
+      const ch = []; res.on("data", (c) => ch.push(c)); res.on("end", () => { clearTimeout(end); resolve({ status: res.statusCode, text: Buffer.concat(ch).toString("utf8") }); });
+      res.on("error", broken); res.on("aborted", broken); // without these a call that is cut off never ends, and its place in `inflight` is lost
     });
     req.on("socket", (s) => { if (!s.__gw) { s.__gw = 1; st.socketsOpened++; } });
-    req.on("timeout", () => req.destroy(new Error("upstream timeout"))); req.on("error", reject); req.end(body);
+    req.on("timeout", giveUp); req.on("error", (e) => { clearTimeout(end); reject(e); }); req.end(body);
   });
   const request = cfg.request ?? defaultRequest;
 
@@ -125,7 +129,7 @@ export function makeGateway(opts = {}) {
   };
   const bucket = (u, m) => { let b = u.perM.get(m); if (!b) { const rate = Math.min(u.rate, m === PAID_LIST ? cfg.gpaPaidRate : cfg.methodRateOverride[m] ?? cfg.methodRate); b = { n: Math.max(1, Math.min(rate, cfg.burstCap)), cap: Math.max(1, Math.min(rate * 2, cfg.burstCap + 2)), rate }; u.perM.set(m, b); } return b; };
   const PAID_LIST = "getProgramAccounts#paid", shortLists = (u) => u.not.has("getProgramAccounts"); // an upstream whose lists can miss accounts: asked for a list only by gpa-complete (q.paidList), which repairs it
-  const allowed = (u, q) => cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && (q.paidList ? shortLists(u) : !u.not.has(q.method)) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !q.tried?.has(u) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);
+  const allowed = (u, q) => cfg.now() >= u.downUntil && !(cfg.now() < u.noAccountsUntil && ofAccounts(q)) && cfg.now() >= u.pauseUntil && (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && (q.paidList ? shortLists(u) : !u.not.has(q.method)) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !q.tried?.has(u) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);
   const mprio = (m) => (m === "getSlot" || m === "getGenesisHash" || m === "getBlockHeight" || m === "getVersion" ? -20 : m === "sendTransaction" ? 0 : m === "simulateTransaction" || m === "getSignatureStatuses" || m === "getLatestBlockhash" ? 1 : m === "getProgramAccounts" ? 4 : 2);
   const score = (q) => (mprio(q.method) < -10 ? mprio(q.method) : (cfg.labelPrio[q.label] ?? 5) * 10 + mprio(q.method)) - (cfg.now() - q.at) / 2000;
 
@@ -156,7 +160,7 @@ export function makeGateway(opts = {}) {
     try {
       st.upstreamCalls++; u.calls++; win(q.label, q.method, "up"); ((st.upByLabel[q.label] ??= names())[q.method] = ((st.upByLabel[q.label] ??= names())[q.method] ?? 0) + 1);
       let res;
-      try { res = await request(u.url, JSON.stringify({ jsonrpc: "2.0", id: 1, method: q.method, params: q.params })); } catch (e) { st.upstreamErr++; if (q.paidList) { q.done(NO_LIST); return; } u.downUntil = cfg.now() + 5000; u.why = String(e.message).slice(0, 80); cfg.log(`upstream error ${hostOf(u.url)}: ${u.why}; down 5 s`); requeue(q, u); return; }
+      try { res = await request(u.url, JSON.stringify({ jsonrpc: "2.0", id: 1, method: q.method, params: q.params })); } catch (e) { st.upstreamErr++; if (q.paidList) { q.done(NO_LIST); return; } if (e.cut) { again(q, u); return; } u.downUntil = cfg.now() + 5000; u.why = String(e.message).slice(0, 80); cfg.log(`upstream error ${hostOf(u.url)}: ${u.why}; down 5 s`); requeue(q, u); return; }
       if (res.status === 429 || (/max usage reached|rate limit/i.test(res.text.slice(0, 400)) && res.status >= 400)) {
         if (/max usage reached/i.test(res.text.slice(0, 400))) { u.downUntil = cfg.now() + 300_000; u.why = "max usage reached"; cfg.log(`upstream ${hostOf(u.url)} out of quota: down 300 s`); st.upstream429++; u.n429++; }
         else if (q.paidList) { st.upstream429++; u.n429++; } else backoff(u, `${hostOf(u.url)} HTTP ${res.status}`);
@@ -169,10 +173,18 @@ export function makeGateway(opts = {}) {
       if (j === null || typeof j !== "object" || (j.result === undefined && !j.error)) { st.upstreamErr++; if (q.paidList) { q.done(NO_LIST); return; } u.downUntil = cfg.now() + 3000; u.why = "answer without result or error"; cfg.log(`upstream ${hostOf(u.url)} sent an answer without result or error (${res.text.slice(0, 80).replace(/[\r\n]+/g, " ")}); down 3 s`); requeue(q, u); return; }
       // a proxy that drops `withContext` answers getProgramAccounts with a bare array: clients that asked for {context,value} would crash on it (monitor 22 Dec). Never use that upstream for such calls again; retry on another.
       if (q.method === "getProgramAccounts" && q.params?.[1]?.withContext && Array.isArray(j.result)) { u.noGpaCtx = true; cfg.log(`upstream ${hostOf(u.url)} ignores withContext on getProgramAccounts: not used for those calls`); requeue(q, u); return; }
-      // accounts without a slot or a value, or fewer than asked for: ask another node. This one is not held back for the other callers
-      if (!j.error && (q.method === "getMultipleAccounts" || q.method === "getAccountInfo") && !accountsOk(q, j.result)) { st.upstreamErr++; cfg.log(`upstream ${hostOf(u.url)}: ${q.method} answered without the accounts; asked elsewhere`); requeue(q, u); return; }
+      // accounts without a slot or a value, or fewer than asked for. Three such answers in a row: this node is asked for no accounts for 3 s; its other calls go on
+      if (!j.error && ofAccounts(q)) {
+        if (accountsOk(q, j.result)) u.oddRow = 0;
+        else { st.upstreamErr++; if (++u.oddRow % 3 === 0) { u.noAccountsUntil = cfg.now() + 3000; cfg.log(`upstream ${hostOf(u.url)}: ${u.oddRow} answers in a row without the accounts; not asked for accounts for 3 s`); } again(q, u); return; }
+      }
       q.done(j.error ? { error: j.error } : { result: j.result });
     } finally { inflight--; pump(); }
+  };
+  // an answer that is none (cut off, or without the accounts): another node if one may take the call now, else the same one once more, else an error at once. Never a wait for the deadline: identical reads join this call
+  const again = (q, u) => {
+    q.odd = (q.odd ?? 0) + 1; const tried = new Set(q.tried).add(u);
+    if (ups.some((x) => allowed(x, { ...q, tried }))) requeue(q, u); else if (q.odd < 2) requeue(q); else q.done({ error: { code: -32603, message: "rpc-gateway: no upstream gave a whole answer" } });
   };
   const requeue = (q, u) => { if (q.paidList) { q.done(NO_LIST); return; } if (u) (q.tried ??= new Set()).add(u); if (cfg.now() < q.deadline) { queue.push(q); pump(); } else { st.expired++; q.done({ error: { code: -32005, message: "rpc-gateway: deadline while retrying upstream" } }); } };
   const hostOf = (u) => { try { return new URL(u).host; } catch { return "?"; } };
@@ -510,7 +522,7 @@ export function makeGateway(opts = {}) {
     } }); pump();
   };
   const handle = async (label, body) => {
-    const one = async (r) => { const v = await submit(label, r.method, r.params); return v.error ? { jsonrpc: "2.0", id: r.id ?? null, error: v.error } : { jsonrpc: "2.0", id: r.id ?? null, result: v.result }; };
+    const one = async (r) => { if (typeof r?.method !== "string") return { jsonrpc: "2.0", id: r?.id ?? null, error: { code: -32600, message: "rpc-gateway: not a request" } }; const v = await submit(label, r.method, r.params); return v.error ? { jsonrpc: "2.0", id: r.id ?? null, error: v.error } : { jsonrpc: "2.0", id: r.id ?? null, result: v.result }; };
     return Array.isArray(body) ? Promise.all(body.map(one)) : one(body);
   };
   const stats = () => {
