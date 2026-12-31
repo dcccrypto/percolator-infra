@@ -10,7 +10,7 @@ FILES = [f"hosts/manifest/devnet2/stack-manifest.{x}public.json" for x in ("", "
 OLD, NEW = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 SAVER, MACS, DENIED, HELPER = "S" * 44, "M" * 44, "D" * 44, "H" * 44
 ROBOT = "19e953430d5f4c46f5bcab99daad39ab327c839b"
-SERVERS = "db2877d567a07184696929c1bbbd5250199a4718"
+SERVERS = "5e0440fcb3c17e64ac587ffe322c1e689f9df5eb"
 
 
 class Web(BaseHTTPRequestHandler):
@@ -100,7 +100,7 @@ class Move(unittest.TestCase):
         run.mkdir(parents=True)
         tunnels.mkdir(parents=True)
         for n in range(3):
-            (run / f"orders-bundle.{n}").write_text("orders-server-35.mjs\n")
+            (run / f"orders-bundle.{n}").write_text("orders-server-slim2.mjs\n")
             (run / f"orders-extra.{n}.json").write_text('{"via":"x"}')
         for f, text in (("api.token", "t"), ("devnet-launch-mac.id", "mac"), *((f"aws-price-{n}.token", base64.b64encode(json.dumps({"t": f"aws{n}"}).encode()).decode()) for n in (2, 3))):
             (tunnels / f).write_text(text)
@@ -348,7 +348,7 @@ class Move(unittest.TestCase):
             self.assertEqual(self.step("servers-live", k)[0], 0)
         run = self.w / "home/leanmig/lanes/live-test-1225/svc/run"
         for n in range(3):
-            (run / f"orders-bundle.{n}").write_text("orders-server-slim2.mjs\n")
+            (run / f"orders-bundle.{n}").write_text("orders-server-stock.mjs\n")
         for args, want in ((("servers-back", "b"), ["mac", "aws", "mac"]), (("servers-back", "a"), ["mac"] * 3), (("robot-image", third), ["mac"] * 3), (("servers-live", "a"), ["mac", "aws", "mac"]), (("servers-live", "b"), ["mac", "aws", "aws"])):
             code, out = self.step(*args)
             self.assertEqual((code, self.servers(), [self.seat(k)["LIVE"] for k in "ab"]), (0, (want, [2, 2, 2]), ["on", "on"]), out)
@@ -385,7 +385,7 @@ class Move(unittest.TestCase):
         self.assertEqual((self.step("servers-live", "a", FAKE_BLIND_SERVER="1")[0], self.calls()), (2, n), "fewer markets than the Mac's")
         (run / "orders-bundle.2").write_text("orders-server-34.mjs\n")
         self.assertEqual((self.step("servers-live", "a")[0], self.calls()), (2, n), "a Mac's server that signs nothing with it")
-        (run / "orders-bundle.2").write_text("orders-server-35.mjs\n")
+        (run / "orders-bundle.2").write_text("orders-server-slim2.mjs\n")
         subprocess.run([sys.executable, str(HERE / "standin_ecs.py"), "launchctl", "bootout", "gui/1/com.percolator.livetest-orders2"], env=self.env, check=True)
         code, out = self.step("servers-live", "a")
         self.assertEqual((code, self.calls(), self.mac(1, "livetest-orders")), (2, n, True), out)

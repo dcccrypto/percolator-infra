@@ -15,13 +15,13 @@ env:
   KEEPER_SHA: a169991f0d5e069d2d08157a483d7c428b0e85c6
   # indexer: percolator-indexer#597 head (on #596)
   INDEXER_SHA: b99be257f8d01a906b7612a1372d67feb861efdd # #597 head with a plain council PASS (round 15, 8.0, 29 Dec)
-  # saver, helper and outsider (KEEPER=saver): percolator-oracle-keeper rw/longtail-keeper with #672, #673, #668, #675, #677
-  SAVER_SHA: 9f165b457a7e02e84b8f7c27b8e23dd8603ecca1
+  # saver, helper and outsider (KEEPER=saver): percolator-oracle-keeper rw/longtail-keeper with #672, #673, #668, #675, #677, #685
+  SAVER_SHA: c92d4ff9909523a83049e12dcb0e86abddafb195
   # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#654 (council PASS 8.0), the robot that the Mac runs since
   # 30 Dec, and its orders feed #655 (PASS 8.0). With #657 (volume lifts the room no further than the depth does), #681 and #682 (repairs)
   PRICE_SHA: 19e953430d5f4c46f5bcab99daad39ab327c839b
-  # price server of the price seats and its relay: percolator-lean#136 on #135 (aws/scripts/ecs.py SERVERS names it too)
-  ORDERS_SHA: db2877d567a07184696929c1bbbd5250199a4718
+  # price server of the price seats and its relay: percolator-lean rw/launch with #142, #146 and #149 (aws/scripts/ecs.py SERVERS names it too)
+  ORDERS_SHA: 5e0440fcb3c17e64ac587ffe322c1e689f9df5eb
 # A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.
 concurrency:
   group: images-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
