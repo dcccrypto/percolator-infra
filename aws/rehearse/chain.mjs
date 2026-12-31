@@ -71,8 +71,9 @@ function send(b64) {
   return text;
 }
 const wire = (a) => (a.exists === false ? null : { data: [Buffer.from(a.data).toString("base64"), "base64"], executable: a.executable, lamports: Number(a.lamports), owner: a.programAddress, rentEpoch: 0, space: a.data.length });
-// accounts that nobody changes here: each is asked for once in ten minutes, a hundred in one question, one question at a time
-const known = new Map(), KEEP = 600_000; let wanted = new Set(), round = null;
+// accounts that nobody changes here: each is asked for once (one that was not there: again after ten minutes), a hundred in one question, one question at a time.
+// Forgotten after ten minutes, as until 31 Dec, a server that started just then needed 200 s for its 130 markets instead of 8, and the step gave up on it
+const known = new Map(), old = (k) => Date.now() - known.get(k).at > (known.get(k).v ? 7_200_000 : 600_000); let wanted = new Set(), round = null;
 async function fetchWanted() {
   await sleep(200);
   while (wanted.size) {
@@ -83,7 +84,7 @@ async function fetchWanted() {
 }
 async function accounts(ks) {
   const mine = ks.map((k) => wire(svm.getAccount(address(k))));
-  const lacks = () => ks.filter((k, i) => !mine[i] && !(known.has(k) && Date.now() - known.get(k).at < KEEP));
+  const lacks = () => ks.filter((k, i) => !mine[i] && (!known.has(k) || old(k)));
   for (let n = 0; lacks().length; n++) {
     if (n > 20) throw new Error("the free nodes do not give these accounts");
     for (const k of lacks()) wanted.add(k);
