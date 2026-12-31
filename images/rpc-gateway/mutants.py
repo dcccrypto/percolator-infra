@@ -31,6 +31,8 @@ M = [
  ("known-transaction-leaves-the-cache", " || /already been processed/.test(v.error?.message)", ""),
  ("not-here-is-not-asked-elsewhere", "if (ups.some((x) => !q.tried.has(x) && usable(x, q))) { queue.push(q); pump(); return; }\n", "if (wait && ups.some((x) => !q.tried.has(x) && usable(x, q))) { queue.push(q); pump(); return; }\n"),
  ("away-for-five-minutes", "\"GW_AWAY_MAX_MS\", 60_000", "\"GW_AWAY_MAX_MS\", 300_000"),
+ ("cut-answer-leaves-silent", "if (u.quiet) { u.quiet = 0; u.downUntil = 0; } /* it spoke", "/* it spoke"),
+ ("cut-answer-goes-on", 'odd(q, u, "was cut off"); return; }\n        st.upstreamErr++; u.why', '}\n        st.upstreamErr++; u.why'),
 ]
 def one(m):
     n, a, b = m; assert T.count(a) == 1, (n, T.count(a)); s = T.replace(a, b)

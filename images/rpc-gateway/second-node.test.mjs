@@ -138,3 +138,9 @@ test("24 a transaction that the silent first node did pass on, the second says i
   let n1 = 0; const { g } = mk((n, b) => { if (b.method === "sendTransaction") { if (n === "one") throw new Error("timeout"); return no(-32002, "Transaction simulation failed: This transaction has already been processed"); } return ok({ context: { slot: 5 }, value: [{ n: ++n1 }] }); }, { nodes: [K1, K2], ttl: { getMultipleAccounts: 60_000 } });
   const look = async () => JSON.stringify((await g.submit("orders", "getMultipleAccounts", [["k1"]])).result), a = await look(); assert.equal(await look(), a, "kept"); await g.submit("orders", "sendTransaction", ["tx"]); assert.notEqual(await look(), a);
 });
+test("25 an answer that is cut off is an error at once with a second node too, and a node that was silent before is in use again: it spoke", async () => {
+  let jump = 0, n1 = 0; const { g, of } = mk((n) => { if (n !== "one") return ok(n); n1++; if (n1 === 1) throw new Error("upstream timeout"); if (n1 === 2) throw Object.assign(new Error("answer cut off"), { cut: true }); return ok("one"); }, { nodes: [K1, K2], now: () => Date.now() + jump });
+  assert.equal((await read(g)).result, "two", "silent: the second node answers"); jump = 6000; // past the rest of a silent node
+  assert.ok((await read(g)).error, "cut off: who asked hears it"); assert.equal(of("two").length, 1, "the second node was not asked for that call");
+  assert.equal((await read(g)).result, "one", "the next call is the first node's again");
+});
