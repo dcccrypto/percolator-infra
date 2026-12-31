@@ -8,7 +8,7 @@ import standin_ecs as standin  # noqa: E402 - its status pages of the order serv
 IMG = "ghcr.io/dcccrypto/percolator-devnet-one@"
 OLD, NEW = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 SAVER, MACS, DENIED, HELPER = "S" * 44, "M" * 44, "D" * 44, "H" * 44
-ROBOT = "b42b8a4c779bfb2c6e20b925165073e8e8291f6b"
+ROBOT = "19e953430d5f4c46f5bcab99daad39ab327c839b"
 SERVERS = "db2877d567a07184696929c1bbbd5250199a4718"
 
 
@@ -72,7 +72,7 @@ class Move(unittest.TestCase):
         (self.root / "hosts/manifest/devnet2/stack-manifest.earlier.public.json").write_text('{"dex":"first"}')
         home = self.w / "home"
         self.agents, self.run_dir = home / "Library/LaunchAgents", home / "leanmig/svc/lean-devnet2/push/run"
-        robots = home / "robots-b42b8a4c"
+        robots = home / "robots-19e95343"
         for d in (self.agents, self.run_dir, robots):
             d.mkdir(parents=True)
         (robots / "HEAD").write_text(ROBOT + "\n")
