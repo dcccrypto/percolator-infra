@@ -205,6 +205,39 @@ class Move(unittest.TestCase):
         code, out = self.step("robot-back", "a")
         self.assertEqual((code, self.seat("a")["LIVE"], self.seat("a")["desired"], self.mac(1)), (0, "off", 1, True), out)
 
+    def cut_everywhere(self, name, *before, start=False):
+        """`name a` is killed after its first change, after its second, and so on until it gets through. Each time ECS goes on by itself, with `start` tried too, and robot-back has to
+        bring everything back; whoever starts to sign beside the other side fails the step (step())"""
+        self.prepared()
+        for n in range(1, 30):
+            for a in before:
+                code, out = self.step(*a)
+                self.assertEqual(code, 0, out)
+            (self.w / "cut").write_text(str(n))
+            code, out = self.step(name, "a", FAKE_CUT="1")
+            if code == 0:
+                break
+            self.assertEqual(code, -signal.SIGKILL, out)
+            for _ in range(4):
+                self.step("look")
+            if start:
+                self.assertIn(self.step("start")[0], (0, 2))
+            code, out = self.step("robot-back", "a")
+            self.assertEqual((code, self.seat("a")["LIVE"], self.seat("a")["desired"], self.mac(1)), (0, "off", 1, True), f"cut after change {n}\n{out}")
+        return n - 1
+
+    def test_the_move_killed_after_each_of_its_changes(self):
+        self.assertEqual(self.cut_everywhere("robot-live"), 4)
+
+    def test_the_move_killed_and_then_start(self):
+        self.assertEqual(self.cut_everywhere("robot-live", start=True), 4)
+
+    def test_the_way_back_killed_after_each_of_its_changes(self):
+        self.assertEqual(self.cut_everywhere("robot-back", ("robot-live", "a")), 6)
+
+    def test_the_way_back_killed_and_then_start(self):
+        self.assertEqual(self.cut_everywhere("robot-back", ("robot-live", "a"), start=True), 6)
+
     def test_start_refuses_while_the_mac_has_the_key(self):
         self.prepared()
         self.assertEqual(self.step("robot-live", "a")[0], 0)
