@@ -122,7 +122,7 @@ def turn(w):
         if s["desired"] and not left:  # maximumPercent 100: a new task only when none is left
             live = env(w, s["td"]).get("LIVE") == "on"
             orders = env(w, s["td"]).get("ORDERS") == "live"
-            if w["tds"][s["td"]]["cpu"] == "512" and os.environ.get("FAKE_BAD_SIZE") or live and os.environ.get("FAKE_BAD_LIVE") or orders and os.environ.get("FAKE_BAD_ORDERS"):  # a task that does not start: the breaker goes back to the last definition that settled
+            if os.environ.get("FAKE_BAD_IMAGE") == w["tds"][s["td"]]["containerDefinitions"][0]["image"] or w["tds"][s["td"]]["cpu"] == "512" and os.environ.get("FAKE_BAD_SIZE") or live and os.environ.get("FAKE_BAD_LIVE") or orders and os.environ.get("FAKE_BAD_ORDERS"):  # a task that does not start: the breaker goes back to the last definition that settled
                 s["failed"] = s.get("failed", 0) + 1
                 if s["failed"] >= 2:
                     s["td"], s["failed"] = s["good"], 0
@@ -214,6 +214,13 @@ def aws(a):
         elif a[:2] == ["ecs", "describe-tasks"]:
             ids = [x.rsplit("/", 1)[1] for x in a[a.index("--tasks") + 1:] if x.startswith("arn:task/")]
             out = {"tasks": [{"taskArn": f"arn:task/{i}", "taskDefinitionArn": w["tasks"][i]["td"], "lastStatus": w["tasks"][i]["status"]} for i in ids]}
+        elif a[:2] == ["sts", "get-caller-identity"]:
+            out = "0"
+        elif a[:2] == ["s3api", "list-objects-v2"]:  # the bucket: the names in the world's list, or the folders under STANDIN_BUCKET (rehearsal)
+            assert opt("--bucket") == "percolator-devnet-indexer-0", opt("--bucket")
+            prefix, folder = opt("--prefix"), os.environ.get("STANDIN_BUCKET")
+            there = os.path.isdir(os.path.join(folder, prefix)) if folder else prefix.rstrip("/") in w.get("copies", [])
+            out = {"Contents": [{"Key": prefix + "0"}]} if there else {}
         elif a[:2] == ["ssm", "describe-parameters"]:
             name = opt("--parameter-filters").split("Values=")[1]
             out = [name] if name in w["parameters"] else []
@@ -229,7 +236,7 @@ def aws(a):
         else:
             sys.exit(f"stand-in: {' '.join(a[:2])} is not known")
         save(w)
-        print(json.dumps(out))
+        print(out if opt("--output") == "text" else json.dumps(out))
     return 0
 
 

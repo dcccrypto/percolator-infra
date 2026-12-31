@@ -176,6 +176,24 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with: { name: "rehearsal-servers-${{ matrix.mode }}", path: "${{ runner.temp }}/rehearsal", retention-days: 14 }
+  rehearse-indexer:
+    # another indexer on its own copy of the database, and back (ecs.py indexer-new), from the image that devnet.tfvars names to this one
+    if: github.event_name != 'push'
+    needs: devnet-one
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: image-one-arm64, path: images-in }
+      - name: the switch and the way back
+        run: |
+          gunzip -c images-in/one-arm64.tar.gz | docker load && rm -r images-in
+          python3 aws/rehearse/indexer.py one:ci "$RUNNER_TEMP/rehearsal"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: "rehearsal-indexer", path: "${{ runner.temp }}/rehearsal", retention-days: 14 }
   publish:
     # the only job with a registry token; pushes the artifacts of the jobs above
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
