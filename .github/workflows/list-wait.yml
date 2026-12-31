@@ -1,0 +1,31 @@
+name: list-wait
+on:
+  push: { branches: [devnet/proof-list-wait] }
+permissions: { contents: read }
+jobs:
+  list-wait:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults: { run: { working-directory: images/rpc-gateway } }
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 25.6.1 }
+      - name: new rows on the file in use
+        run: GW_FILE=./mac-old/gateway.mjs node --test --test-timeout=20000 --test-force-exit --test-reporter=spec gw-wait.test.mjs || echo "exit $?"
+      - name: new rows on the new file
+        run: GW_FILE=./mac-new/gateway.mjs node --test --test-timeout=20000 --test-force-exit --test-reporter=spec gw-wait.test.mjs
+      - name: earlier rows, file in use against new file
+        run: |
+          for side in old new; do
+            for f in gateway second-node; do
+              GW_FILE=./mac-$side/gateway.mjs node --test --test-timeout=60000 --test-force-exit --test-reporter=tap $f.test.mjs > /tmp/$f.$side.tap || true
+              echo "== $side $f: $(grep -E '^# (pass|fail) ' /tmp/$f.$side.tap | tr '\n' ' ')"
+              grep -E '^ *not ok ' /tmp/$f.$side.tap | sed -E 's/^ *not ok [0-9]+ - //' | sort > /tmp/$f.$side.failed
+            done
+          done
+          for f in gateway second-node; do
+            echo "== $f fails on new and not on the file in use:"
+            comm -13 /tmp/$f.old.failed /tmp/$f.new.failed | tee /tmp/$f.added
+          done
+          test ! -s /tmp/gateway.added && test ! -s /tmp/second-node.added
