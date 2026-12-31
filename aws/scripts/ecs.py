@@ -29,7 +29,7 @@ which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). 
 
 A seat that starts anew takes its robot and its order server away for that time, a server of the Mac itself. What works goes only while both others of its
 kind work; what does not work is missed by nobody and may go at once. Where another step has to come first, the last line says NEXT: do that one, then the
-first one again. If NEXT leads back to a step that was refused already: that step with the word `anyway` at its end (robot-back, servers-back, mac-server);
+first one again. If NEXT leads back to a step that was refused already: that step with the word `anyway` at its end (robot-back, servers-back, mac-server, mac-robot);
 nothing is filled for that time.
 One key never signs in two places: a key moves only when the side that had it is seen stopped. ECS starts a seat's new task after the old one is gone
 (maximumPercent 100). A task that fails to start is replaced by the last good one, so the settings that a seat falls back to are the dry ones.

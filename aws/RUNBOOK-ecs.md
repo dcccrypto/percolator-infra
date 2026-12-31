@@ -33,8 +33,8 @@ A seat with a signing order server gets no other image: both servers come to the
 | 7 | `servers-live b` | `servers-live b` |
 | 8 | `mac-robot 1 <folder of the image's robot>` ; `mac-robot 2 <the same>`: the ones that the Mac keeps for these keys | before all else: the same with the folder of before |
 
-**The one rule:** a step that ends with exit 2 or 3 and a last line `NEXT: <step>` wants that step first, then the same step again. If NEXT leads back to a step that was refused already, that one goes with the word `anyway` at its end; nothing is filled, or no market has a price, for that time. A `robot-live` that says "not known yet" wants 12 minutes, not another step.
-`ecs_ways.py` walks this way back from the state after each of these steps (two rows of the table are two steps each), times what can be sick then (its `FAULTS`), by that rule alone. `rehearse/servers.py` does it with real images and nothing sick.
+**The one rule:** a step that ends with exit 2 or 3 and a last line `NEXT: <step>` wants that step first, then the same step again. If NEXT leads back to a step that was refused already, that one goes with the word `anyway` at its end; nothing is filled, or no market has a price, for that time. A `robot-live` that says "not known yet" wants 12 minutes, not another step. A step that was cut off is typed again. While a seat is down and its settings would sign, its keys stay the seat's: `mac-robot` and `mac-server` then only name the file.
+`ecs_ways.py` walks this way back from the state after each of these steps (two rows of the table are two steps each), times what can be sick then (its `FAULTS`), by that rule alone, and with a step killed after each of its changes. `rehearse/servers.py` does it with real images and nothing sick.
 
 ## The size of a seat (`seat-size a|b 256|512`)
 Measured 31 Dec on an ARM runner of GitHub, one minute a row, server, relay and gateway of one seat together (percolator-lean `rw/aws-size`, run 52889806161). An order costs a seat about 20 ms of CPU. The robot and its feed are not in the rows; they take about 0.05 vCPU more (CloudWatch, 30 Dec: a dry seat 0.07 on average).
