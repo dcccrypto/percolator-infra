@@ -1,6 +1,8 @@
 // The websocket of a stand-in node: subscriptions to slots and to the chain's own accounts (Sysvar..) are told of a new slot twice a second (a price seat's
 // shim and price server need one that moves). Of any other account nothing is said, as by a node when it does not change. `slot` is a function.
 import { createHash } from "node:crypto";
+/** the clock account: the slot at 0, the time in seconds at 32. A price server does not start on a wrong one */
+const clock = (slot) => { const d = Buffer.alloc(40); d.writeBigUInt64LE(BigInt(slot), 0); d.writeBigInt64LE(BigInt(Math.floor(Date.now() / 1000)), 32); return d; };
 export function takeWs(q, socket, slot) {
   const accept = createHash("sha1").update(`${q.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
   socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
@@ -23,7 +25,7 @@ export function takeWs(q, socket, slot) {
       const id = ++subs;
       say({ id: m.id, result: id });
       if (m.method === "slotSubscribe") timers.push(setInterval(() => { say({ method: "slotNotification", params: { subscription: id, result: { slot: slot(), parent: slot() - 1, root: slot() - 32 } } }); }, 500));
-      if (m.method === "accountSubscribe" && String(m.params?.[0]).startsWith("Sysvar")) timers.push(setInterval(() => say({ method: "accountNotification", params: { subscription: id, result: { context: { slot: slot() }, value: { data: [Buffer.alloc(48, 1).toString("base64"), "base64"], owner: "Sysvar1111111111111111111111111111111111111", lamports: 1, executable: false, rentEpoch: 0 } } } }), 500));
+      if (m.method === "accountSubscribe" && String(m.params?.[0]).startsWith("Sysvar")) timers.push(setInterval(() => say({ method: "accountNotification", params: { subscription: id, result: { context: { slot: slot() }, value: { data: [(m.params[0].startsWith("SysvarC1ock") ? clock(slot()) : Buffer.alloc(48, 1)).toString("base64"), "base64"], owner: "Sysvar1111111111111111111111111111111111111", lamports: 1, executable: false, rentEpoch: 0 } } } }), 500));
     }
   });
 }
