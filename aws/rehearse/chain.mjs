@@ -78,7 +78,7 @@ async function fetchWanted() {
   while (wanted.size) {
     const ask = [...wanted].slice(0, 100); for (const k of ask) wanted.delete(k);
     const got = (await up(DEVNET, "getMultipleAccounts", [ask, { encoding: "base64", commitment: "confirmed" }])).value;
-    ask.forEach((k, i) => known.set(k, { at: Date.now(), v: got[i] })); await sleep(500);
+    ask.forEach((k, i) => { known.set(k, { at: Date.now(), v: got[i] }); if (got[i]?.owner === PF) put(k, got[i]); }); await sleep(500); // a feed that was made on devnet since the start: whoever reads it here must be able to post to it here (31 Dec: a market made meanwhile, and each post with it failed)
   }
 }
 async function accounts(ks) {
