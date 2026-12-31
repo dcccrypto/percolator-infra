@@ -103,10 +103,6 @@ def deaf(t):
     (t.w / "deaf").write_text("2")
 
 
-def deaf_b(t):
-    (t.w / "deaf").write_text("b")
-
-
 def deaf_b_new(t):
     (t.w / "deaf").write_text("b2")
 
@@ -134,7 +130,7 @@ def ended(n):
 
 FAULTS = {"": (), "silent_a": (robots("a"),), "silent_b": (robots("b"),), "silent_ab": (robots("ab"),), "late": (late,), "late_2": (late_2,), "deaf": (deaf,), "deaf_b": (deaf_b_new,), "file_1": (file_of(0),), "file_2": (file_of(1),), "file_3": (file_of(2),),
           "ended_1": (ended(0),), "ended_2": (ended(1),), "ended_3": (ended(2),), "robot_0": (robot_0,), "wrongfiles": (wrong_files,), "silent_a_wrongfiles": (robots("a"), wrong_files), "silent_ab_wrongfiles": (robots("ab"), wrong_files), "silent_b_file_1": (robots("b"), file_of(0)), "silent_a_deaf": (robots("a"), deaf), "silent_ab_deaf": (robots("ab"), deaf), "deaf_file_1": (deaf, file_of(0)),
-          "silent_a_deafb": (robots("a"), deaf_b)}  # each seat has one that works and one that does not: every step is refused for the other
+          "silent_a_deafb": (robots("a"), deaf_b_new)}  # each seat has one that works and one that does not: every step is refused for the other
 
 
 def possible(steps, fault):
@@ -222,6 +218,19 @@ for steps in range(3, 9):
 for i in (4, 5, 6, 7, 10, 11):
     for n in range(1, CHANGES[HOME[i][0]] + 1, 2):
         setattr(Ways, f"test_home_{'_'.join(HOME[i][:2] if i != 7 else HOME[i][:1]).replace('-', '_')}_killed_{n}", home_killed(i, n))
+
+
+def test_a_seat_whose_server_stays_deaf(self):
+    """seat b's server hears nobody, with the image of before too: the list ends at its last step, which says that this may stay. Its server is the Mac's then"""
+    self.forward(8)
+    (self.w / "deaf").write_text("b")
+    for a in HOME[:-1]:
+        self.walk(a)
+    code, out = self.step(*HOME[-1])
+    self.assertEqual((code, "this may stay so" in out, self.servers(), self.seat("b")["LIVE"]), (3, True, (["mac", "aws", "mac"], [2, 2, 2]), "on"), out)
+
+
+Ways.test_a_seat_whose_server_stays_deaf = test_a_seat_whose_server_stays_deaf
 
 
 def test_forward_past_a_silent_robot(self):

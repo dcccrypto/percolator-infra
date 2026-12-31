@@ -12,7 +12,7 @@ which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). 
   ecs.py servers-live a|b       the Mac's order server of that key ends, then the seat's server signs with it, and its public name points to AWS. By itself back on failure
   ecs.py servers-back a|b       the seat's server stops signing, then the Mac's starts and has its name again. The seat's robot goes on. Works from every state
   ecs.py mac-server 1|2|3 [FILE]  the Mac's order server of that number starts anew, with that program file (one of WITH_THEM) or its own. By itself back to
-                                the file of before on failure. While AWS has its key nothing starts: only the file of its next start is named
+                                the file of before on failure. While its key is a seat's nothing starts: only the file of its next start is named
   ecs.py mac-robot 0|1|2 [FOLDER]  the same for the Mac's price robot of that key; FOLDER holds its version (pusher-run.sh, HEAD): a path, or a name beside the present one. It writes the start file whole
   ecs.py seat-size a|b 256|512  that seat's share of a CPU (1024 = one); it starts anew while the others work
   ecs.py stop | start           the emergency stop of both seats, and back as they were. The Mac's own: live-test-1225/scripts/stop-all.sh
@@ -134,9 +134,9 @@ def new_hashes(td):
 def deploy(k, arn, count, minutes=12):
     """the service on that definition with so many tasks, and settled; ECS going back to another one is a failure at once"""
     n, e = SEAT_IDX.get(k), env_of(definition(arn)) if count and k in SEAT_IDX else {}
-    for job, signing in ((label, e.get("LIVE") == "on"), (server, e.get("ORDERS") == "live")):
+    for job, signing, back in ((label, e.get("LIVE") == "on", "robot-back"), (server, e.get("ORDERS") == "live", "servers-back")):
         if signing and pids(job(n)):
-            raise Failed(f"seat {k} is NOT started: it would sign with the key of the Mac's {job(n)}, which is loaded")
+            raise Failed(f"seat {k} is NOT started: it would sign with the key of the Mac's {job(n)}, which is loaded.{next_step(back, k)}")
     S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--task-definition", arn, "--desired-count", str(count))
 
     def probe():
@@ -159,6 +159,11 @@ def signs(k, name, value):
     if s["desiredCount"] > 0:
         arns |= {s["taskDefinition"]} | {d["taskDefinition"] for d in s.get("deployments") or [] if d.get("desiredCount", 0) > 0}
     return any(env_of(definition(a)).get(name) == value for a in arns)
+
+
+def holds(k, name, value):
+    """is the seat the one for this key: it signs with it, or it is down (a step that was killed, `stop`) and its settings would sign as soon as it is started again"""
+    return signs(k, name, value) or env_of(definition(service(k)["taskDefinition"])).get(name) == value
 
 
 def lines(k, minutes=6):
@@ -234,7 +239,7 @@ def others_post(n):
             ok, seen = settled(i)
             if not ok:
                 k = seat_of(i)
-                first = f"The Mac's robot can take its place.{next_step('robot-back', k)}" if k and signs(k, "LIVE", "on") else f"It is the Mac's.{next_step('mac-robot', str(i))}"
+                first = f"The Mac's robot can take its place.{next_step('robot-back', k)}" if k and holds(k, "LIVE", "on") else f"It is the Mac's.{next_step('mac-robot', str(i))}"
                 raise Refused(f"robot {i} does not post ({seen}): with robot {n} away there would be one price of three, and no market has a price. {first}")
 
 
@@ -295,8 +300,8 @@ def mac_away(n):
 
 def mac_again(n):
     k = next((s for s, i in SEAT_IDX.items() if i == n), None)
-    if k and signs(k, "LIVE", "on"):
-        raise Failed(f"the Mac's robot {n} is NOT started: AWS can sign with its key")
+    if k and holds(k, "LIVE", "on"):
+        raise Failed(f"the Mac's robot {n} is NOT started: AWS can sign with its key.{next_step('robot-back', k)}")
     since = (mac_robot(n) or {}).get("landed")
     S.mac_start(label(n))
     S.wait_for(f"the Mac's robot {n} posts", lambda: ((r := posting(n))[0] and mac_robot(n)["landed"] != since, r[1]), 3)
@@ -375,9 +380,9 @@ def mac_robot_step(which, folder=None, ask=True):
     if not re.fullmatch(r"[0-9a-f]{40}", head_of(d)):
         raise Refused(f"{d} holds no robot: pusher-run.sh, and HEAD with its commit")
     k = seat_of(n)
-    if k and signs(k, "LIVE", "on"):
+    if k and holds(k, "LIVE", "on"):
         robot_file(n, d)
-        return say(f"DONE mac-robot {which}: AWS has its key, so nothing is started. When it comes back to the Mac it starts {d.name}")
+        return say(f"DONE mac-robot {which}: its key is seat {k}'s, so nothing is started. When it comes back to the Mac (robot-back {k}) it starts {d.name}")
     good = works(lambda: posting(n))
     if ask and good:
         others_post(n)
@@ -467,7 +472,7 @@ def feed(which):
         return say(f"the Mac's feed reads {'the list of robot 0' if want else 'all three lists'} already")
     if which == "all":
         for k, n in SEAT_IDX.items():
-            if signs(k, "LIVE", "on"):
+            if holds(k, "LIVE", "on"):
                 raise Refused(f"robot {n} is on AWS: its list on this Mac is old")
     before = feed_state()
     if on and not before:
@@ -793,7 +798,7 @@ def others_trade(n):
             ok, seen = trades(i, by_name=True, share=0.5)
             if not ok:
                 k = seat_of(i)
-                if k and signs(k, "ORDERS", "live"):
+                if k and holds(k, "ORDERS", "live"):
                     first = "it is on AWS. If it stays so:" + next_step("servers-back", k)
                 elif trades(i, share=0.5)[0]:
                     first = "on the Mac itself it does, so its name does not lead there." + (next_step("servers-back", k) if k else " Wait, or look at the Mac's tunnel")
@@ -944,9 +949,10 @@ def mac_server(which, name=None, ask=True):
     f = S.HOME / "leanmig/lanes/live-test-1225/frozen/orders" / name
     if name not in WITH_THEM or not f.exists() or hashlib.sha256(f.read_bytes()).hexdigest() != WITH_THEM[name]:
         raise Refused(f"frozen/orders has no {name} with the sha256 that is named in this tool")
-    if n in S.signing_on_aws():
+    k = seat_of(n)
+    if k and holds(k, "ORDERS", "live"):
         named(n, name)
-        return say(f"DONE mac-server {which}: AWS has its key, so nothing is started. When it comes back to the Mac it takes {name}")
+        return say(f"DONE mac-server {which}: its key is seat {k}'s, so nothing is started. When it comes back to the Mac (servers-back {k}) it takes {name}")
     good = works(lambda: trades(n))
     if ask and good:
         others_trade(n)
@@ -1194,9 +1200,9 @@ def stop():
 def start():
     for k, n in SEAT_IDX.items():  # all looked at before the first one starts
         if env_of(definition(service(k)["taskDefinition"])).get("LIVE") == "on" and pids(label(n)):
-            raise Refused(f"the Mac's robot {n} runs, and seat {k} would sign with the same key: robot-back {k}")
+            raise Refused(f"the Mac's robot {n} runs, and seat {k} would sign with the same key.{next_step('robot-back', k)}")
         if env_of(definition(service(k)["taskDefinition"])).get("ORDERS") == "live" and pids(server(n)):
-            raise Refused(f"the Mac's order server {n + 1} runs, and seat {k} would sign with the same key: servers-back {k}")
+            raise Refused(f"the Mac's order server {n + 1} runs, and seat {k} would sign with the same key.{next_step('servers-back', k)}")
     for k in SEAT_IDX:
         deploy(k, service(k)["taskDefinition"], 1)
     say("DONE start: both seats as they were")
