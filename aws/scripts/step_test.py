@@ -161,7 +161,14 @@ else:
 
 FAKE_LAUNCHCTL = r'''
 import os, sys
-open(os.environ["FAKE_WORLD"] + ".mac", "a").write(" ".join(sys.argv[1:]) + "\n")
+f = os.environ["FAKE_WORLD"] + ".mac"
+if sys.argv[1] == "print":  # loaded, unless it was booted out and not in again
+    label, there = sys.argv[-1].rsplit("/", 1)[-1], True
+    for l in open(f).read().splitlines() if os.path.exists(f) else []:
+        if l.endswith("/" + label) or l.endswith("/" + label + ".plist"):
+            there = {"bootout": False, "bootstrap": True}.get(l.split()[0], there)
+    sys.exit(0 if there else 113)
+open(f, "a").write(" ".join(sys.argv[1:]) + "\n")
 '''
 
 

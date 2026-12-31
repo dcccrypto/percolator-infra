@@ -260,6 +260,9 @@ def feed_state():
         return 0
 
 
+FEED_OFF = f"THE MAC'S FEED IS OFF: no order is filled. Again `feed one` (or `feed all`), or by hand: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/{FEED}.plist"
+
+
 def feed_set(lists):
     f = AGENTS / f"{FEED}.plist"
     d = plistlib.loads(f.read_bytes())
@@ -274,7 +277,7 @@ def feed_set(lists):
     was = pids(FEED)
     S.lctl("bootout", f"{u}/{FEED}", must=False)
     S.wait_for("the old feed is gone", lambda: (not any(alive(p) for p in was), "still there"), 1)
-    S.lctl("bootstrap", u, str(f))
+    S.job_in(FEED)
 
 
 def feed(which):
@@ -282,21 +285,29 @@ def feed(which):
     if which not in ("one", "all"):
         raise Refused("feed one, or feed all")
     want, was = (str(RUN / "user-feeds-0.json") if which == "one" else None), feed_lists()
-    if want == was:
+    on = S.is_in(FEED)
+    if not on:
+        say("THE MAC'S FEED IS OFF: it is started")
+    if want == was and on:
         return say(f"the Mac's feed reads {'the list of robot 0' if want else 'all three lists'} already")
     if which == "all":
         for k, n in SEAT_IDX.items():
             if signs(k, "LIVE", "on"):
                 raise Refused(f"robot {n} is on AWS: its list on this Mac is old")
     before = feed_state()
-    if not before:
+    if on and not before:
         raise Refused("the Mac's feed has no fresh price now: nothing changed")
-    feed_set(want)
+    least = max(1, before * 0.95)
     try:
-        S.wait_for("the Mac's feed has its prices again", lambda: ((n := feed_state()) >= before * 0.95, f"{n} markets with a fresh price, had {before}"), 2)
-    except Failed:
-        feed_set(was)
-        S.wait_for("the feed as before", lambda: ((n := feed_state()) >= before * 0.95, f"{n} markets with a fresh price"), 2)
+        feed_set(want)
+        S.wait_for("the Mac's feed has its prices again", lambda: ((n := feed_state()) >= least, f"{n} markets with a fresh price, had {before}"), 2)
+    except (Failed, KeyboardInterrupt) as x:
+        say(f"NOT GOOD: {x}\nthe feed as before")
+        try:
+            feed_set(was)
+            S.wait_for("the feed as before", lambda: ((n := feed_state()) >= least, f"{n} markets with a fresh price"), 2)
+        except (Failed, KeyboardInterrupt) as y:
+            raise Failed(f"{y}\n" + ("the feed is loaded, but has too few prices" if S.is_in(FEED) else FEED_OFF))
         raise Failed("the feed did not come back with that list; it runs as before again")
     say(f"DONE feed {which}")
 
@@ -313,6 +324,8 @@ def look():
     for n in range(3):
         ok, seen = posting(n)
         say(f"key {n}: {'posts' if ok else 'DOES NOT POST'}. {seen}")
+    if not S.is_in(FEED):
+        say(FEED_OFF)
     say(f"the Mac's feed reads {'the list of robot 0' if feed_lists() else 'all three lists'}, {feed_state()} markets with a fresh price")
 
 
@@ -330,7 +343,10 @@ def robot_image(digest):
         if service(k)["desiredCount"] != 1:
             raise (Failed if touched else Refused)(f"seat {k} is down: `start` or `robot-back {k}` first")
         if e.get("LIVE") == "on":
-            others_post(n)
+            try:
+                others_post(n)
+            except Refused as x:
+                raise (Failed if touched else Refused)(str(x))
         arn = changed(td, image=S.IMAGE + digest, env={"MANIFEST_MORE_GZ_B64": more})
         if arn == td["taskDefinitionArn"]:
             say(f"seat {k} runs it already")
@@ -339,6 +355,8 @@ def robot_image(digest):
         touched = True
         deploy(k, arn, 1)
         S.check(k, [S.start_line(k), rf"sup: robot idx={n} "], {"image": S.IMAGE + digest})
+        if e.get("LIVE") == "on":  # or the next seat is refused, or two robots are away at once
+            S.wait_for(f"robot {n} posts again", lambda: posting(n), 5)
     say(f"DONE robot-image: robot {held.get('perc.price.sha', '?')[:8]}. In 15 minutes: {sys.argv[0]} robot-check a")
 
 
