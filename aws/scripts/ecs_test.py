@@ -1,5 +1,5 @@
 """ecs.py, whole steps against standin_ecs.py. After each: did two sides ever sign with one key?"""
-import base64, gzip, hashlib, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, threading, unittest
+import base64, gzip, hashlib, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -79,6 +79,7 @@ class Move(unittest.TestCase):
         for d in (self.agents, self.run_dir, robots):
             d.mkdir(parents=True)
         (robots / "HEAD").write_text(ROBOT + "\n")
+        (robots / "pusher-run.sh").write_text("")
         self.env = {**os.environ, "WORLD": str(self.w), "STEP_HOME": str(home), "STEP_WAIT": "0.02", "STEP_REGISTRY": base, "ECS_FEED": base + "/feed", "PYTHONDONTWRITEBYTECODE": "1", "STEP_CF": base + "/cf", "STEP_PUBLIC": base + "/public/{n}", "STEP_MAC": base + "/mac/{port}",
                     "STEP_AWSCLI": f"{sys.executable} {HERE}/standin_ecs.py aws", "STEP_LAUNCHCTL": f"{sys.executable} {HERE}/standin_ecs.py launchctl"}
         tds, services, tasks = {}, {}, {}
@@ -473,7 +474,25 @@ class Move(unittest.TestCase):
         (self.w / name).write_text(text)
 
     def lctl(self, *a):
-        subprocess.run([sys.executable, str(HERE / "standin_ecs.py"), "launchctl", *a], env=self.env, check=True)
+        """by a test's hand: a fault, or the state before a step. The stand-in does not judge it"""
+        subprocess.run([sys.executable, str(HERE / "standin_ecs.py"), "launchctl", *a], env={**self.env, "STANDIN_FAULT": "1"}, check=True)
+
+    def when(self, seen, act):
+        """a fault in the middle of a step: `act`, as soon as `seen` is true. -> was it?"""
+        did = []
+
+        def watch():
+            for _ in range(12000):
+                try:
+                    if seen():
+                        act()
+                        did.append(1)
+                        return
+                except (OSError, ValueError, KeyError):  # a file that is just being written
+                    pass
+                time.sleep(0.01)
+        threading.Thread(target=watch, daemon=True).start()
+        return did
 
     def all_out(self):
         """both seats sign prices and orders, and the stand-in watches who is taken away"""
@@ -517,7 +536,7 @@ class Move(unittest.TestCase):
         code, out = self.step("robot-back", "b")
         self.assertEqual((code, self.mac(2)), (0, True), out)
         self.lctl("bootout", "gui/1/com.percolator.pushfeed2-p0")
-        self.first(("servers-back", "a"), None)
+        self.first(("servers-back", "a"), ("mac-robot", "0"))
         (self.w / "watch-away").unlink()
         code, out = self.step("servers-back", "a", "anyway")
         self.assertEqual(code, 0, out)
@@ -550,6 +569,183 @@ class Move(unittest.TestCase):
         self.sick("bad-files", f"0 {STOCK}\n")
         code, out = self.step("servers-back", "b")
         self.assertEqual((code, out.strip().splitlines()[-1]), (3, "NEXT: mac-server 1"), out)
+
+    # ---- the robots of this Mac: their start files, and other versions --------------------------------------------------------------------------------
+    def starts(self, n, *words):
+        """what launchd is told to start for the Mac's robot n; with words: write it as a hand would"""
+        f = self.agents / f"com.percolator.pushfeed2-p{n}.plist"
+        x = plistlib.loads(f.read_bytes())
+        if words:
+            x["ProgramArguments"] = list(words)
+            f.write_bytes(plistlib.dumps(x))
+        return x["ProgramArguments"]
+
+    def version(self, sha):
+        d = self.w / "home" / f"robots-{sha[:8]}"
+        d.mkdir(exist_ok=True)
+        (d / "HEAD").write_text(sha + "\n")
+        (d / "pusher-run.sh").write_text("")
+        return d
+
+    def test_a_start_file_that_starts_nothing_is_seen_before_a_robot_goes(self):
+        """as this Mac's own files were on 31 Dec: another script stands where the key's number belongs"""
+        self.all_out()
+        good = self.starts(1)
+        self.starts(1, "/bin/bash", good[1], "/old/robots-b42b8a4c/pusher-run.sh", "1")
+        code, out = self.step("look")
+        self.assertIn("THE MAC'S ROBOT 1 CAN NOT START", out)
+        folder = str(pathlib.Path(good[1]).parent)
+        self.first(("robot-back", "a"), ("mac-robot", "1", folder))
+        self.sick("silent", "a")
+        self.first(("robot-back", "a"), ("mac-robot", "1", folder))
+        for step in (("mac-robot", "1", folder), ("robot-back", "a")):
+            code, out = self.step(*step)
+            self.assertEqual(code, 0, out)
+        self.assertEqual((self.starts(1), self.mac(1), self.seat("a")["LIVE"]), (good, True, "off"))
+        self.starts(2, "/bin/bash", good[1], "/old/robots-b42b8a4c/pusher-run.sh", "2")  # a name alone: beside the folder in that file
+        code, out = self.step("mac-robot", "2", self.version("c" * 40).name)
+        self.assertEqual((code, self.starts(2)[2:], pathlib.Path(self.starts(2)[1]).parent.name), (0, ["2"], f"robots-{'c' * 8}"), out)
+
+    def test_another_version_for_a_robot_of_the_mac(self):
+        self.robots_away("a")
+        self.sick("watch-away")
+        new = self.version("c" * 40)
+        n = (self.w / "mac").read_text()
+        code, out = self.step("mac-robot", "1", str(new))
+        self.assertEqual((code, self.starts(1), (self.w / "mac").read_text(), self.mac(1)), (0, ["/bin/bash", f"{new}/pusher-run.sh", "1"], n, False), out)
+        code, out = self.step("mac-robot", "0", str(new))
+        self.assertEqual((code, self.starts(0), standin.mac_runs(0)), (0, ["/bin/bash", f"{new}/pusher-run.sh", "0"], True), out)
+        for bad in (("3",), (), ("0", str(self.w)), ("0", str(new), "x")):
+            self.assertEqual(self.step("mac-robot", *bad)[0], 2)
+        self.sick("bad-robots", f"robots-{'d' * 8}")
+        code, out = self.step("mac-robot", "2", str(self.version("d" * 40)))
+        self.assertEqual((code, standin.mac_runs(2), pathlib.Path(self.starts(2)[1]).parent.name), (3, True, f"robots-{ROBOT[:8]}"), out)
+        self.sick("silent", "a")
+        self.first(("mac-robot", "2", str(new)), ("robot-back", "a"))
+
+    def test_the_macs_robot_that_does_not_come_is_named(self):
+        self.all_out()
+        self.sick("silent", "a")
+        self.refuse("pushfeed2-p1", 60)
+        code, out = self.step("robot-back", "a")
+        self.assertEqual((code, out.strip().splitlines()[-1]), (3, "NEXT: mac-robot 1"), out)
+        (self.w / "refuse-com.percolator.pushfeed2-p1").unlink()
+        for step in (("mac-robot", "1"), ("robot-back", "a"), ("servers-back", "b")):
+            code, out = self.step(*step)
+            self.assertEqual(code, 0, out)
+
+    def test_robot_live_names_the_version_that_the_seat_runs(self):
+        self.prepared()
+        self.starts(1, "/bin/bash", str(self.version("e" * 40) / "pusher-run.sh"), "1")
+        self.first(("robot-live", "a"), ("mac-robot", "1", str(self.w / "home" / f"robots-{ROBOT[:8]}")))
+
+    # ---- asked at the moment of the act: something else ends in the middle of a step --------------------------------------------------------------------
+    def ends(self, name):
+        return lambda: self.lctl("bootout", f"gui/1/com.percolator.{name}")
+
+    def middle(self, step, did, last, **extra):
+        """the step ends itself, nothing that works was taken away (self.step looks at WORLD/broken), and its last line is `last`"""
+        code, out = self.step(*step, **extra)
+        self.assertTrue(did, "the fault never came\n" + out)
+        self.assertEqual((code, out.strip().splitlines()[-1]), (3, last), out)
+        return out
+
+    def anew(self, n):
+        """order server n + 1 of the Mac was started anew: servers-live asked before that, and goes on after it"""
+        f = self.w / f"job-com.percolator.livetest-orders{n}"
+        was = f.read_text()
+        return lambda: f.read_text() not in ("", was)
+
+    def off(self, name):
+        return lambda: (self.w / f"off-com.percolator.{name}").exists()
+
+    def test_the_way_back_of_servers_live_leaves_the_last_two(self):
+        self.robots_away("a", "b")
+        self.sick("watch-away")
+        did = self.when(lambda: (self.w / "dns-2").read_text().startswith("aws") and standin.fills(1), self.ends("livetest-orders0"))
+        self.middle(("servers-live", "a"), did, "NEXT: mac-server 1")
+        self.assertEqual((self.seat("a")["ORDERS"], self.seat("a")["desired"], self.mac(2, "livetest-orders")), ("live", 1, True))
+        for step in (("mac-server", "1"), ("servers-live", "a")):
+            code, out = self.step(*step)
+            self.assertEqual(code, 0, out)
+        self.assertEqual(self.servers(), (["mac", "aws", "mac"], [2, 2, 2]))
+
+    def test_the_way_back_of_robot_live_leaves_the_last_two_servers(self):
+        self.all_out()
+        self.assertEqual(self.step("robot-back", "a")[0], 0)
+        did = self.when(lambda: self.seat("a")["LIVE"] == "on" and standin.fills(1), self.ends("livetest-orders0"))
+        self.sick("silent", "a")
+        self.middle(("robot-live", "a"), did, "NEXT: mac-server 1")
+        self.assertEqual((self.seat("a")["ORDERS"], self.seat("a")["desired"]), ("live", 1))
+
+    def test_the_way_back_of_seat_size_leaves_the_last_two_servers(self):
+        self.all_out()
+        big = lambda: (lambda w: w["tds"][w["services"]["a"]["td"]]["cpu"])(self.state()) == "512" and standin.fills(1)
+        did = self.when(big, lambda: (self.sick("silent", "a"), self.ends("livetest-orders0")()))
+        self.middle(("seat-size", "a", "512"), did, "NEXT: mac-server 1")
+
+    def test_a_server_that_ends_while_servers_live_starts_the_others(self):
+        self.robots_away("a")
+        self.sick("watch-away")
+        did = self.when(self.anew(2), self.ends("livetest-orders0"))
+        self.middle(("servers-live", "a"), did, "NEXT: mac-server 1")
+        self.assertEqual((self.seat("a")["ORDERS"], self.mac(1, "livetest-orders")), ("dry", True))
+
+    def test_a_robot_that_ends_while_servers_live_starts_the_others(self):
+        self.robots_away("a")
+        self.sick("watch-away")
+        did = self.when(self.anew(2), self.ends("pushfeed2-p0"))
+        self.middle(("servers-live", "a"), did, "NEXT: mac-robot 0")
+        self.assertEqual((self.seat("a")["ORDERS"], self.mac(1, "livetest-orders")), ("dry", True))
+
+    def test_a_robot_that_ends_after_the_macs_server_is_gone(self):
+        self.robots_away("a")
+        self.sick("watch-away")
+        did = self.when(self.off("livetest-orders1"), self.ends("pushfeed2-p0"))
+        code, out = self.step("servers-live", "a")
+        self.assertTrue(did)
+        self.assertEqual((code, self.servers()), (3, (["mac"] * 3, [2, 2, 2])), out)
+
+    def test_a_server_that_ends_after_the_macs_robot_is_gone(self):
+        self.all_out()
+        self.assertEqual(self.step("robot-back", "a")[0], 0)
+        did = self.when(self.off("pushfeed2-p1"), self.ends("livetest-orders0"))
+        code, out = self.step("robot-live", "a")
+        self.assertTrue(did)
+        self.assertEqual((code, self.mac(1), self.seat("a")["LIVE"], self.seat("a")["ORDERS"]), (3, True, "off", "live"), out)
+
+    def test_the_same_image_with_other_settings_is_asked_too(self):
+        self.robots_away("a", "b")
+        self.sick("watch-away")
+        for f in FILES:
+            (self.root / f).write_text('{"dex":"another text"}')
+        self.lctl("bootout", "gui/1/com.percolator.pushfeed2-p0")
+        n = [x for x in self.calls() if x.startswith("update")]
+        code, out = self.step("robot-image", NEW)
+        self.assertEqual((code, out.strip().splitlines()[-1], [x for x in self.calls() if x.startswith("update")]), (2, "NEXT: mac-robot 0", n), out)
+        for step in (("mac-robot", "0"), ("robot-image", NEW)):
+            code, out = self.step(*step)
+            self.assertEqual(code, 0, out)
+
+    # ---- what counts as an order server that works -------------------------------------------------------------------------------------------------------------
+    def test_two_that_hear_only_the_one_that_goes_are_not_enough(self):
+        """a step was killed: server 3 looks for the others on this Mac still, but server 2 is on AWS"""
+        self.robots_away("a")
+        self.assertEqual(self.step("servers-live", "a")[0], 0)
+        f = self.w / "home/leanmig/lanes/live-test-1225/svc/run/orders-extra.2.json"
+        f.write_text('{"via":"x"}')
+        self.sick("watch-away")
+        self.assertEqual(self.servers()[1], [2, 2, 1])
+        self.first(("mac-server", "1"), ("mac-server", "3"))
+        for step in (("mac-server", "3"), ("mac-server", "1")):
+            code, out = self.step(*step)
+            self.assertEqual((code, self.servers()[1]), (0, [2, 2, 2]), out)
+
+    def test_a_server_with_old_prices_does_not_count(self):
+        self.sick("stale", "2 2")
+        self.first(("mac-server", "1"), ("mac-server", "3"))
+        self.sick("stale", "2 1")
+        self.assertEqual(self.step("mac-server", "1")[0], 0)
 
     def test_robot_back_is_done_when_the_seats_server_takes_orders(self):
         self.all_out()

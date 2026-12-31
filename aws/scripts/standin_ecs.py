@@ -5,7 +5,7 @@ Whoever starts to sign looks whether the other side still can: that goes into WO
 WORLD = a directory. With STANDIN_DOCKER=1 a task is a container of the image that its definition names, in the network
 of the container net-<seat> (aws/rehearse, on a GitHub runner); STANDIN_IMAGES = {digest: a local image}.
 usage: standin_ecs.py aws ... | launchctl ... | robot N HEALTH"""
-import fcntl, json, os, pathlib, re, signal, subprocess, sys, time
+import fcntl, json, os, pathlib, plistlib, re, signal, subprocess, sys, time
 
 W = pathlib.Path(os.environ["WORLD"])
 DOCKER = os.environ.get("STANDIN_DOCKER") == "1"
@@ -96,6 +96,19 @@ def away(w, k):
         broken(f"seat {k} is taken down, its order server works, and of the others only {[i + 1 for i in others if fills(i)]} do: nothing would be filled")
 
 
+def job_away(name):
+    """the same for a robot or an order server of the Mac that is told to end. STANDIN_FAULT=1: it is a test's own fault, not a step"""
+    m = re.search(r"(pushfeed2-p|livetest-orders)(\d)$", name)
+    if not m or not (W / "watch-away").exists() or os.environ.get("STANDIN_FAULT"):
+        return
+    n, w = int(m[2]), load()
+    robot = m[1] == "pushfeed2-p"
+    yes = lambda i: posts(w, i) if robot else fills(i)
+    others = [i for i in range(3) if i != n]
+    if (mac_runs(n) if robot else fills(n)) and not all(yes(i) for i in others):
+        broken(f"{name} is told to end, it works, and of the others only {[i if robot else i + 1 for i in others if yes(i)]} do")
+
+
 def server_up(n):
     """is there a server behind the public name of server n (0, 1, 2)"""
     f = W / f"dns-{n + 1}"
@@ -126,8 +139,10 @@ def server_page(n, public):
         return None
     on_aws = public and (W / f"dns-{n + 1}").exists() and (W / f"dns-{n + 1}").read_text().startswith("aws")
     by_name = on_aws or f.exists() and json.loads(f.read_text()).get("peers")
+    stale = (W / "stale").read_text().split() if (W / "stale").exists() else []  # "server count": so many of its three markets have an old price
+    old = int(stale[1]) if stale[:1] == [str(n)] else 0
     peers = 0 if on_aws and deaf(n) else sum(server_up(i) if by_name else mac_serves(i) for i in range(3) if i != n)
-    return {"idx": n, "peers": peers, "ws": "paid", "slot": str(int(time.time() * RATE)), "markets": [{"priceAgeMs": 900}] * 3}
+    return {"idx": n, "peers": peers, "ws": "paid", "slot": str(int(time.time() * RATE)), "markets": [{"priceAgeMs": 900}] * (3 - old) + [{"priceAgeMs": 60_000}] * old}
 
 
 # ---- ECS: every call moves time on by one look ---------------------------------------------------------------------------------------------------
@@ -312,12 +327,15 @@ def launchctl(a):
         if not job.exists():
             return 3
         pid = int(job.read_text())
+        job_away(name)
         job.unlink()
         if not os.environ.get("FAKE_ROBOT_STAYS"):
             os.kill(pid, signal.SIGTERM)
     elif what == "kickstart":
         if not job.exists():
             return 113
+        if "pushfeed2-p" in name:
+            job_away(name)
         going = W / "restarted"  # the last server that was told to end so
         if "livetest-orders" in name:
             if going.exists() and running(int(going.read_text())):
@@ -348,9 +366,13 @@ def begin(name, job):
         if k and aws_signs(load(), k, *(("LIVE", "on") if m else ("ORDERS", "live"))):
             broken(f"the Mac's {name} starts while seat {k} can sign")
     own = os.environ.get("STANDIN_MAC_SERVER") if o else None  # a real server for the Mac's side
+    said = plistlib.loads((W / f"home/Library/LaunchAgents/{name}.plist").read_bytes())["ProgramArguments"] if m else []
+    bad = (W / "bad-robots").read_text().split() if (W / "bad-robots").exists() else []  # folders whose robot does not start
+    if m and (said[2:] != [m[1]] or pathlib.Path(said[1]).parent.name in bad):  # pusher-run.sh takes its first word as the key's number, and ends if it is none (31 Dec, the Mac's own files)
+        own, o = "/usr/bin/false", ["", m[1]]
     p = subprocess.Popen([own, o[1]] if own else [sys.executable, __file__, "robot", m[1] if m else name, str(W / "home/leanmig/svc/lean-devnet2/push/run")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     job.write_text(str(p.pid))
-    if o:
+    if o and not m:
         (W / f"runs-{o[1]}").write_text((W / f"home/leanmig/lanes/live-test-1225/svc/run/orders-bundle.{o[1]}").read_text())
 
 

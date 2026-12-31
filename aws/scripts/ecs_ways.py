@@ -3,15 +3,16 @@
 step of the release can leave, times what can be sick then. Start and end are the same: both seats sign on the OLD image, server 1 is on the Mac. The walk knows only the list
 of HOME below and the rule of the tool: a step that says NEXT wants that one first, then the step again; if that leads back to a step already refused, the word `anyway`.
 Who judges is the stand-in (WORLD/watch-away): a key in two places, or something that works taken away while fewer than two others work, is a failure wherever it happens.
-usage: ecs_ways.py Ways.test_x ... ; all of them in parts: test_part.py ecs_ways 1/12"""
-import json, plistlib, subprocess, sys, unittest
+usage: ecs_ways.py Ways.test_x ... ; all of them in parts: test_part.py ecs_ways 1/8"""
+import json, plistlib, signal, subprocess, sys, unittest
 
 import ecs_test as E
 from ecs_test import HERE, IMG, NEW, OLD, SLIM, STOCK
 
 R_OLD, S_OLD = "19e953430d5f4c46f5bcab99daad39ab327c839b", "db2877d567a07184696929c1bbbd5250199a4718"  # what the image of before holds
-FORWARD = [("mac-server", "2", STOCK), ("mac-server", "3", STOCK), ("mac-server", "1", STOCK), ("servers-back", "b"), ("servers-back", "a"), ("robot-image", NEW), ("servers-live", "a"), ("servers-live", "b")]
-HOME = [("mac-server", "2", SLIM), ("mac-server", "3", SLIM), ("mac-server", "1", SLIM), ("servers-back", "b"), ("servers-back", "a"), ("robot-image", OLD), ("robot-live", "a"), ("robot-live", "b"), ("servers-live", "a"), ("servers-live", "b")]
+FORWARD = [("mac-server", "2", STOCK), ("mac-server", "3", STOCK), ("mac-server", "1", STOCK), ("servers-back", "b"), ("servers-back", "a"), ("robot-image", NEW), ("servers-live", "a"), ("servers-live", "b"),
+           ("mac-robot", "1", f"robots-{E.ROBOT[:8]}"), ("mac-robot", "2", f"robots-{E.ROBOT[:8]}")]
+HOME = [("mac-robot", "1", f"robots-{R_OLD[:8]}"), ("mac-robot", "2", f"robots-{R_OLD[:8]}"), ("mac-server", "2", SLIM), ("mac-server", "3", SLIM), ("mac-server", "1", SLIM), ("servers-back", "b"), ("servers-back", "a"), ("robot-image", OLD), ("robot-live", "a"), ("robot-live", "b"), ("servers-live", "a"), ("servers-live", "b")]
 
 
 class Ways(E.Move):
@@ -36,14 +37,12 @@ class Ways(E.Move):
 
     files = property(lambda self: self.w / "home/leanmig/lanes/live-test-1225/svc/run")
 
-    def lctl(self, *a):
-        subprocess.run([sys.executable, str(HERE / "standin_ecs.py"), "launchctl", *a], env=self.env, check=True)
-
     def parked(self, sha):
         """the version of the robots that the Mac keeps for keys 1 and 2"""
         d = self.w / "home" / f"robots-{sha[:8]}"
         d.mkdir(exist_ok=True)
         (d / "HEAD").write_text(sha + "\n")
+        (d / "pusher-run.sh").write_text("")
         for n in (1, 2):
             f = self.agents / f"com.percolator.pushfeed2-p{n}.plist"
             x = plistlib.loads(f.read_bytes())
@@ -78,9 +77,10 @@ class Ways(E.Move):
             self.walk(a)
 
     def home(self, names_first=True):
-        for a in HOME if names_first else HOME[3:] + HOME[:3]:  # the other order: the tool alone finds out which file does not serve
+        for a in HOME if names_first else HOME[5:] + HOME[:5]:  # the other order: the tool alone finds out which file does not serve
             self.walk(a)
         self.at_home()
+        self.assertEqual([self.starts(n)[2:] for n in (1, 2)], [["1"], ["2"]])
         code, out = self.step("look")
         self.assertEqual((code, out.count(": posts. "), out.count(": trades. "), out.count("NOT")), (0, 3, 3, 0), out)
 
@@ -116,20 +116,33 @@ def file_of(*places):
     return lambda t: (t.w / "bad-files").write_text("".join(f"{n} {STOCK}\n" for n in places))
 
 
+def wrong_files(t):
+    """the start files of the two robots that the Mac keeps, as they were on 31 Dec: another script where the key's number belongs"""
+    for n in (1, 2):
+        bash, script, *_ = t.starts(n)
+        t.starts(n, bash, script, "/old/robots-b42b8a4c/pusher-run.sh", str(n))
+
+
+def robot_0(t):
+    t.lctl("bootout", "gui/1/com.percolator.pushfeed2-p0")
+
+
 def ended(n):
     """the process is gone and launchd does not bring it back"""
     return lambda t: t.lctl("bootout", f"gui/1/com.percolator.livetest-orders{n}")
 
 
 FAULTS = {"": (), "silent_a": (robots("a"),), "silent_b": (robots("b"),), "silent_ab": (robots("ab"),), "late": (late,), "late_2": (late_2,), "deaf": (deaf,), "deaf_b": (deaf_b_new,), "file_1": (file_of(0),), "file_2": (file_of(1),), "file_3": (file_of(2),),
-          "ended_1": (ended(0),), "silent_b_file_1": (robots("b"), file_of(0)), "silent_a_deaf": (robots("a"), deaf), "silent_ab_deaf": (robots("ab"), deaf), "deaf_file_1": (deaf, file_of(0)),
+          "ended_1": (ended(0),), "ended_2": (ended(1),), "ended_3": (ended(2),), "robot_0": (robot_0,), "wrongfiles": (wrong_files,), "silent_a_wrongfiles": (robots("a"), wrong_files), "silent_ab_wrongfiles": (robots("ab"), wrong_files), "silent_b_file_1": (robots("b"), file_of(0)), "silent_a_deaf": (robots("a"), deaf), "silent_ab_deaf": (robots("ab"), deaf), "deaf_file_1": (deaf, file_of(0)),
           "silent_a_deafb": (robots("a"), deaf_b)}  # each seat has one that works and one that does not: every step is refused for the other
 
 
 def possible(steps, fault):
-    here = {n for n, s in ((0, 3), (1, 5), (2, 4)) if steps >= s and not (n == 1 and steps >= 7 or n == 2 and steps >= 8)}  # which of the Mac's servers runs the new file
-    return (("silent" not in fault or steps >= 6) and ("deaf" not in fault or steps >= 7) and (fault != "deaf_b" or steps == 8) and ("deafb" not in fault or steps == 8) and (fault != "late" or steps < 8) and fault != "late_2"
-            and all(int(x) - 1 in here for x, y in zip(fault.split("_")[1:], fault.split("_")) if y == "file"))
+    on_mac = {0} | {n for n, s, e in ((1, 5, 7), (2, 4, 8)) if s <= steps < e}  # whose server is the Mac's then
+    here = {n for n, s in ((0, 3), (1, 5), (2, 4)) if steps >= s} & on_mac  # and runs the new file
+    return (("silent" not in fault or steps >= 6) and ("deaf" not in fault or steps >= 7) and (fault != "deaf_b" or steps >= 8) and ("deafb" not in fault or steps >= 8) and (fault != "late" or steps < 8) and fault != "late_2"
+            and all(int(x) - 1 in (here if y == "file" else on_mac) for x, y in zip(fault.split("_")[1:], fault.split("_")) if y in ("file", "ended"))
+            and (steps != 9) and (steps < 10 or fault in ("", "silent_a", "silent_ab", "robot_0", "silent_a_wrongfiles")))
 
 
 def back_from(steps, fault, names_first=True):
@@ -137,9 +150,6 @@ def back_from(steps, fault, names_first=True):
         self.forward(steps)
         for x in FAULTS[fault]:
             x(self)
-        if fault == "silent_a_deafb":  # the same step ends it: the server of seat b is on the Mac then
-            self.walk(("robot-back", "a"))
-            (self.w / "deaf").unlink()
         print(f"  -- after {steps} steps, sick: {fault or 'nothing'}")
         self.home(names_first)
     return f
@@ -147,11 +157,11 @@ def back_from(steps, fault, names_first=True):
 
 for n in [x for x in dir(E.Move) if x.startswith("test_")]:
     setattr(Ways, n, None)
-for steps in range(3, len(FORWARD) + 1):
+for steps in range(1, len(FORWARD) + 1):
     for fault in FAULTS:
         if possible(steps, fault):
             setattr(Ways, f"test_back_from_{steps}_{fault or 'well'}", back_from(steps, fault))
-            if "file" in fault or "ended" in fault:
+            if "file_" in fault or "ended" in fault:
                 setattr(Ways, f"test_servers_first_from_{steps}_{fault}", back_from(steps, fault, False))
 
 
@@ -170,6 +180,65 @@ def step_fails(steps, fault):
 
 for steps, fault in ((3, "file_1"), (4, "file_3"), (5, "file_2"), (4, "late"), (5, "late_2"), (6, "silent_a"), (6, "silent_b"), (7, "deaf"), (8, "deaf_b")):
     setattr(Ways, f"test_step_{steps}_fails_{fault}", step_fails(steps, fault))
+
+def killed(self, step, n):
+    """the step is killed right after its n-th change (this Mac restarts, a closed window). ECS and launchd go on by themselves"""
+    (self.w / "cut").write_text(str(n))
+    code, out = self.step(*step, FAKE_CUT="1")
+    self.assertEqual(code, -signal.SIGKILL, out)
+    print(f"  -- {' '.join(step)[:24]} killed after change {n}", flush=True)
+
+
+def step_killed(steps, n, again):
+    def f(self):
+        self.forward(steps - 1)
+        killed(self, FORWARD[steps - 1], n)
+        if again:  # the same line again, and the rest of the list
+            for a in FORWARD[steps - 1:]:
+                self.walk(a)
+            self.assertEqual(self.servers(), (["mac", "aws", "aws"], [2, 2, 2]))
+        else:
+            self.home()
+    return f
+
+
+def home_killed(i, n):
+    """a step of the way back is killed: the whole list again"""
+    def f(self):
+        self.forward(8)
+        for a in HOME[2:i]:
+            self.walk(a)
+        killed(self, HOME[i], n)
+        self.home()
+    return f
+
+
+CHANGES = {"mac-server": 1, "servers-back": 10, "robot-image": 4, "servers-live": 8}  # that each step makes at least
+for steps in range(3, 9):
+    for n in range(1, CHANGES[FORWARD[steps - 1][0]] + 1):
+        setattr(Ways, f"test_step_{steps}_killed_{n}", step_killed(steps, n, False))
+        if n % 2:
+            setattr(Ways, f"test_step_{steps}_killed_{n}_again", step_killed(steps, n, True))
+for i in (4, 5, 6, 7, 10, 11):
+    for n in range(1, CHANGES[HOME[i][0]] + 1, 2):
+        setattr(Ways, f"test_home_{'_'.join(HOME[i][:2] if i != 7 else HOME[i][:1]).replace('-', '_')}_killed_{n}", home_killed(i, n))
+
+
+def test_forward_past_a_silent_robot(self):
+    """robot a of the new image posts nothing at first: the release goes on over the Mac's robot, and the tool names the version that the seat wants beside it"""
+    self.forward(5)
+    robots("a")(self)
+    code, out = self.step(*FORWARD[5])
+    self.assertEqual((code, out.strip().splitlines()[-1]), (3, "NEXT: robot-back a"), out)
+    self.walk(("robot-back", "a"))
+    (self.w / "silent").unlink()
+    for a in FORWARD[5:]:
+        self.walk(a)
+    code, out = self.step("look")
+    self.assertEqual((code, self.servers(), [self.seat(k)["LIVE"] for k in "ab"], out.count("NOT")), (0, (["mac", "aws", "aws"], [2, 2, 2]), ["on", "on"], 0), out)
+
+
+Ways.test_forward_past_a_silent_robot = test_forward_past_a_silent_robot
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
