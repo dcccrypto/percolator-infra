@@ -34,10 +34,10 @@ So 0.25 vCPU does not carry 8 orders a second: with the robot about 0.20 is left
 ## Another indexer (`indexer-new sha256:.. lean-<8 hex>.sqlite`, `indexer-back`)
 One new definition of the main task holds both: the image, and the copy's name in the settings of the database copy. The indexer is never seen on the other's file.
 1. Fill the new file and seed the copy as in `RUNBOOK.md` ("A new indexer that can not read the old database", steps 1 to 3). `seed-indexer.py` needs S3 only.
-2. At once: `ecs.py indexer-new sha256:<d> lean-<8 hex>.sqlite`. Refused, and nothing changed: the image's indexer is not the head in the name, or the bucket holds nothing under it. A task that does not come up is replaced by the one of before. About 5 minutes without the main task's indexer and limit store.
+2. At once: `ecs.py indexer-new sha256:<d> lean-<8 hex>.sqlite`. Refused, and nothing changed: the image's indexer is not the head in the name, or the bucket holds nothing under it. A task that does not come up is replaced by the one of before (exit 3). If AWS can not be reached at that moment, the text says that it is not known: `ecs.py look` names the main task's image and history. About 5 minutes without the main task's indexer and limit store.
 3. `devnet.tfvars` by PR: `image` and `indexer_copy`. Until then `file-check` says that the file is not what runs.
 
-Way back: `ecs.py indexer-back`, from the checkout that did the step (it reads that journal). The image and the copy of before, both; other settings stay as they are. A `main-image` done in between is undone with it. The old indexer reads on from where it stopped.
+Way back: `ecs.py indexer-back`, from the checkout that did the step (it reads that journal). The image and the copy of before, both; other settings stay as they are. A `main-image`, or a second `indexer-new` with the same copy, done in between is undone with it. The old indexer reads on from where it stopped.
 
 ## When EC2 answers again
 tofu's state is from before these steps. `devnet.tfvars` says what runs since 31 Dec, and `hold.tf` refuses every plan and apply, and every step of `step.py`, until somebody gives the word `ecs-1231`. An apply of older settings would make both seats dry while the Mac's copies are off: no prices, no fills.

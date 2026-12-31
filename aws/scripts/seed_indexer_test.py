@@ -100,9 +100,24 @@ class Seed(unittest.TestCase):
         database(self.filled, [("a", "w"), ("b", "w")], [], 200)
         self.assertEqual(self.run_seed()[0], 0)
         self.refused("already holds a copy")
+        self.refused("It is WHOLE: 2 trades")  # an earlier run was cut off after the upload
         self.refused("never the current one", "lean-rewrite.sqlite")
         (self.root / "aws/devnet/devnet.tfvars").write_text(f'indexer_copy = "{NEW}"\n')
         self.refused("never the current one")
+
+
+    def test_a_name_that_holds_half_a_copy_is_told(self):
+        database(self.filled, [("a", "w"), ("b", "w")], [], 200)
+        self.assertEqual(self.run_seed()[0], 0)
+        f = self.bucket / NEW / "db"
+        whole = f.read_bytes()
+        db = sqlite3.connect(f)
+        db.execute("DELETE FROM meta WHERE k = 'backfilled'")
+        db.commit()
+        db.close()
+        self.refused("It is NOT WHOLE (not a full file")
+        f.write_bytes(whole[:len(whole) // 2])
+        self.refused("can not be read back")
 
 
 if __name__ == "__main__":
