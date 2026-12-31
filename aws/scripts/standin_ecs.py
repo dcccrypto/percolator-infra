@@ -11,6 +11,8 @@ W = pathlib.Path(os.environ["WORLD"])
 DOCKER = os.environ.get("STANDIN_DOCKER") == "1"
 IDX = {"a": 1, "b": 2}
 MAIN = "e"  # the last letter of percolator-devnet-one
+RATE = 2.5 if DOCKER else 20  # slots a second
+YOUNG = 14  # a server that has just started takes no order for so many slots
 HELD = ["tokenA11", "tokenB22", "tokenC33"]
 
 
@@ -47,13 +49,56 @@ def aws_signs(w, k, name="LIVE", value="on"):
 
 
 # ---- the order servers' status pages: /mac/<port> and /public/<n>, and where the names point (Cloudflare's part, files dns-<n>) -------------------
+def mac_serves(n):
+    """the Mac's server n runs, and with a file that serves (WORLD/bad-files: lines "n file")"""
+    f, bad = W / f"runs-{n}", W / "bad-files"
+    return mac_runs(n, "livetest-orders") and not (bad.exists() and f.exists() and f"{n} {f.read_text().strip()}" in bad.read_text().splitlines())
+
+
+def fills(n):
+    """does everybody find server n, does it hear another one, and is it past its first slots"""
+    on_aws = (W / f"dns-{n + 1}").exists() and (W / f"dns-{n + 1}").read_text().startswith("aws")
+    if not server_up(n) or name_late(n, False) or on_aws and deaf(n):
+        return False
+    began = max(t["at"] for t in load()["tasks"].values() if t["k"] == "ab"[n - 1] and t["status"] == "RUNNING") if on_aws else (W / f"job-com.percolator.livetest-orders{n}").stat().st_mtime
+    return (time.time() - began) * RATE >= YOUNG
+
+
+def deaf(n):
+    """server n is on AWS and hears nobody: WORLD/deaf, all of them, or those whose image ends with the text in it"""
+    f = W / "deaf"
+    return f.exists() and any(t["k"] == "ab"[n - 1] and t["status"] == "RUNNING" and w["tds"][t["td"]]["containerDefinitions"][0]["image"].endswith(f.read_text().strip()) for w in (load(),) for t in w["tasks"].values())
+
+
+def silent(w, t):
+    """the robot of this task posts nothing: WORLD/silent names seats, and it is the new image's (…2) fault"""
+    f = W / "silent"
+    return f.exists() and t["k"] in f.read_text() and w["tds"][t["td"]]["containerDefinitions"][0]["image"].endswith("2")
+
+
+def posts(w, n):
+    return mac_runs(n) or any(IDX.get(t["k"]) == n and t["status"] == "RUNNING" and env(w, t["td"]).get("LIVE") == "on" and not silent(w, t) for t in w["tasks"].values())
+
+
+def away(w, k):
+    """seat k is told to end or to start anew. Only with WORLD/watch-away: what works on it may go only while both others work"""
+    if k not in IDX or not (W / "watch-away").exists():
+        return
+    n = IDX[k]
+    others = [i for i in range(3) if i != n]
+    if not mac_runs(n) and posts(w, n) and not all(posts(w, i) for i in others):
+        broken(f"seat {k} is taken down, its robot posts, and of the others only {[i for i in others if posts(w, i)]} do: no market has a price")
+    if aws_signs(w, k, "ORDERS", "live") and fills(n) and not all(fills(i) for i in others):
+        broken(f"seat {k} is taken down, its order server works, and of the others only {[i + 1 for i in others if fills(i)]} do: nothing would be filled")
+
+
 def server_up(n):
     """is there a server behind the public name of server n (0, 1, 2)"""
     f = W / f"dns-{n + 1}"
     if f.exists() and f.read_text().startswith("aws"):
         w, k = load(), "ab"[n - 1]
         return any(t["k"] == k and t["status"] == "RUNNING" and env(w, t["td"]).get("ORDERS") == "live" for t in w["tasks"].values())
-    return mac_runs(n, "livetest-orders")
+    return mac_serves(n)
 
 
 def name_late(n, looks):
@@ -72,12 +117,12 @@ def server_page(n, public):
     if public and name_late(n, True):
         return None
     f = W / f"home/leanmig/lanes/live-test-1225/svc/run/orders-extra.{n}.json"
-    if public and not server_up(n) or not public and not mac_runs(n, "livetest-orders"):
+    if public and not server_up(n) or not public and not mac_serves(n):
         return None
     on_aws = public and (W / f"dns-{n + 1}").exists() and (W / f"dns-{n + 1}").read_text().startswith("aws")
     by_name = on_aws or f.exists() and json.loads(f.read_text()).get("peers")
-    peers = 0 if on_aws and (W / "deaf").exists() else sum(server_up(i) if by_name else mac_runs(i, "livetest-orders") for i in range(3) if i != n)
-    return {"idx": n, "peers": peers, "ws": "paid", "slot": str(int(time.time() * 3)), "markets": [{"priceAgeMs": 900}] * 3}
+    peers = 0 if on_aws and deaf(n) else sum(server_up(i) if by_name else mac_serves(i) for i in range(3) if i != n)
+    return {"idx": n, "peers": peers, "ws": "paid", "slot": str(int(time.time() * RATE)), "markets": [{"priceAgeMs": 900}] * 3}
 
 
 # ---- ECS: every call moves time on by one look ---------------------------------------------------------------------------------------------------
@@ -167,9 +212,10 @@ def log_of(w, tid, since):
     t["said"] = t.get("said", 0) + 1
     held = HELD[:2] if os.environ.get("FAKE_FEWER") else HELD
     good = 3 if os.environ.get("FAKE_YOUNG") else 14
-    row = lambda x: f"sup: robot idx={n} mode={'live' if live else 'dryrun'} age=4 places={len(held)} good={good} lastcheck=good landed={x if live and not os.environ.get('FAKE_NO_LAND') else 0} failedtx=0 sol=1.274 held={','.join(sorted(h[:6] for h in held))}"
+    lands = live and not os.environ.get("FAKE_NO_LAND") and not silent(w, t)
+    row = lambda x: f"sup: robot idx={n} mode={'live' if live else 'dryrun'} age=4 places={len(held)} good={good} lastcheck=good landed={x if lands else 0} failedtx=0 sol=1.274 held={','.join(sorted(h[:6] for h in held))}"
     out = [f"[pushfeed] 2026-12-31T00:00:00Z PFP START pusher=x keyIdx={n} k=2 nLive=3 markets=A mode={'live' if live else 'dryrun'}", row(9 * t["said"]), row(9 * t["said"] + 5), f"sup: price server slot=9 peers=0 markets={1 if os.environ.get('FAKE_BLIND_SERVER') else 3} fresh={1 if os.environ.get('FAKE_BLIND_SERVER') else 3} websocket=paid"]
-    return out + (["[pushfeed] PFP LAND sig=abc slot=9 market=A"] if live and not os.environ.get("FAKE_NO_LAND") else [])
+    return out + (["[pushfeed] PFP LAND sig=abc slot=9 market=A"] if lands else [])
 
 
 def aws(a):
@@ -206,6 +252,8 @@ def aws(a):
             out = {"taskDefinition": w["tds"][arn]}
         elif a[:2] == ["ecs", "update-service"]:
             s = w["services"][opt("--service")[-1]]
+            if (opt("--task-definition", s["td"]), int(opt("--desired-count", s["desired"]))) != (s["td"], s["desired"]):
+                away(w, opt("--service")[-1])
             s["td"], s["desired"], s["state"] = opt("--task-definition", s["td"]), int(opt("--desired-count", s["desired"])), "IN_PROGRESS"
             out = {"service": {}}
         elif a[:2] == ["ecs", "list-tasks"]:
@@ -263,9 +311,9 @@ def launchctl(a):
             if going.exists() and running(int(going.read_text())):
                 broken(f"{name} is restarted while the server before it still ends: two of them load at once")
             going.write_text(job.read_text())
-            good = [i for i in range(3) if i != int(name[-1]) and server_up(i) and not name_late(i, False)]
-            if len(good) < 2:
-                broken(f"{name} is restarted while of the others only {[i + 1 for i in good]} can be reached by name: nothing would be filled")
+            good = [i for i in range(3) if i != int(name[-1]) and fills(i)]
+            if len(good) < 2 and fills(int(name[-1])):
+                broken(f"{name} is restarted while of the others only {[i + 1 for i in good]} take orders by their public names: nothing would be filled")
         os.kill(int(job.read_text()), signal.SIGTERM)
         begin(name, job)
     elif what == "bootstrap":
@@ -290,6 +338,8 @@ def begin(name, job):
     own = os.environ.get("STANDIN_MAC_SERVER") if o else None  # a real server for the Mac's side
     p = subprocess.Popen([own, o[1]] if own else [sys.executable, __file__, "robot", m[1] if m else name, str(W / "home/leanmig/svc/lean-devnet2/push/run")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
     job.write_text(str(p.pid))
+    if o:
+        (W / f"runs-{o[1]}").write_text((W / f"home/leanmig/lanes/live-test-1225/svc/run/orders-bundle.{o[1]}").read_text())
 
 
 def robot(n, d):

@@ -32,7 +32,7 @@ jobs:
       - run: tofu fmt -check -recursive aws
       - run: shellcheck -S warning aws/scripts/*.sh images/devnet-one/smoke.sh images/devnet-one/smoke-saver.sh images/devnet-one/smoke-seat.sh
       - name: the one-command steps (the plan guard, and whole runs against stand-ins)
-        run: python3 -m unittest discover -s aws/scripts -p '*_test.py'
+        run: python3 -m unittest discover -s aws/scripts -p 's*_test.py'
       - name: supervisor and process table of the one-container image
         run: node --test images/devnet-one/*.test.mjs images/rpc-gateway/*.test.mjs aws/watch/*.test.mjs
       - name: the app's own store clients against the limit store
@@ -46,6 +46,14 @@ jobs:
           tofu test -no-color -var-file=devnet.tfvars -var-file=tests/running.tfvars -var account_id=000000000000
       - name: mock plans (nothing running, everything running)
         run: aws/scripts/offline-plan.sh && aws/scripts/offline-plan.sh /dev/null -var-file=tests/running.tfvars
+  ecs-steps:
+    # ecs.py: whole steps against stand-ins (ecs_test), and the way back of a release from every state that a step can leave (ecs_ways)
+    strategy: { fail-fast: false, matrix: { tests: [ecs_test 1/6, ecs_test 2/6, ecs_test 3/6, ecs_test 4/6, ecs_test 5/6, ecs_test 6/6, ecs_ways 1/10, ecs_ways 2/10, ecs_ways 3/10, ecs_ways 4/10, ecs_ways 5/10, ecs_ways 6/10, ecs_ways 7/10, ecs_ways 8/10, ecs_ways 9/10, ecs_ways 10/10] } }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+      - run: python3 aws/scripts/test_part.py ${{ matrix.tests }}
   tofu-mutants:
     # do the tests notice a removed safety property? eight parts side by side
     strategy: { matrix: { part: [1, 2, 3, 4, 5, 6, 7, 8] } }

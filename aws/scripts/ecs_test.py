@@ -1,5 +1,5 @@
 """ecs.py, whole steps against standin_ecs.py. After each: did two sides ever sign with one key?"""
-import base64, gzip, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, threading, unittest
+import base64, gzip, hashlib, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -10,11 +10,13 @@ FILES = [f"hosts/manifest/devnet2/stack-manifest.{x}public.json" for x in ("", "
 OLD, NEW = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 SAVER, MACS, DENIED, HELPER = "S" * 44, "M" * 44, "D" * 44, "H" * 44
 ROBOT = re.search(r"(?m)^  PRICE_SHA: ([0-9a-f]{40})$", (HERE.parents[1] / ".github/workflows/images.yml").read_text())[1]  # the Mac's robot is the image's (rehearse/robots.py takes both)
-SERVERS = "f3bdb8cd6408c82b5cf234c5bcb917e257c33754"
+SERVERS = re.search(r"(?m)^  ORDERS_SHA: ([0-9a-f]{40})$", (HERE.parents[1] / ".github/workflows/images.yml").read_text())[1]
+SLIM, STOCK = "orders-server-slim2.mjs", "orders-server-stock.mjs"  # the Mac's two files
 
 
 class Web(BaseHTTPRequestHandler):
     fresh, robot, indexer, servers = 10, ROBOT, "1" * 40, SERVERS
+    labels = {}  # by the last digit of the image's digest: what differs from the lines below
 
     def log_message(self, *a):
         pass
@@ -28,7 +30,7 @@ class Web(BaseHTTPRequestHandler):
         elif "/manifests/" in p:
             x = {"config": {"digest": "sha256:c" + p[-1]}}
         elif "/blobs/" in p:
-            x = {"config": {"Labels": {"perc.orders.sha": Web.servers, "perc.price.sha": Web.robot if p.endswith("2") else "a88337c9" + "0" * 32, "perc.indexer.sha": "1" * 40 if p.endswith("2") else Web.indexer}}}
+            x = {"config": {"Labels": {"perc.orders.sha": Web.servers, "perc.price.sha": Web.robot if p.endswith("2") else "a88337c9" + "0" * 32, "perc.indexer.sha": "1" * 40 if p.endswith("2") else Web.indexer, **Web.labels.get(p[-1], {})}}}
         elif p.startswith("/mac/"):
             x = standin.server_page(int(p.rsplit("/", 1)[1]) - 24851, False)
         elif p.startswith("/public/"):
@@ -59,7 +61,7 @@ class Move(unittest.TestCase):
         self.w = standin.W = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(self.clean)
         Web.world = self.w
-        Web.fresh, Web.robot, Web.indexer, Web.servers = 10, ROBOT, "1" * 40, SERVERS
+        Web.fresh, Web.robot, Web.indexer, Web.servers, Web.labels = 10, ROBOT, "1" * 40, SERVERS, {}
         server = ThreadingHTTPServer(("127.0.0.1", 0), Web)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -99,6 +101,11 @@ class Move(unittest.TestCase):
         run, tunnels = home / "leanmig/lanes/live-test-1225/svc/run", home / ".config/percolator-cloudflare"
         run.mkdir(parents=True)
         tunnels.mkdir(parents=True)
+        frozen = home / "leanmig/lanes/live-test-1225/frozen/orders"
+        frozen.mkdir(parents=True)
+        for f in (SLIM, STOCK):
+            (frozen / f).write_text(f)
+        self.env["ECS_FILES"] = json.dumps({f: hashlib.sha256(f.encode()).hexdigest() for f in (SLIM, STOCK)})
         for n in range(3):
             (run / f"orders-bundle.{n}").write_text("orders-server-slim2.mjs\n")
             (run / f"orders-extra.{n}.json").write_text('{"via":"x"}')
