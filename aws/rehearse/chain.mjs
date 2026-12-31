@@ -31,7 +31,7 @@ async function up(nodes, method, params, rounds = 6) {
       if (!j.error) return j.result;
       why = JSON.stringify(j.error);
     } catch (e) { why = String(e); const k = `${host} ${method} ${e.name}`; said[k] = (said[k] ?? 0) + 1; }
-    if (i % nodes.length === nodes.length - 1) await sleep(1500);
+    await sleep(i % nodes.length === nodes.length - 1 ? 4000 : 500);
   }
   throw new Error(`${method}: ${why}`);
 }
@@ -71,16 +71,31 @@ function send(b64) {
   return text;
 }
 const wire = (a) => (a.exists === false ? null : { data: [Buffer.from(a.data).toString("base64"), "base64"], executable: a.executable, lamports: Number(a.lamports), owner: a.programAddress, rentEpoch: 0, space: a.data.length });
+// accounts that nobody changes here: each is asked for once in ten minutes, a hundred in one question, one question at a time
+const known = new Map(), KEEP = 600_000; let wanted = new Set(), round = null;
+async function fetchWanted() {
+  await sleep(200);
+  while (wanted.size) {
+    const ask = [...wanted].slice(0, 100); for (const k of ask) wanted.delete(k);
+    const got = (await up(DEVNET, "getMultipleAccounts", [ask, { encoding: "base64", commitment: "confirmed" }])).value;
+    ask.forEach((k, i) => known.set(k, { at: Date.now(), v: got[i] })); await sleep(500);
+  }
+}
 async function accounts(ks) {
-  const mine = ks.map((k) => wire(svm.getAccount(address(k)))), ask = ks.filter((k, i) => !mine[i]);
-  const got = ask.length ? await keep(`a${ask.join()}`, 300_000, async () => (await up(DEVNET, "getMultipleAccounts", [ask, { encoding: "base64", commitment: "confirmed" }])).value) : [];
-  let n = 0; return mine.map((x) => x ?? got[n++]);
+  const mine = ks.map((k) => wire(svm.getAccount(address(k))));
+  const lacks = () => ks.filter((k, i) => !mine[i] && !(known.has(k) && Date.now() - known.get(k).at < KEEP));
+  for (let n = 0; lacks().length; n++) {
+    if (n > 20) throw new Error("the free nodes do not give these accounts");
+    for (const k of lacks()) wanted.add(k);
+    await (round ??= fetchWanted().finally(() => { round = null; }));
+  }
+  return ks.map((k, i) => mine[i] ?? known.get(k).v);
 }
 const ctx = (value) => ({ context: { slot: slot(), apiVersion: "4.5.2" }, value });
 async function answer(method, p = []) {
   switch (method) {
     case "getGenesisHash": return GENESIS;
-    case "getSlot": return slot();
+    case "getSlot": return p[0]?.commitment === "finalized" ? slot() - 32 : slot();
     case "getBlockHeight": return slot() - 20_000_000;
     case "getBlockTime": return Math.floor(Date.now() / 1000);
     case "getVersion": return { "solana-core": "4.5.2", "feature-set": 1 };
