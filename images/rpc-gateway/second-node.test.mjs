@@ -8,18 +8,21 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ok = (result) => ({ status: 200, text: JSON.stringify({ jsonrpc: "2.0", id: 1, result }) }), no = (code, message) => ({ status: 200, text: JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code, message } }) }), IMAX = no(-32005, "IMAX backend unavailable");
 const K1 = "https://one.example/?api-key=SECRET-ONE", K2 = "https://two.example/v2/SECRET-TWO", F = "https://free.example";
 const who = (u) => (u.includes("one.") ? "one" : u.includes("two.") ? "two" : "free");
+// an accounts answer has a context and a value, or the gateway takes it for none (odd-answers): a stand-in's word for who answered goes into the value
+const shaped = (b, r) => { if (!(b.method === "getAccountInfo" || b.method === "getMultipleAccounts") || r.status !== 200) return r; let j; try { j = JSON.parse(r.text); } catch { return r; } return typeof j?.result === "string" ? ok({ context: { slot: 1 }, value: b.method === "getAccountInfo" ? j.result : [].concat(b.params[0]).map(() => j.result) }) : r; };
+const said = (r) => [].concat(r.result?.value ?? r.result)[0];
 const ACCOUNTS = new Set(["getAccountInfo", "getMultipleAccounts", "getBalance", "getTokenAccountBalance"]), LIST = "getProgramAccounts";
 /** `on(node, body, n)` = what this node says; nodes: which there are */
 const mk = (on, o = {}) => { const calls = [], logs = []; const { nodes = [K1, K2, F], ...rest } = o;
   const g = makeGateway({ rate: 500, burst: 500, burstCap: 500, methodRate: 500, gpaRate: 500, ttl: { getBalance: 0, getMultipleAccounts: 0, getAccountInfo: 0, getProgramAccounts: 0, getLatestBlockhash: 0 }, upstreams: nodes.map((x) => `${x};rate=500`), upstreamFile: undefined, sendFailover: true, WebSocketImpl: null, log: (l) => logs.push(l),
-    request: async (url, body) => { const b = JSON.parse(body), c = { n: who(url), m: b.method, at: Date.now(), p: b.params }; calls.push(c); return on(c.n, b, calls.length); }, ...rest });
+    request: async (url, body) => { const b = JSON.parse(body), c = { n: who(url), m: b.method, at: Date.now(), p: b.params }; calls.push(c); return shaped(b, await on(c.n, b, calls.length)); }, ...rest });
   return { g, calls, logs, of: (n, m) => calls.filter((c) => c.n === n && (!m || c.m === m)) }; };
 const today = (n, b) => (n === "one" && (ACCOUNTS.has(b.method) || b.method === "simulateTransaction") ? IMAX : n === "one" && b.method === LIST ? { status: 500, text: "Internal server error" } : ok(`${n}:${b.method}`));
 let k = 0; const read = (g, m = "getBalance") => g.submit("keeper", m, [`key${k++}`]);
 
 test("1 the outage of 28 Dec: accounts -32005 inside HTTP 200, lists HTTP 500: no client sees an error, the second node answers", async () => {
   const { g, of } = mk(today);
-  for (let i = 0; i < 30; i++) for (const m of ["getBalance", "getMultipleAccounts", LIST]) { const r = await read(g, m); assert.equal(r.error, undefined, `${m} ${i}: ${r.error?.message}`); assert.equal(r.result, `two:${m}`); }
+  for (let i = 0; i < 30; i++) for (const m of ["getBalance", "getMultipleAccounts", LIST]) { const r = await read(g, m); assert.equal(r.error, undefined, `${m} ${i}: ${r.error?.message}`); assert.equal(said(r), `two:${m}`); }
   assert.equal(of("free").length, 0, "the free node was not needed"); assert.ok(of("one", "getBalance").length <= 4, `the first node was asked ${of("one", "getBalance").length} times for what it can not do`);
 });
 test("2 both keyed nodes so: the free one answers", async () => {
@@ -90,7 +93,7 @@ const soon = async (p, ms = 3000) => { const t = Date.now(), r = await p; assert
 test("15 the first node is away for the method, or down, and the second has one hiccup: asked again in a moment, not held to the deadline", async () => {
   let two = 0, hick = null; const { g } = mk((n, b) => (n === "one" ? (b.method === "getBalance" ? IMAX : { status: 429, text: "max usage reached" }) : ++two && hick ? ((x) => ((hick = null), x))(hick) : ok("two")), { nodes: [K1, K2] });
   for (let i = 0; i < 4; i++) assert.equal((await read(g)).result, "two"); for (const h of [IMAX, { status: 503, text: "" }, { status: 200, text: "<html>" }]) { hick = h; assert.equal((await soon(read(g))).result, "two"); }
-  assert.equal((await read(g, "getTokenAccountBalance")).result, "two"); for (const h of [IMAX, { status: 503, text: "" }]) { hick = h; assert.equal((await soon(read(g, "getMultipleAccounts"))).result, "two"); }
+  assert.equal((await read(g, "getTokenAccountBalance")).result, "two"); for (const h of [IMAX, { status: 503, text: "" }]) { hick = h; assert.equal(said(await soon(read(g, "getMultipleAccounts"))), "two"); }
 });
 test("16 a key that is refused or used up, a proxy's own page, a method that is not there: the next node answers, and the bad one is asked rarely", async () => {
   for (const x of [{ status: 401, text: JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32401, message: "invalid api key" } }) }, { status: 403, text: JSON.stringify({ error: { code: 403, message: "quota" } }) }, { status: 401, text: JSON.stringify({ error: "Must be authenticated" }) }, { status: 402, text: "" }, no(-32429, "slow down"), no(429, "slow down"), no(-32601, "no such method"), { status: 200, text: `<html>${"x".repeat(5000)}</html>` }, { status: 403, text: "<html>" }]) {

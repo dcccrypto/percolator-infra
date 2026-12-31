@@ -73,12 +73,12 @@ test("batch requests are answered in order with the client's ids, through the bu
 });
 
 test("a restricted secondary upstream serves ONLY its labels; a keeper read never comes from it and never shares its cache", async () => {
-  const hosts = []; const { g } = mk(async (u) => { hosts.push(u); return ok(u.includes("second") ? "from-secondary" : "from-primary"); },
+  const hosts = []; const { g } = mk(async (u) => { hosts.push(u); return ok({ context: { slot: 1 }, value: [u.includes("second") ? "from-secondary" : "from-primary"] }); },
     { upstreams: ["https://primary.example;rate=0.0001", "https://second.example;rate=50;labels=monitor,indexer"], rate: 50, burst: 50, methodRate: 50 });
   // primary has ~no budget: the monitor read goes to the secondary; the keeper read must wait for the primary (and expire), never use the secondary
-  const m = await g.submit("monitor", "getMultipleAccounts", [["A"]]); assert.equal(m.result, "from-secondary");
+  const m = await g.submit("monitor", "getMultipleAccounts", [["A"]]); assert.equal(m.result.value[0], "from-secondary");
   const k = await g.submit("keeper", "getMultipleAccounts", [["A"]]);
-  assert.equal(k.result, "from-primary", "own cache group, served by the primary");
+  assert.equal(k.result.value[0], "from-primary", "own cache group, served by the primary");
   assert.deepEqual([...new Set(hosts)].sort(), ["https://primary.example;rate=0.0001".split(";")[0], "https://second.example"].sort());
   const s = g.stats(); assert.equal(s.upstreams[1].calls, 1);
 });
