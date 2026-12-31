@@ -106,15 +106,16 @@ def server_up(n):
 
 
 def name_late(n, looks):
-    """a name that was led to the Mac answers only after so many more looks at it (WORLD/name-late); looks=True: this is one"""
+    """a name that was led to the Mac answers only after so many more looks at it (WORLD/name-late: how many, and which server if not all); looks=True: this is one"""
     f, d = W / f"late-{n}", W / f"dns-{n + 1}"
-    if not (W / "name-late").exists() or not d.exists() or d.read_text().startswith("aws"):
+    many = (W / "name-late").read_text().split() if (W / "name-late").exists() else []
+    if not many or many[1:] and int(many[1]) != n or not d.exists() or d.read_text().startswith("aws"):
         f.unlink(missing_ok=True)
         return False
     seen = int(f.read_text() or 0) if f.exists() else 0
     if looks:
         f.write_text(str(seen + 1))
-    return seen < int((W / "name-late").read_text())
+    return seen < int(many[0])
 
 
 def server_page(n, public):

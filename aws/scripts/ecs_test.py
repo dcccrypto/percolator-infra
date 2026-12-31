@@ -798,6 +798,33 @@ class Move(unittest.TestCase):
         self.assertEqual(self.step("main-image", "sha256:" + "3" * 63 + "2")[0], 0)
         self.assertEqual(text("e", "MANIFEST_GZ_B64"), file("newer"))
 
+    def test_a_program_more_comes_with_the_next_image_too(self):
+        """and a program less, or another address, does not"""
+        file = lambda **p: json.dumps({"programs": {n: {"id": i, "sha256": "x"} for n, i in p.items()}, "dex": "D"})
+        pack = lambda t: base64.b64encode(gzip.compress(t.encode())).decode()
+        text = lambda k, n: gzip.decompress(base64.b64decode(self.seat(k)[n])).decode()
+        w = self.state()
+        for k in "eab":
+            w["tds"][w["services"][k]["td"]]["containerDefinitions"][0]["environment"] += [{"name": n, "value": pack(file(core="P", old="O"))} for n in ("MANIFEST_GZ_B64", "MANIFEST_MORE_GZ_B64")[:1 if k == "e" else 2]]
+        (self.w / "ecs.json").write_text(json.dumps(w))
+
+        def says(new):
+            def change(k, td):
+                for e in td["containerDefinitions"][0]["environment"]:
+                    if e["name"].startswith("MANIFEST"):
+                        e["value"] = pack(new)
+            return change
+        more = file(core="P", old="O", stake="S")
+        for new, want in ((more, 0), (file(core="P", stake="S"), 2), (file(core="Q", old="O", stake="S"), 2)):
+            code, out = self.step("file-check", **self.plan_of(says(new)))
+            self.assertEqual(code, want, out)
+        for f in FILES:
+            (self.root / f).write_text(more)
+        for a in (("main-image", NEW), ("robot-image", NEW)):
+            code, out = self.step(*a)
+            self.assertEqual(code, 0, out)
+        self.assertEqual([text("e", "MANIFEST_GZ_B64")] + [text(k, n) for k in "ab" for n in ("MANIFEST_GZ_B64", "MANIFEST_MORE_GZ_B64")], [more] * 5)
+
     def test_the_main_image_keeps_its_indexer(self):
         Web.indexer = "9" * 40
         n = self.calls()

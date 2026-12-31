@@ -94,6 +94,10 @@ def late(t):
     (t.w / "name-late").write_text("1000000")
 
 
+def late_2(t):
+    (t.w / "name-late").write_text("1000000 1")
+
+
 def deaf(t):
     """the servers on AWS hear nobody. It ends when none of the new ones is there"""
     (t.w / "deaf").write_text("2")
@@ -117,14 +121,14 @@ def ended(n):
     return lambda t: t.lctl("bootout", f"gui/1/com.percolator.livetest-orders{n}")
 
 
-FAULTS = {"": (), "silent_a": (robots("a"),), "silent_b": (robots("b"),), "silent_ab": (robots("ab"),), "late": (late,), "deaf": (deaf,), "deaf_b": (deaf_b_new,), "file_1": (file_of(0),), "file_2": (file_of(1),), "file_3": (file_of(2),),
+FAULTS = {"": (), "silent_a": (robots("a"),), "silent_b": (robots("b"),), "silent_ab": (robots("ab"),), "late": (late,), "late_2": (late_2,), "deaf": (deaf,), "deaf_b": (deaf_b_new,), "file_1": (file_of(0),), "file_2": (file_of(1),), "file_3": (file_of(2),),
           "ended_1": (ended(0),), "silent_b_file_1": (robots("b"), file_of(0)), "silent_a_deaf": (robots("a"), deaf), "silent_ab_deaf": (robots("ab"), deaf), "deaf_file_1": (deaf, file_of(0)),
           "silent_a_deafb": (robots("a"), deaf_b)}  # each seat has one that works and one that does not: every step is refused for the other
 
 
 def possible(steps, fault):
     here = {n for n, s in ((0, 3), (1, 5), (2, 4)) if steps >= s and not (n == 1 and steps >= 7 or n == 2 and steps >= 8)}  # which of the Mac's servers runs the new file
-    return (("silent" not in fault or steps >= 6) and ("deaf" not in fault or steps >= 7) and (fault != "deaf_b" or steps == 8) and ("deafb" not in fault or steps == 8) and (fault != "late" or steps < 8)
+    return (("silent" not in fault or steps >= 6) and ("deaf" not in fault or steps >= 7) and (fault != "deaf_b" or steps == 8) and ("deafb" not in fault or steps == 8) and (fault != "late" or steps < 8) and fault != "late_2"
             and all(int(x) - 1 in here for x, y in zip(fault.split("_")[1:], fault.split("_")) if y == "file"))
 
 
@@ -164,7 +168,7 @@ def step_fails(steps, fault):
     return f
 
 
-for steps, fault in ((3, "file_1"), (4, "file_3"), (5, "file_2"), (4, "late"), (5, "late"), (6, "silent_a"), (6, "silent_b"), (7, "deaf"), (8, "deaf_b")):
+for steps, fault in ((3, "file_1"), (4, "file_3"), (5, "file_2"), (4, "late"), (5, "late_2"), (6, "silent_a"), (6, "silent_b"), (7, "deaf"), (8, "deaf_b")):
     setattr(Ways, f"test_step_{steps}_fails_{fault}", step_fails(steps, fault))
 
 if __name__ == "__main__":

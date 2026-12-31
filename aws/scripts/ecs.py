@@ -107,24 +107,25 @@ def changed(td, image=None, env=None, secrets=None, cpu=None):
         return S.ecs("register-task-definition", "--cli-input-json", f"file://{f.name}")["taskDefinition"]["taskDefinitionArn"]
 
 
-def only_hashes(a, b):
-    """do two address files differ in nothing but what the program files are (their hash and length)?"""
-    def rest(x):
+def only_programs(a, b):
+    """does the address file b differ from a in nothing but what the program files are (their hash and length), and in programs more?"""
+    def parts(x):
         x = json.loads(x)
-        return {**x, "programs": {n: {i: v for i, v in p.items() if i not in ("sha256", "len")} for n, p in x["programs"].items()}}
+        return {n: {i: v for i, v in p.items() if i not in ("sha256", "len")} for n, p in x.pop("programs").items()}, x
     try:
-        return a != b and rest(a) == rest(b)
+        (had, rest), (has, other) = parts(a), parts(b)
+        return a != b and rest == other and all(has.get(n) == p for n, p in had.items())
     except (ValueError, KeyError, TypeError, AttributeError):
         return False
 
 
 def new_hashes(td):
-    """the address files of this checkout for a task that starts anyway: after a program update their hashes are others. Another address is no matter of this step"""
+    """the address files of this checkout for a task that starts anyway: after a program update their hashes are others, and there may be a program more. Another address is no matter of this step"""
     out = {}
     for n, f in FILES.items():
         if env_of(td).get(n):
             text = (ROOT / f).read_bytes()
-            if only_hashes(gzip.decompress(base64.b64decode(env_of(td)[n])), text):
+            if only_programs(gzip.decompress(base64.b64decode(env_of(td)[n])), text):
                 out[n] = base64.b64encode(gzip.compress(text, 9, mtime=0)).decode()
     return out
 
@@ -472,8 +473,8 @@ def file_check():
             if n == "setting KEEPER_KEYS" and a and b and set(a.split(",")) <= set(b.split(",")):
                 say(f"{S.family(k)}: the file lets the outsider watch {len(set(b.split(',')) - set(a.split(',')))} keys more; that waits for the apply")  # S.with_waiting
                 continue
-            if n.removeprefix("setting ") in FILES and isinstance(a, bytes) and isinstance(b, bytes) and only_hashes(a, b):
-                say(f"{S.family(k)}: the file names other hashes of programs ({n.removeprefix('setting ')}); nothing that runs reads them, and its next image brings them")
+            if n.removeprefix("setting ") in FILES and isinstance(a, bytes) and isinstance(b, bytes) and only_programs(a, b):
+                say(f"{S.family(k)}: the file names other hashes of programs, or a program more ({n.removeprefix('setting ')}); nothing that runs reads them, and its next image brings them")
                 continue
             off.append(f"{S.family(k)}, {n}: runs {show(a)}, the file says {show(b)}")
     want = {v for n, v in file[None].items() if n.startswith("secret ")}
