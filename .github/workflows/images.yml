@@ -17,8 +17,9 @@ env:
   INDEXER_SHA: b99be257f8d01a906b7612a1372d67feb861efdd # #597 head with a plain council PASS (round 15, 8.0, 29 Dec)
   # saver and outsider (KEEPER=saver): percolator-oracle-keeper#612
   SAVER_SHA: 317e08e6ef86a1e3a6d0fe8d3af17bf29499f1df
-  # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#610
-  PRICE_SHA: a88337c9baf7d139dd9b005444b0a50ee1e13fc0
+  # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#654 (council PASS 8.0), the robot that the Mac runs since
+  # 30 Dec. Its orders feed is #655 (PASS 8.0) with #654's repairs of the files that both use
+  PRICE_SHA: b42b8a4c779bfb2c6e20b925165073e8e8291f6b
   # price server of the price seats: percolator-lean#104 (on #103)
   ORDERS_SHA: 224cc6ac0092c0c9a54e3e55926b71ab6697f090
 # A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.

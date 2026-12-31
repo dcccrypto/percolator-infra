@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import * as stack from "./stack.mjs"; // as a namespace: on a head without these roles each test fails on its own behaviour
-const { base58, buildStack, SECRET_ENV, watchRobot, watchServer, providers, serverLine } = stack;
+const { base58, buildStack, SECRET_ENV, watchRobot, watchServer, providers, serverLine, robotLine } = stack;
 
 const key = () => {
   const { privateKey, publicKey } = generateKeyPairSync("ed25519");
@@ -19,13 +19,14 @@ const key = () => {
 const [MAC0, SEAT, OTHER] = [key(), key(), key()];
 const gz = (s) => gzipSync(s).toString("base64");
 const MANIFEST = gz(readFileSync(new URL("../../hosts/manifest/devnet2/stack-manifest.public.json", import.meta.url), "utf8"));
+const MORE = gz(readFileSync(new URL("../../hosts/manifest/devnet2/stack-manifest.earlier.public.json", import.meta.url), "utf8"));
 const RPC = "https://rpc.example/?api-key=abcdefghijklmnopqrstuvwxyz", WSKEY = "wskey-wskey-wskey-0123456789", K1 = "pool-key-one-0123456789", K3 = "pool-key-three-0123456789";
 const entry = (url, o = {}) => ({ url, ...o });
 const ROBOT = JSON.stringify([entry("https://mainnet.helius-rpc.com/", { header: "x-api-key", key: "POOL_KEY_1" }), entry("https://api.mainnet-beta.solana.com", { callsPerSecond: 0.3 }), entry("https://other.example/", { header: "x-api-key", key: "POOL_KEY_3" })]);
 const PEERS = "wss://p1.example,wss://p2.example,wss://p3.example";
 // what aws/devnet/seats.tf sets
 const env = (over = {}) => ({
-  ROLE: "seat", LIVE: "off", ORDERS: "dry", SEAT_IDX: "1", SET_KEYS: [MAC0.pub, SEAT.pub, OTHER.pub].join(","), MANIFEST_GZ_B64: MANIFEST,
+  ROLE: "seat", LIVE: "off", ORDERS: "dry", SEAT_IDX: "1", SET_KEYS: [MAC0.pub, SEAT.pub, OTHER.pub].join(","), MANIFEST_GZ_B64: MANIFEST, MANIFEST_MORE_GZ_B64: MORE,
   PUSHFEED_PUBKEY: SEAT.pub, PUSHFEED_KEYPAIR: SEAT.text, DENY_PUBKEYS: MAC0.pub, GW_UPSTREAMS: "http://127.0.0.1:9", RPC_URLS: RPC, PFP_TICK_PHASE_MS: "3333",
   ROBOT_PROVIDERS: ROBOT, FEED_PROVIDERS: ROBOT, POOL_KEY_1: K1, POOL_KEY_3: K3, ORDERS_WS_KEY: WSKEY, ORDERS_PEERS: PEERS, ...over,
 });
@@ -223,4 +224,34 @@ test("a second keyed entry of RPC_URLS gives the gateway and the price server a 
   assert.equal(cfg.wssMore[0].url + readFileSync(cfg.wssMore[0].keyFile, "utf8").trim(), `wss://other.example/v2/${KEY2}`);
   assert.ok(!readFileSync(s.spec("orders").env.CFG, "utf8").includes(KEY2));
   assert.equal(orders(build(t)).wssMore, undefined, "one entry: the settings are as before");
+});
+
+test("robot and feed get the manifests of both exchanges: with one of them the markets of the other would lose their places", (t) => {
+  const s = build(t), files = s.spec("pushfeed").env.PFP_MANIFEST.split(",");
+  assert.equal(files.length, 2);
+  const [a, b] = files.map((f) => JSON.parse(readFileSync(f, "utf8")));
+  assert.notEqual(a.dex, b.dex);
+  assert.equal(a.programs.percolator.id, b.programs.percolator.id);
+  assert.equal(s.spec("feed").env.OF_MANIFEST, s.spec("pushfeed").env.PFP_MANIFEST);
+  assert.throws(() => build(t, env({ MANIFEST_MORE_GZ_B64: "" })), /MANIFEST_MORE_GZ_B64 is required/, "never left out by accident");
+  assert.equal(build(t, env({ MANIFEST_MORE_GZ_B64: "none" })).spec("pushfeed").env.PFP_MANIFEST.split(",").length, 1);
+  const other = { ...b, programs: { ...b.programs, launcher: { id: MAC0.pub } } };
+  assert.throws(() => build(t, env({ MANIFEST_MORE_GZ_B64: gz(JSON.stringify(other)) })), /not of one stack \(launcher\)/);
+});
+
+test("a seat's gateway may ask the keyed node for lists: from AWS the free one refuses them", (t) => {
+  const line = (e) => readFileSync(build(t, env(e)).spec("gateway").env.GW_UPSTREAM_FILE, "utf8");
+  assert.equal(line({}), `${RPC};rate=60`);
+  assert.equal(line({ RPC_URLS: `${RPC};notmethods=getProgramAccounts;rate=9` }), `${RPC};rate=9`, "also when the parameter says otherwise");
+  assert.equal(line({ RPC_URLS: `${RPC};notmethods=getBlock+getProgramAccounts` }), `${RPC};notmethods=getBlock;rate=60`);
+  assert.equal(stack.withOptions(RPC), `${RPC};rate=60;notmethods=getProgramAccounts`, "the main task as before");
+});
+
+test("a seat says in one line whether its robot signs and who has a place with it", () => {
+  const now = Date.parse("2026-12-31T01:00:10Z"), h = { keyIdx: 1, dryRun: true, at: "2026-12-31T01:00:00Z", txLanded: 7, txFailed: 1, payerLamports: 1_273_635_267, tokens: { served: ["zzzzzzzz", "aaaaaaaa"], checks: { good: 12, at: 50, failed: 40 } } };
+  assert.equal(robotLine(h, now), "sup: robot idx=1 mode=dryrun age=10 places=2 good=12 lastcheck=good landed=7 failedtx=1 sol=1.274 held=aaaaaa,zzzzzz");
+  assert.match(robotLine({ ...h, dryRun: false }, now), /mode=live/);
+  assert.match(robotLine({ ...h, dryRun: undefined }, now), /mode=dryrun/, "only a file that says so is live");
+  assert.match(robotLine({ ...h, tokens: { served: [], checks: { good: 12, at: 40, failed: 50 } } }, now), /places=0 good=12 lastcheck=failed/);
+  assert.equal(robotLine(null), "sup: robot has written no health yet");
 });

@@ -1,5 +1,6 @@
 // Answers just enough JSON-RPC for the stack to boot with nothing on chain. Devnet genesis, empty results. A websocket is refused, and its path printed:
 // that shows which url a client was given. An optional second argument names a JSON file of accounts that do exist: { address: { owner, data (base64) } }.
+// NOLISTS=1: every getProgramAccounts is refused with 429, as the free nodes do to AWS.
 // With a third argument "ws" the websocket is taken instead: slot and account subscriptions are told of a new slot twice a second (a price seat's
 // shim and price server need one that moves).
 import { createHash } from "node:crypto";
@@ -27,6 +28,7 @@ const answer = (m, p) => {
 };
 const server = createServer((q, r) => { let b = ""; q.on("data", (d) => (b += d)).on("end", () => {
   let j; try { j = JSON.parse(b); } catch { r.end("ok"); return; }
+  if (process.env.NOLISTS && [j].flat().some((x) => x.method === "getProgramAccounts")) { r.statusCode = 429; r.end(JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: 429, message: "Too many requests for a specific RPC call" } })); return; }
   const one = (x) => ({ jsonrpc: "2.0", id: x.id, result: answer(x.method, x.params) });
   r.setHeader("content-type", "application/json"); r.end(JSON.stringify(Array.isArray(j) ? j.map(one) : one(j)));
 }); });
