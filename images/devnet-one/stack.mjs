@@ -441,7 +441,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
       env: {
         ...base, PFP_TICK_MS: "10000", PFP_USER_FEEDS_MS: "3000", PFP_LAND_WAIT_MS: "5000", PFP_LOW_BALANCE_SOL: "0.3", ...free("PFP_"),
         PFP_TICK_PHASE_MS: phase, PFP_PROGRAM_ID: manifest.programs.push_feed.id, PFP_SET: manifest.singletons?.pushSet ?? "", PFP_CORE_PROGRAM: manifest.programs.percolator.id,
-        PFP_RELAY_PROGRAM: manifest.programs.feed_relay.id, PFP_MANIFEST: manifests, PFP_PROVIDERS: robotProviders, PFP_USER_FEEDS_STATE: feedsState, PFP_LUT_FILE: join(robotDir, "lut.json"),
+        PFP_RELAY_PROGRAM: manifest.programs.feed_relay.id, PFP_MANIFEST: manifests, PFP_PROVIDERS: robotProviders, PFP_USER_FEEDS_STATE: feedsState, PFP_LUT_FILE: join(keep, "lut.json") /* or every start of a signing seat makes and pays another table */,
         PFP_HEALTH_FILE: health, PFP_KEYPAIR: f.keyFile, PFP_RPC_URL: gw("pushfeed"), PFP_EXPECT_GENESIS: manifest.genesisHash,
         ...(copy ? { PFP_USER_FEEDS_COPY: join(copy, "user-feeds.json") } : {}),
       },

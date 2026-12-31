@@ -191,6 +191,7 @@ test("what must outlive a task is on the seat's own disks: the list of places, i
   const s = build(t, env({ SEAT_KEEP_DIR: "/keep", SEAT_COPY_DIR: "/copy" })), r = s.spec("pushfeed");
   assert.equal(r.env.PFP_USER_FEEDS_STATE, "/keep/user-feeds.json");
   assert.equal(r.env.PFP_USER_FEEDS_COPY, "/copy/user-feeds.json", "a second place, not the same disk");
+  assert.equal(r.env.PFP_LUT_FILE, "/keep/lut.json", "or every start of a signing seat makes, and pays, another lookup table");
   assert.equal(s.spec("feed").env.OF_FEEDS, "/keep/user-feeds.json", "the feed reads the list where the robot writes it");
   assert.equal(orders(s).memory, "/keep/orders.slot", "the settings folder is read only: the server is told where to remember");
   assert.equal(build(t, env({ SEAT_KEEP_DIR: "/keep", PFP_USER_FEEDS_COPY: "/elsewhere" })).spec("pushfeed").env.PFP_USER_FEEDS_STATE, "/keep/user-feeds.json");

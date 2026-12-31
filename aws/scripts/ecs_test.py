@@ -5,11 +5,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = pathlib.Path(__file__).resolve().parent
 IMG = "ghcr.io/dcccrypto/percolator-devnet-one@"
 OLD, NEW = "sha256:" + "1" * 64, "sha256:" + "2" * 64
+SAVER, MACS, DENIED, HELPER = "S" * 44, "M" * 44, "D" * 44, "H" * 44
 ROBOT = "b42b8a4c779bfb2c6e20b925165073e8e8291f6b"
 
 
 class Web(BaseHTTPRequestHandler):
-    fresh, robot = 10, ROBOT
+    fresh, robot, indexer = 10, ROBOT, "1" * 40
 
     def log_message(self, *a):
         pass
@@ -23,7 +24,7 @@ class Web(BaseHTTPRequestHandler):
         elif "/manifests/" in p:
             x = {"config": {"digest": "sha256:c" + p[-1]}}
         elif "/blobs/" in p:
-            x = {"config": {"Labels": {"perc.price.sha": Web.robot if p.endswith("2") else "a88337c9" + "0" * 32}}}
+            x = {"config": {"Labels": {"perc.price.sha": Web.robot if p.endswith("2") else "a88337c9" + "0" * 32, "perc.indexer.sha": "1" * 40 if p.endswith("2") else Web.indexer}}}
         body = json.dumps(x).encode()
         self.send_response(200 if x else 404)
         self.send_header("content-length", str(len(body)))
@@ -35,7 +36,7 @@ class Move(unittest.TestCase):
     def setUp(self):
         self.w = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(self.clean)
-        Web.fresh, Web.robot = 10, ROBOT
+        Web.fresh, Web.robot, Web.indexer = 10, ROBOT, "1" * 40
         server = ThreadingHTTPServer(("127.0.0.1", 0), Web)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -63,7 +64,14 @@ class Move(unittest.TestCase):
                         "containerDefinitions": [{"name": "seat", "image": IMG + OLD, "environment": [{"name": "LIVE", "value": "off"}, {"name": "ORDERS", "value": "dry"}, {"name": "SEAT_IDX", "value": str(i + 1)}], "secrets": [{"name": "PUSHFEED_KEYPAIR", "valueFrom": f"arn:aws:ssm:x/seat-{k}-keypair"}]}]}
             services[k] = {"td": arn, "good": arn, "desired": 1, "state": "COMPLETED"}
             tasks[f"t00{i}{k}"] = {"k": k, "td": arn, "status": "RUNNING", "at": 0, "looks": 9}
-        (self.w / "ecs.json").write_text(json.dumps({"tds": tds, "services": services, "tasks": tasks}))
+        arn, par = "arn:aws:ecs:eu-west-2:0:task-definition/percolator-devnet-one:1", "arn:aws:ssm:eu-west-2:0:parameter/percolator-devnet/"
+        tds[arn] = {**tds["arn:aws:ecs:eu-west-2:0:task-definition/percolator-devnet-seat-a:1"], "taskDefinitionArn": arn, "family": "percolator-devnet-one", "cpu": "512",
+                    "containerDefinitions": [{"name": "stack", "image": IMG + OLD, "environment": [{"name": n, "value": v} for n, v in (("LIVE", "on"), ("KEEPER", "saver"), ("KEEPER_PUBKEY", SAVER), ("KEEPER_KEYS", f"{SAVER},{MACS}"), ("DENY_PUBKEYS", DENIED))],
+                                              "secrets": [{"name": "KEEPER_KEYPAIR", "valueFrom": par + "keeper-keypair"}, {"name": "SAVER_RPC_URL", "valueFrom": par + "saver-rpc-url"}]}]}
+        services["e"] = {"td": arn, "good": arn, "desired": 1, "state": "COMPLETED"}
+        tasks["t002e"] = {"k": "e", "td": arn, "status": "RUNNING", "at": 0, "looks": 9}
+        policy = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["ssm:GetParameters"], "Resource": [par + "keeper-keypair", par + "saver-rpc-url"]}, {"Effect": "Allow", "Action": ["logs:PutLogEvents"], "Resource": ["logs"]}]}
+        (self.w / "ecs.json").write_text(json.dumps({"tds": tds, "services": services, "tasks": tasks, "policy": policy, "parameters": ["/percolator-devnet/helper-keypair"]}))
         for name, args in [(f"com.percolator.pushfeed2-p{n}", ["/bin/bash", str(robots / "pusher-run.sh"), str(n)]) for n in range(3)] + [("com.percolator.livetest-feed", ["/bin/bash", "feed.sh"])]:
             f = self.agents / f"{name}.plist"
             f.write_bytes(plistlib.dumps({"Label": name, "ProgramArguments": args, "EnvironmentVariables": {"PATH": "/bin"}}))
@@ -203,6 +211,55 @@ class Move(unittest.TestCase):
             subprocess.run([sys.executable, str(HERE / "standin_ecs.py"), "launchctl", *x], env=self.env, check=True)
         n = self.calls()
         self.assertEqual((self.step("start")[0], self.calls()), (2, n))
+
+    def state(self, **put):
+        w = json.loads((self.w / "ecs.json").read_text())
+        if put:
+            (self.w / "ecs.json").write_text(json.dumps({**w, **put}))
+        return w
+
+    def helper_ready(self):
+        for a in (("main-image", NEW), ("helper-allow",)):
+            code, out = self.step(*a)
+            self.assertEqual(code, 0, out)
+
+    def test_the_helper_all_the_way_and_back(self):
+        before, policy = self.seat("e"), self.state()["policy"]
+        self.helper_ready()
+        now = self.state()["policy"]
+        self.assertEqual(now["Statement"][1:], policy["Statement"][1:])
+        self.assertEqual([x.rsplit("/", 1)[1] for x in now["Statement"][0]["Resource"]], ["helper-keypair", "keeper-keypair", "saver-rpc-url"])
+        code, out = self.step("helper-on", HELPER)
+        self.assertEqual((code, self.seat("e")["HELPER_LIVE"], self.seat("e")["LIVE"], self.seat("e")["KEEPER_KEYS"]), (0, "off", "on", f"{SAVER},{MACS},{HELPER}"), out)
+        code, out = self.step("helper-live")
+        self.assertEqual((code, self.seat("e")["HELPER_LIVE"]), (0, "on"), out)
+        code, out = self.step("helper-back")
+        self.assertEqual((code, self.seat("e")), (0, {**before, "image": IMG + NEW}), out)
+        w = self.state()
+        self.assertNotIn("HELPER_KEYPAIR", [x["name"] for x in w["tds"][w["services"]["e"]["td"]]["containerDefinitions"][0]["secrets"]])
+        self.assertEqual([(self.seat(k)["image"], self.seat(k)["LIVE"]) for k in "ab"], [(IMG + OLD, "off")] * 2, "the seats are not touched")
+
+    def test_the_helper_is_refused_and_nothing_changed(self):
+        n = self.calls()
+        self.assertEqual((self.step("helper-on", HELPER)[0], self.calls()), (2, n), "the role may not read its key")
+        self.assertEqual(self.step("helper-allow")[0], 0)
+        for key in (SAVER, MACS, DENIED, "no address"):
+            self.assertEqual((self.step("helper-on", key)[0], self.calls()), (2, n), key)
+        self.assertEqual((self.step("helper-live")[0], self.calls()), (2, n), "there is none")
+        self.state(parameters=[])
+        self.assertEqual((self.step("helper-on", HELPER)[0], self.calls()), (2, n), "no parameter: the indexer would go down with it")
+
+    def test_a_blind_helper_goes_away_again(self):
+        self.helper_ready()
+        was = self.seat("e")
+        code, out = self.step("helper-on", HELPER, FAKE_BLIND="1")
+        self.assertEqual((code, self.seat("e")), (3, was), out)
+        self.assertIn("as before again", out)
+
+    def test_the_main_image_keeps_its_indexer(self):
+        Web.indexer = "9" * 40
+        n = self.calls()
+        self.assertEqual((self.step("main-image", NEW)[0], self.calls()), (2, n))
 
 
 if __name__ == "__main__":

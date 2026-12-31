@@ -2,13 +2,15 @@
 """Stand-ins for the rehearsals of ecs.py: `aws` (ECS with task definitions, services that settle, a circuit breaker that goes back to the last good
 definition, tasks that take a moment to stop; and the tasks' logs) and `launchctl` with robots that are real processes writing real health files.
 Whoever starts to sign looks whether the other side still can: that goes into WORLD/broken, and a test that finds the file has failed.
-WORLD = a directory. With STANDIN_DOCKER=1 a task is a container of the image that its definition names (the rehearsal on a GitHub runner).
+WORLD = a directory. With STANDIN_DOCKER=1 a task is a container of the image that its definition names, in the network
+of the container net-<seat> (aws/rehearse, on a GitHub runner); STANDIN_IMAGES = {digest: a local image}.
 usage: standin_ecs.py aws ... | launchctl ... | robot N HEALTH"""
 import fcntl, json, os, pathlib, re, signal, subprocess, sys, time
 
 W = pathlib.Path(os.environ["WORLD"])
 DOCKER = os.environ.get("STANDIN_DOCKER") == "1"
 IDX = {"a": 1, "b": 2}
+MAIN = "e"  # the last letter of percolator-devnet-one
 HELD = ["tokenA11", "tokenB22", "tokenC33"]
 
 
@@ -55,8 +57,8 @@ def container(w, tid):
     disk = [x for d in ("keep", "copy") for x in ("-v", f"{W}/disk-{t['k']}-{d}:/{d}")]
     td = w["tds"][t["td"]]
     size = ["--cpus", str(int(td["cpu"]) / 1024), "--memory", f"{td['memory']}m", "--memory-swap", f"{td['memory']}m"]
-    r = subprocess.run(["docker", "run", "-d", "--name", tid, "--network", "host", "--read-only", *drop, *size, "--env-file", str(f), "--tmpfs", "/data:mode=0755", "--tmpfs", "/run/sup:mode=0755", "--tmpfs", "/tmp:mode=0755", *disk,
-                        os.environ.get("STANDIN_IMAGE_OF", box["image"])], capture_output=True, text=True)
+    r = subprocess.run(["docker", "run", "-d", "--name", tid, "--network", f"container:net-{t['k']}", "--read-only", *drop, *size, "--env-file", str(f), "--tmpfs", "/data:mode=0755", "--tmpfs", "/run/sup:mode=0755", "--tmpfs", "/tmp:mode=0755", *disk,
+                        json.loads(os.environ.get("STANDIN_IMAGES", "{}")).get(box["image"].rsplit("@", 1)[1], box["image"])], capture_output=True, text=True)
     f.unlink()
     if r.returncode:
         broken(f"docker run {tid}: {r.stderr[-300:]}")
@@ -90,7 +92,10 @@ def turn(w):
                 if s["failed"] >= 2:
                     s["td"], s["failed"] = s["good"], 0
                 continue
-            if live and mac_runs(IDX[k]):
+            unread = [e["valueFrom"] for e in w["tds"][s["td"]]["containerDefinitions"][0].get("secrets") or [] if k == MAIN and e["valueFrom"] not in w["policy"]["Statement"][0]["Resource"]]
+            if unread:  # ECS can not start a task whose key its role may not read
+                broken(f"a start without the right to read {unread}")
+            if live and k in IDX and mac_runs(IDX[k]):
                 broken(f"seat {k} starts to sign while the Mac's robot {IDX[k]} runs")
             tid = f"t{len(w['tasks']):03d}{k}"
             w["tasks"][tid] = {"k": k, "td": s["td"], "status": "RUNNING", "at": time.time(), "looks": 0}
@@ -111,6 +116,13 @@ def log_of(w, tid, since):
         r = subprocess.run(["docker", "logs", *(["--since", str(since)] if since else []), tid], capture_output=True, text=True)
         return (r.stdout + r.stderr).splitlines()
     t = w["tasks"][tid]
+    if t["k"] == MAIN:
+        e = env(w, t["td"])
+        out = [f'{{"keeper":"saver","mode":"{"live" if e["LIVE"] == "on" else "dry"}"}}', '{"keeper":"outsider","code":0}', "lean indexer on http://127.0.0.1:8791"]
+        if e.get("HELPER") == "on":
+            sees = 0 if os.environ.get("FAKE_BLIND") else 6
+            out.append(f'{{"keeper":"helper","mode":"{"live" if e["HELPER_LIVE"] == "on" and e["LIVE"] == "on" else "dry"}","markets":{sees}}}')
+        return out
     e, n = env(w, t["td"]), IDX[t["k"]]
     live = e["LIVE"] == "on"
     t["said"] = t.get("said", 0) + 1
@@ -148,7 +160,8 @@ def aws(a):
             for key in ("taskDefinitionArn", "revision", "status", "requiresAttributes", "compatibilities", "registeredAt", "registeredBy"):
                 assert key not in td, f"ECS refuses {key}"
             assert {k: v for k, v in td.items() if k != "containerDefinitions"} == {k: v for k, v in old[-1].items() if k in td and k != "containerDefinitions"}, "something else changed"
-            assert td["containerDefinitions"][0].get("secrets") == old[-1]["containerDefinitions"][0].get("secrets"), "the secrets changed"
+            had, has = ({e["name"]: e["valueFrom"] for e in x["containerDefinitions"][0].get("secrets") or []} for x in (old[-1], td))
+            assert {n: v for n, v in has.items() if n != "HELPER_KEYPAIR"} == {n: v for n, v in had.items() if n != "HELPER_KEYPAIR"}, "the secrets changed"
             arn = f"arn:aws:ecs:eu-west-2:0:task-definition/{td['family']}:{len(old) + 1}"
             w["tds"][arn] = {**td, "taskDefinitionArn": arn, "revision": len(old) + 1, "status": "ACTIVE", "registeredAt": 1, "compatibilities": ["EC2", "FARGATE"], "requiresAttributes": []}
             out = {"taskDefinition": w["tds"][arn]}
@@ -162,6 +175,15 @@ def aws(a):
         elif a[:2] == ["ecs", "describe-tasks"]:
             ids = [x.rsplit("/", 1)[1] for x in a[a.index("--tasks") + 1:] if x.startswith("arn:task/")]
             out = {"tasks": [{"taskArn": f"arn:task/{i}", "taskDefinitionArn": w["tasks"][i]["td"], "lastStatus": w["tasks"][i]["status"]} for i in ids]}
+        elif a[:2] == ["ssm", "describe-parameters"]:
+            name = opt("--parameter-filters").split("Values=")[1]
+            out = [name] if name in w["parameters"] else []
+        elif a[:2] == ["iam", "get-role-policy"]:
+            out = {"PolicyDocument": w["policy"]}
+        elif a[:2] == ["iam", "put-role-policy"]:
+            assert (opt("--role-name"), opt("--policy-name")) == ("percolator-devnet-one-exec", "own-parameters-and-logs")
+            w["policy"] = json.loads(opt("--policy-document"))
+            out = ""
         elif a[:2] == ["logs", "filter-log-events"]:
             since = opt("--start-time")
             out = log_of(w, opt("--log-stream-names").rsplit("/", 1)[1], int(since) // 1000 if since else None)

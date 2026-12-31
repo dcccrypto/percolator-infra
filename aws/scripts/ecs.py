@@ -9,6 +9,12 @@ which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). 
   ecs.py robot-live a|b         the Mac's robot stops, then the seat's robot signs with that key. If it does not post, all goes back by itself
   ecs.py robot-back a|b         the seat's robot stops signing, then the Mac's starts. Works from every state
   ecs.py stop | start           the emergency stop of both seats, and back as they were. The Mac's own: live-test-1225/scripts/stop-all.sh
+  ecs.py main-image sha256:..   the main task (saver, outsider, indexer, limit store) to that image; its indexer has to be the one of today
+  ecs.py helper-allow           the main task's start role may read the parameter helper-keypair (one line more in its one policy, nothing else)
+  ecs.py helper-on PUBKEY       a helper beside the Mac's, DRY, with its own new key (parameter helper-keypair)
+  ecs.py helper-live            that helper signs
+  ecs.py helper-back            no helper on AWS, from every state
+                                main-image and each helper step start the main task anew: about 5 minutes without its indexer and limit store
 
 One key never signs in two places: a key moves only when the side that had it is seen stopped. ECS starts a seat's new task after the old one is gone
 (maximumPercent 100). A task that fails to start is replaced by the last good one, so the settings that a seat falls back to are the dry ones.
@@ -56,13 +62,19 @@ def env_of(td):
     return {e["name"]: e["value"] for e in td["containerDefinitions"][0].get("environment") or []}
 
 
-def changed(td, image=None, env=None):
-    """that definition with another image and other settings, registered. -> its arn (the same one when nothing differs)"""
+def secrets_of(td):
+    return {e["name"]: e["valueFrom"] for e in td["containerDefinitions"][0].get("secrets") or []}
+
+
+def changed(td, image=None, env=None, secrets=None):
+    """that definition with another image, other settings and other secrets (None = without it), registered. -> its arn (the same one when nothing differs)"""
     new = json.loads(json.dumps({x: td[x] for x in TAKES if td.get(x) not in (None, [], "")}))
     box = new["containerDefinitions"][0]
     box["image"] = image or box["image"]
-    box["environment"] = [{"name": n, "value": v} for n, v in sorted({**env_of(td), **(env or {})}.items())]
-    if (box["image"], env_of(new)) == (td["containerDefinitions"][0]["image"], env_of(td)):
+    box["environment"] = [{"name": n, "value": v} for n, v in sorted({**env_of(td), **(env or {})}.items()) if v is not None]
+    if secrets:
+        box["secrets"] = [{"name": n, "valueFrom": v} for n, v in sorted({**secrets_of(td), **secrets}.items()) if v is not None]
+    if (box["image"], env_of(new), secrets_of(new)) == (td["containerDefinitions"][0]["image"], env_of(td), secrets_of(td)):
         return td["taskDefinitionArn"]
     with tempfile.NamedTemporaryFile("w", suffix=".json") as f:  # addresses of secrets, never their values
         json.dump(new, f)
@@ -381,6 +393,118 @@ def robot_back(k):
     say(f"DONE robot-back {k}: key {n} posts from the Mac, seat {k} is dry")
 
 
+# ---- the main keeper: a second helper, in the main task (infra#69) ----------------------------------------------------------------------------
+HELPER = {"HELPER": "on", "HELPER_NODES": "https://api.devnet.solana.com", "HELPER_RPC_PER_MIN": "120"}
+ROLE, POLICY = f"{S.CLUSTER}-one-exec", "own-parameters-and-logs"
+
+
+def main_task():
+    """the main task's definition, the task being up"""
+    s = service(None)
+    if s["desiredCount"] != 1:
+        raise Refused("the main task is down")
+    return definition(s["taskDefinition"])
+
+
+def main_deploy(td, need, **what):
+    arn = changed(td, **what)
+    if arn == td["taskDefinitionArn"]:
+        return say("the main task is so already")
+    remember("main", td["taskDefinitionArn"])
+    try:
+        deploy(None, arn, 1)
+        S.check(None, S.INDEXER_UP + need, {"image": what.get("image") or td["containerDefinitions"][0]["image"], "env": {n: v for n, v in (what.get("env") or {}).items() if v is not None}})
+    except Failed as e:
+        say(f"NOT GOOD: {e}\nback to {short(td['taskDefinitionArn'])}")
+        deploy(None, td["taskDefinitionArn"], 1)
+        S.check(None, S.INDEXER_UP, {})
+        raise Failed("the main task runs as before again")
+
+
+def helper_arn(td):
+    return secrets_of(td)["KEEPER_KEYPAIR"].rsplit("/", 1)[0] + "/helper-keypair"
+
+
+def role_policy():
+    return json.loads(S.run(S.AWSCLI + ["iam", "get-role-policy", "--role-name", ROLE, "--policy-name", POLICY, "--output", "json"]))["PolicyDocument"]
+
+
+def readable(doc):
+    rows = [x for x in doc["Statement"] if x["Action"] in ("ssm:GetParameters", ["ssm:GetParameters"]) and x["Effect"] == "Allow"]
+    if len(rows) != 1:
+        raise Refused(f"the policy {POLICY} of {ROLE} is not the one of main.tf")
+    if isinstance(rows[0]["Resource"], str):
+        rows[0]["Resource"] = [rows[0]["Resource"]]
+    return rows[0]["Resource"]
+
+
+def helper_allow():
+    arn, doc = helper_arn(main_task()), role_policy()
+    had = readable(doc)
+    if arn in had:
+        return say("the role may read it already")
+    had.append(arn)
+    had.sort()
+    S.run(S.AWSCLI + ["iam", "put-role-policy", "--role-name", ROLE, "--policy-name", POLICY, "--policy-document", json.dumps(doc)])
+    if arn not in readable(role_policy()):
+        raise Failed("the policy does not show the new parameter")
+    say(f"DONE helper-allow: {ROLE} may read helper-keypair too")
+
+
+def helper_on(pubkey):
+    td = main_task()
+    e = env_of(td)
+    if not re.fullmatch(r"[1-9A-HJ-NP-Za-km-z]{32,44}", pubkey):
+        raise Refused("give the helper's PUBLIC address")
+    if e.get("HELPER") == "on" and e.get("HELPER_PUBKEY") != pubkey:
+        raise Refused("another helper is there: helper-back first")
+    if e.get("HELPER_LIVE") == "on":
+        return say("the helper signs already")
+    taken = set(re.split(r"[,=]", ",".join(v for n, v in e.items() if n.endswith(("KEYS", "PUBKEY", "PUBKEYS")) and n != "HELPER_PUBKEY")))
+    if pubkey in taken and e.get("HELPER") != "on":
+        raise Refused("another process signs with that key, or it is on the list of keys that never go to AWS: make a new one")
+    if e.get("KEEPER") != "saver" or "SAVER_RPC_URL" not in secrets_of(td):
+        raise Refused("the main task has no saver with a paid node: the helper would see nothing")
+    arn = helper_arn(td)
+    name = arn.split(":parameter", 1)[1]
+    if name not in json.loads(S.run(S.AWSCLI + ["ssm", "describe-parameters", "--region", S.REGION, "--parameter-filters", f"Key=Name,Values={name}", "--query", "Parameters[].Name", "--output", "json"]) or "[]"):
+        raise Refused(f"there is no parameter {name}: with its setting the whole task would not start, the indexer neither")
+    if arn not in readable(role_policy()):
+        raise Refused("the start role may not read the helper's key: helper-allow first")
+    keys = ",".join([x for x in e.get("KEEPER_KEYS", "").split(",") if x and x != pubkey] + [pubkey])
+    main_deploy(td, [r'"keeper":"helper","mode":"dry",[^\n]*"markets":[1-9]'], env={**HELPER, "HELPER_LIVE": "off", "HELPER_PUBKEY": pubkey, "KEEPER_KEYS": keys}, secrets={"HELPER_KEYPAIR": arn})
+    say("DONE helper-on: dry, and it sees markets. Leave it 30 minutes, then helper-live")
+
+
+def helper_live():
+    td = main_task()
+    if env_of(td).get("HELPER") != "on":
+        raise Refused("there is no helper yet: helper-on first")
+    if env_of(td).get("LIVE") != "on":
+        raise Refused("no keeper of the main task signs")
+    main_deploy(td, [r'"keeper":"helper","mode":"live"'], env={"HELPER_LIVE": "on"})
+    say("DONE helper-live. The Mac's helper goes on beside it: two do no harm, each with its own key")
+
+
+def helper_back():
+    td = main_task()
+    e = env_of(td)
+    keys = ",".join(x for x in e.get("KEEPER_KEYS", "").split(",") if x != e.get("HELPER_PUBKEY"))
+    main_deploy(td, [], env={**dict.fromkeys([*HELPER, "HELPER_LIVE", "HELPER_PUBKEY"]), "KEEPER_KEYS": keys}, secrets={"HELPER_KEYPAIR": None})
+    say("DONE helper-back: no helper on AWS")
+
+
+def main_image(digest):
+    if not S.DIGEST.fullmatch(digest):
+        raise Refused("give the image digest: sha256:<64 hex>")
+    td = main_task()
+    old, new = (labels(x) for x in (td["containerDefinitions"][0]["image"].rsplit("@", 1)[1], digest))
+    if not new.get("perc.indexer.sha") or new["perc.indexer.sha"] != old.get("perc.indexer.sha"):
+        raise Refused("the image has another indexer: that needs its own copy of the database (RUNBOOK.md, indexer-new)")
+    main_deploy(td, [], image=S.IMAGE + digest)
+    say("DONE main-image")
+
+
 def stop():
     """both seats down at once, whatever they do: nothing of them signs any more. The Mac's jobs are not touched"""
     for k in SEAT_IDX:
@@ -434,6 +558,16 @@ def main(argv):
             say(f"GOOD: seat {args[0]}'s robot may take over: {len(r['held'])} places as on the Mac, {r['good']} good looks, the two others post")
         elif name == "feed":
             feed(args[0] if args else "")
+        elif name == "main-image":
+            main_image(args[0] if args else "")
+        elif name == "helper-allow":
+            helper_allow()
+        elif name == "helper-on":
+            helper_on(args[0] if args else "")
+        elif name == "helper-live":
+            helper_live()
+        elif name == "helper-back":
+            helper_back()
         elif name == "stop":
             stop()
         elif name == "start":
