@@ -128,11 +128,17 @@ try:
     sh("docker", "rm", holder)
     sh("sudo", "chmod", "-R", "a+rwX", str(bucket))  # here the bucket is a folder of the task's own user
     sh(str(m.w / "litestream"), "restore", "-o", str(m.w / "filled.sqlite"), f"file://{bucket}/filler.sqlite")
+    said = sh(str(m.w / "litestream"), "version").strip()  # the container image of litestream spells it v0.5.21, the release that an operator runs 0.5.21
+    assert said.removeprefix("v") == "0.5.21", f"the image's litestream says {said!r}, seed-indexer.py wants 0.5.21"
+    say(f"the image's litestream says {said}")
+    tool = m.w / "litestream-as-released"
+    tool.write_text(f'#!/bin/sh\n[ "$1" = version ] && {{ echo 0.5.21; exit 0; }}\nexec "{m.w}/litestream" "$@"\n')
+    tool.chmod(0o755)
     (m.root / "aws/devnet").mkdir(parents=True, exist_ok=True)
     (m.root / "aws/devnet/devnet.tfvars").write_text(f'indexer_copy = "{OLD_COPY}"\n')
     shutil.copy(ROOT / "aws/scripts/seed-indexer.py", m.root / "aws/scripts/seed-indexer.py")
     say(sh(sys.executable, str(m.root / "aws/scripts/seed-indexer.py"), NEW_COPY, str(m.w / "filled.sqlite"),
-           env={**m.env, "SEED_REPLICA": f"file://{bucket}", "SEED_LITESTREAM": str(m.w / "litestream")}).strip())
+           env={**m.env, "SEED_REPLICA": f"file://{bucket}", "SEED_LITESTREAM": str(tool)}).strip())
     sh("sudo", "chown", "-R", "10004:10004", str(bucket))
 
     step("indexer-new", E.NEW, NEW_COPY)
