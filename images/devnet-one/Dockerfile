@@ -16,7 +16,7 @@ COPY indexer/vendor ./vendor
 # all dependencies: the service runs through tsx, as on the Mac
 RUN pnpm install --frozen-lockfile
 
-# the price server and the shim, each as one file (the shim is bundled from beside the server, for its ws and bs58)
+# the price server and its relay (orders-relay with posts.mjs, of the same commit), each as one file. Its process is still called shim
 FROM node:25.6.1-slim@sha256:34d76bac75fba8eea764d3b79b05be7a77fa0651d7b956b011b4a55837fdbc02 AS orders
 WORKDIR /src
 COPY lean/package.json lean/package-lock.json ./
@@ -24,7 +24,8 @@ RUN npm ci --ignore-scripts
 COPY lean/client ./client
 COPY lean/core2 ./core2
 COPY lean/orders-server ./orders-server
-RUN for f in server.ts:orders-server.mjs shim.mjs:shim.mjs; do node_modules/.bin/esbuild "orders-server/${f%:*}" --bundle --platform=node --format=esm --log-level=warning \
+COPY lean/orders-relay ./orders-relay
+RUN for f in orders-server/server.ts:orders-server.mjs orders-relay/relay.mjs:shim.mjs; do node_modules/.bin/esbuild "${f%:*}" --bundle --platform=node --format=esm --log-level=warning \
       --outfile="/out/${f#*:}" --banner:js='import { createRequire } from "node:module"; const require = createRequire(import.meta.url);' || exit 1; done
 
 FROM litestream/litestream:0.5.21@sha256:6b1f965e3f8d6bc6b8b6664f956526b340e10b5f7ae04dc2b51c9cbce097d1a1 AS litestream
