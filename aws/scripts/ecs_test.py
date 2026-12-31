@@ -9,7 +9,7 @@ IMG = "ghcr.io/dcccrypto/percolator-devnet-one@"
 OLD, NEW = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 SAVER, MACS, DENIED, HELPER = "S" * 44, "M" * 44, "D" * 44, "H" * 44
 ROBOT = "b42b8a4c779bfb2c6e20b925165073e8e8291f6b"
-SERVERS = "cb458254dca10c559c791ea0a97bdb0b1ae3934f"
+SERVERS = "db2877d567a07184696929c1bbbd5250199a4718"
 
 
 class Web(BaseHTTPRequestHandler):

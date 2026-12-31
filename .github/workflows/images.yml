@@ -21,7 +21,7 @@ env:
   # 30 Dec. Its orders feed is #655 (PASS 8.0) with #654's repairs of the files that both use
   PRICE_SHA: b42b8a4c779bfb2c6e20b925165073e8e8291f6b
   # price server of the price seats and its relay: percolator-lean#136 on #135 (aws/scripts/ecs.py SERVERS names it too)
-  ORDERS_SHA: cb458254dca10c559c791ea0a97bdb0b1ae3934f
+  ORDERS_SHA: db2877d567a07184696929c1bbbd5250199a4718
 # A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.
 concurrency:
   group: images-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
