@@ -32,7 +32,7 @@ So 0.25 vCPU does not carry 8 orders a second: with the robot about 0.20 is left
 
 ## When EC2 answers again
 tofu's state still names the old task definitions. **Before any other `step.py` or `apply`:**
-1. `ecs.py look`; write what runs into `devnet.tfvars` (image and CPU of each seat, `live` of each seat, main image, `helper`, `helper_pubkey`, `helper_live`) by PR. `helper*` exist in tofu only once #69 is merged.
+1. `ecs.py look`; write what runs into `devnet.tfvars` (image and CPU of each seat, `live` and `orders_live` of each seat: its default is false, and an apply without it makes both AWS order servers dry while the Mac's are off, so nothing is filled, main image, `helper`, `helper_pubkey`, `helper_live`) by PR. `helper*` exist in tofu only once #69 is merged.
 2. `tofu plan`, nothing else. Expected: new task definitions for the services that were changed here, and the role policy, all with the content that already runs. If a setting differs from what runs, correct the file first.
 3. Applying that starts each changed task once more: one seat at a time, a price key is away for the length of a restart, the main task for about 5 minutes. A seat must not be applied with `live = false` while its robot is off on the Mac.
 Not tried: no plan has been possible since the first of these steps.

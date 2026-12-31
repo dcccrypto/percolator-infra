@@ -334,9 +334,27 @@ class Move(unittest.TestCase):
         for k, want in (("b", ["mac", "aws", "mac"]), ("a", ["mac", "mac", "mac"])):
             code, out = self.step("servers-back", k)
             self.assertEqual((code, self.servers(), self.seat(k)["LIVE"], self.seat(k)["desired"]), (0, (want, [2, 2, 2]), "on", 1), out)
+        self.assertFalse((self.w / "dry-behind-its-name").exists(), "a seat that fills nothing ran while the name still led to it")
         self.assertTrue(self.mac("servers-watch", "livetest-"))
         self.assertEqual([json.loads((self.w / f"home/leanmig/lanes/live-test-1225/svc/run/orders-extra.{n}.json").read_text()) for n in range(3)], [{"via": "x"}] * 3)
         self.assertEqual(self.step("servers-back", "a")[0], 0, "again is no harm")
+
+    def test_the_macs_servers_restart_one_after_the_other(self):
+        self.env["FAKE_SLOW_END"] = "1"
+        self.robots_away("a", "b")
+        for args in (("servers-live", "a"), ("servers-live", "b"), ("servers-back", "b"), ("servers-back", "a")):  # step() looks into "broken"
+            code, out = self.step(*args)
+            self.assertEqual(code, 0, out)
+
+    def test_the_robot_goes_on_when_the_macs_server_does_not_come(self):
+        self.robots_away("a")
+        self.assertEqual(self.step("servers-live", "a")[0], 0)
+        (self.w / "refuse-com.percolator.livetest-orders1").write_text("999")
+        code, out = self.step("servers-back", "a")
+        self.assertEqual((code, self.seat("a")["ORDERS"], self.seat("a")["LIVE"], self.seat("a")["desired"]), (3, "dry", "on", 1), out)
+        (self.w / "refuse-com.percolator.livetest-orders1").unlink()
+        code, out = self.step("servers-back", "a")
+        self.assertEqual((code, self.servers()), (0, (["mac"] * 3, [2, 2, 2])), out)
 
     def test_a_server_is_refused_and_nothing_changed(self):
         self.prepared()
