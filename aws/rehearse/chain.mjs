@@ -1,7 +1,7 @@
 // A copy of our devnet stack for the rehearsal of the robots' move: chain.mjs OUT. The real price program and all its feeds run in LiteSVM, with
 // three throwaway keys in the price set, so a robot's post is a real transaction that the real program takes or refuses, and nothing reaches devnet.
 // What nobody changes here (markets, relays, launch records, the feed log) is read through from devnet and kept. Clock and slots go on as real ones.
-//   18898  the paid node            18897  the free node as AWS sees it: every list is refused (429)
+//   18898  the paid node            18897  the free node as AWS sees it: every list is refused (429), from /refuse on
 //   18901-18903  the three providers of the tokens' pools: one free mainnet node, read through and kept for 4 s (so they always agree: whether
 //                providers differ is not rehearsed here)
 //   18899  GET /posts: per key, how many posts landed or failed and when
@@ -109,7 +109,8 @@ function serve(port, get) {
   s.on("upgrade", (q, socket) => takeWs(q, socket, slot)); s.listen(port, "0.0.0.0"); return s;
 }
 const no = () => { throw Object.assign(new Error("Too many requests for a specific RPC call"), { code: 429 }); };
-serve(18898, answer); serve(18897, (x, p) => (x === "getProgramAccounts" ? no() : answer(x, p)));
+let lists = true; // GET :18899/refuse ends it
+serve(18898, answer); serve(18897, (x, p) => (x === "getProgramAccounts" && !lists ? no() : answer(x, p)));
 for (const port of [18901, 18902, 18903]) serve(port, (x, p) => keep(`m${x}${JSON.stringify(p)}`, x === "getSlot" ? 1_000 : 4_000, () => up(MAINNET, x, p, 2)));
-createServer((q, r) => r.end(JSON.stringify({ posts, said, feeds: feeds.length, keys: keys.map((k) => k.pub) }))).listen(18899, "0.0.0.0");
+createServer((q, r) => { if (q.url === "/refuse") lists = false; r.end(JSON.stringify({ posts, said, feeds: feeds.length, lists, keys: keys.map((k) => k.pub) })); }).listen(18899, "0.0.0.0");
 console.log(`chain copy: slot ${slot0}, ${feeds.length} accounts of the price program, program ${elf.length} bytes`);

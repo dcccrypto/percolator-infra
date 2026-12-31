@@ -25,8 +25,8 @@ def say(text):
     print(f"[{time.time() - began:5.0f}s] {text}", flush=True)
 
 
-def chain():
-    return json.load(urllib.request.urlopen("http://127.0.0.1:18899/", timeout=10))
+def chain(path=""):
+    return json.load(urllib.request.urlopen(f"http://127.0.0.1:18899/{path}", timeout=10))
 
 
 tfvars = (ROOT / "aws/devnet/devnet.tfvars").read_text()
@@ -108,6 +108,7 @@ try:
     w = json.loads((m.w / "ecs.json").read_text())
     w["tasks"] = {}
     del w["services"]["e"]  # the main task is not in this rehearsal
+    w["services"]["b"]["desired"] = 0  # it starts second
     for i, k in ((1, "a"), (2, "b")):
         (m.w / f"secrets/seat-{k}-keypair").write_text(keys[i]["text"])
         box = w["tds"][w["services"][k]["td"]]["containerDefinitions"][0]
@@ -133,11 +134,21 @@ try:
     more = "hosts/manifest/devnet2/stack-manifest.earlier.public.json"
     (m.root / more).write_text((ROOT / more).read_text())
 
-    say("the seats as they are today: the old image, dry")
+    say("the seats as they may be today, the old image, dry. a: its robot has a list on its disk")
     sh("docker", "pull", "-q", E.IMG + old)
     tick()
-    until("the old robots write their lists", lambda: all(subprocess.run(["sudo", "test", "-s", f"{m.w}/disk-{k}-keep/user-feeds.json"]).returncode == 0 for k in "ab"), 6)
-    time.sleep(60)
+    has = lambda k: subprocess.run(["sudo", "test", "-s", f"{m.w}/disk-{k}-keep/user-feeds.json"]).returncode == 0
+    until("the old robot of a writes its list", lambda: has("a"), 6)
+    assert chain("refuse")["lists"] is False
+    say("b: an empty disk, and the free node refuses lists as it does to AWS: the old robot can not start")
+    w = json.loads((m.w / "ecs.json").read_text())
+    w["services"]["b"]["desired"] = 1
+    (m.w / "ecs.json").write_text(json.dumps(w))
+    tick()
+    until("the old robot of b fails", lambda: "PFP STOP" in logs("b"), 4)
+    assert not has("b")
+    for k in "ab":  # settled, as ecs.py wants to find them
+        tick()
 
     step("robot-image", E.NEW)
     new = time.time()
