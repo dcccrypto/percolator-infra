@@ -131,8 +131,8 @@ try:
     (m.w / "ecs.json").write_text(json.dumps(w))
     m.env |= {"STANDIN_DOCKER": "1", "STANDIN_IMAGES": json.dumps({E.NEW: NEW_IMAGE}), "STEP_WAIT": "1"}
     E.Web.robot = json.loads(sh("docker", "image", "inspect", NEW_IMAGE))[0]["Config"]["Labels"]["perc.price.sha"]
-    more = "hosts/manifest/devnet2/stack-manifest.earlier.public.json"
-    (m.root / more).write_text((ROOT / more).read_text())
+    for f in E.FILES:
+        (m.root / f).write_text((ROOT / f).read_text())
 
     say("the seats as they may be today, the old image, dry. a: its robot has a list on its disk")
     sh("docker", "pull", "-q", E.IMG + old)
