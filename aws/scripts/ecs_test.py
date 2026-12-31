@@ -1,16 +1,19 @@
 """ecs.py, whole steps against standin_ecs.py. After each: did two sides ever sign with one key?"""
-import json, os, pathlib, plistlib, shutil, signal, subprocess, sys, tempfile, threading, unittest
+import base64, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
+os.environ.setdefault("WORLD", "/nowhere")
+import standin_ecs as standin  # noqa: E402 - its status pages of the order servers
 IMG = "ghcr.io/dcccrypto/percolator-devnet-one@"
 OLD, NEW = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 SAVER, MACS, DENIED, HELPER = "S" * 44, "M" * 44, "D" * 44, "H" * 44
 ROBOT = "b42b8a4c779bfb2c6e20b925165073e8e8291f6b"
+SERVERS = "07edaecd80fc79bfd052149d4ca4baf99ef9d041"
 
 
 class Web(BaseHTTPRequestHandler):
-    fresh, robot, indexer = 10, ROBOT, "1" * 40
+    fresh, robot, indexer, servers = 10, ROBOT, "1" * 40, SERVERS
 
     def log_message(self, *a):
         pass
@@ -24,7 +27,23 @@ class Web(BaseHTTPRequestHandler):
         elif "/manifests/" in p:
             x = {"config": {"digest": "sha256:c" + p[-1]}}
         elif "/blobs/" in p:
-            x = {"config": {"Labels": {"perc.price.sha": Web.robot if p.endswith("2") else "a88337c9" + "0" * 32, "perc.indexer.sha": "1" * 40 if p.endswith("2") else Web.indexer}}}
+            x = {"config": {"Labels": {"perc.orders.sha": Web.servers, "perc.price.sha": Web.robot if p.endswith("2") else "a88337c9" + "0" * 32, "perc.indexer.sha": "1" * 40 if p.endswith("2") else Web.indexer}}}
+        elif p.startswith("/mac/"):
+            x = standin.server_page(int(p.rsplit("/", 1)[1]) - 24851, False)
+        elif p.startswith("/public/"):
+            x = standin.server_page(int(p.rsplit("/", 1)[1]) - 1, True)
+        elif "/dns_records?" in p:
+            x = {"result": [{"id": re.search(r"devnet-price-(\d)", p)[1]}]}
+        elif p.startswith("/cf/zones?"):
+            x = {"result": [{"id": "zone"}]}
+        self.answer(x)
+
+    def do_PATCH(self):
+        to = json.loads(self.rfile.read(int(self.headers["content-length"])))["content"]
+        (standin.W / f"dns-{self.path.rsplit('/', 1)[1]}").write_text(to)
+        self.answer({"result": {}})
+
+    def answer(self, x):
         body = json.dumps(x).encode()
         self.send_response(200 if x else 404)
         self.send_header("content-length", str(len(body)))
@@ -36,9 +55,9 @@ class Move(unittest.TestCase):
     limit = 180  # seconds a step may take; the rehearsal with real containers gives more
 
     def setUp(self):
-        self.w = pathlib.Path(tempfile.mkdtemp())
+        self.w = standin.W = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(self.clean)
-        Web.fresh, Web.robot, Web.indexer = 10, ROBOT, "1" * 40
+        Web.fresh, Web.robot, Web.indexer, Web.servers = 10, ROBOT, "1" * 40, SERVERS
         server = ThreadingHTTPServer(("127.0.0.1", 0), Web)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
@@ -56,14 +75,15 @@ class Move(unittest.TestCase):
         for d in (self.agents, self.run_dir, robots):
             d.mkdir(parents=True)
         (robots / "HEAD").write_text(ROBOT + "\n")
-        self.env = {**os.environ, "WORLD": str(self.w), "STEP_HOME": str(home), "STEP_WAIT": "0.02", "STEP_REGISTRY": base, "ECS_FEED": base + "/feed", "PYTHONDONTWRITEBYTECODE": "1",
+        self.env = {**os.environ, "WORLD": str(self.w), "STEP_HOME": str(home), "STEP_WAIT": "0.02", "STEP_REGISTRY": base, "ECS_FEED": base + "/feed", "PYTHONDONTWRITEBYTECODE": "1", "STEP_CF": base + "/cf", "STEP_PUBLIC": base + "/public/{n}", "STEP_MAC": base + "/mac/{port}",
                     "STEP_AWSCLI": f"{sys.executable} {HERE}/standin_ecs.py aws", "STEP_LAUNCHCTL": f"{sys.executable} {HERE}/standin_ecs.py launchctl"}
         tds, services, tasks = {}, {}, {}
         for i, k in enumerate("ab"):
             arn = f"arn:aws:ecs:eu-west-2:0:task-definition/percolator-devnet-seat-{k}:1"
             tds[arn] = {"taskDefinitionArn": arn, "revision": 1, "status": "ACTIVE", "registeredAt": 1, "compatibilities": ["FARGATE"], "requiresAttributes": [], "family": f"percolator-devnet-seat-{k}", "executionRoleArn": f"role-{k}", "networkMode": "awsvpc",
                         "cpu": "256", "memory": "2048", "requiresCompatibilities": ["FARGATE"], "placementConstraints": [], "volumes": [{"name": "keep", "efsVolumeConfiguration": {"fileSystemId": f"fs-{k}"}}], "runtimePlatform": {"cpuArchitecture": "ARM64"},
-                        "containerDefinitions": [{"name": "seat", "image": IMG + OLD, "environment": [{"name": "LIVE", "value": "off"}, {"name": "ORDERS", "value": "dry"}, {"name": "SEAT_IDX", "value": str(i + 1)}], "secrets": [{"name": "PUSHFEED_KEYPAIR", "valueFrom": f"arn:aws:ssm:x/seat-{k}-keypair"}]}]}
+                        "containerDefinitions": [{"name": "seat", "image": IMG + OLD, "environment": [{"name": "LIVE", "value": "off"}, {"name": "ORDERS", "value": "dry"}, {"name": "SEAT_IDX", "value": str(i + 1)}, {"name": "ORDERS_PEERS", "value": ",".join(f"wss://devnet-price-{n}.percolator.trade" for n in (1, 2, 3))}],
+                                                  "secrets": [{"name": "TUNNEL_TOKEN", "valueFrom": f"arn:aws:ssm:x/seat-{k}-tunnel-token"}, {"name": "PUSHFEED_KEYPAIR", "valueFrom": f"arn:aws:ssm:x/seat-{k}-keypair"}]}]}
             services[k] = {"td": arn, "good": arn, "desired": 1, "state": "COMPLETED"}
             tasks[f"t00{i}{k}"] = {"k": k, "td": arn, "status": "RUNNING", "at": 0, "looks": 9}
         arn, par = "arn:aws:ecs:eu-west-2:0:task-definition/percolator-devnet-one:1", "arn:aws:ssm:eu-west-2:0:parameter/percolator-devnet/"
@@ -74,7 +94,15 @@ class Move(unittest.TestCase):
         tasks["t002e"] = {"k": "e", "td": arn, "status": "RUNNING", "at": 0, "looks": 9}
         policy = {"Version": "2012-10-17", "Statement": [{"Effect": "Allow", "Action": ["ssm:GetParameters"], "Resource": [par + "keeper-keypair", par + "saver-rpc-url"]}, {"Effect": "Allow", "Action": ["logs:PutLogEvents"], "Resource": ["logs"]}]}
         (self.w / "ecs.json").write_text(json.dumps({"tds": tds, "services": services, "tasks": tasks, "policy": policy, "parameters": ["/percolator-devnet/helper-keypair"]}))
-        for name, args in [(f"com.percolator.pushfeed2-p{n}", ["/bin/bash", str(robots / "pusher-run.sh"), str(n)]) for n in range(3)] + [("com.percolator.livetest-feed", ["/bin/bash", "feed.sh"])]:
+        run, tunnels = home / "leanmig/lanes/live-test-1225/svc/run", home / ".config/percolator-cloudflare"
+        run.mkdir(parents=True)
+        tunnels.mkdir(parents=True)
+        for n in range(3):
+            (run / f"orders-bundle.{n}").write_text("orders-server-35.mjs\n")
+            (run / f"orders-extra.{n}.json").write_text('{"via":"x"}')
+        for f, text in (("api.token", "t"), ("devnet-launch-mac.id", "mac"), *((f"aws-price-{n}.token", base64.b64encode(json.dumps({"t": f"aws{n}"}).encode()).decode()) for n in (2, 3))):
+            (tunnels / f).write_text(text)
+        for name, args in [(f"com.percolator.pushfeed2-p{n}", ["/bin/bash", str(robots / "pusher-run.sh"), str(n)]) for n in range(3)] + [("com.percolator.livetest-feed", ["/bin/bash", "feed.sh"]), ("com.percolator.livetest-servers-watch", ["watch"])] + [(f"com.percolator.livetest-orders{n}", ["orders.sh", str(n)]) for n in range(3)]:
             f = self.agents / f"{name}.plist"
             f.write_bytes(plistlib.dumps({"Label": name, "ProgramArguments": args, "EnvironmentVariables": {"PATH": "/bin"}}))
             subprocess.run([sys.executable, str(HERE / "standin_ecs.py"), "launchctl", "bootstrap", "gui/1", str(f)], env=self.env, check=True)
@@ -102,8 +130,12 @@ class Move(unittest.TestCase):
         td = w["tds"][s["td"]]["containerDefinitions"][0]
         return {**{e["name"]: e["value"] for e in td["environment"]}, "image": td["image"], "desired": s["desired"]}
 
-    def mac(self, n):
-        return (self.w / f"job-com.percolator.pushfeed2-p{n}").exists()
+    def mac(self, n, what="pushfeed2-p"):
+        return (self.w / f"job-com.percolator.{what}{n}").exists()
+
+    def servers(self):
+        """where each order server signs, and who hears whom"""
+        return ["mac" if self.mac(n, "livetest-orders") else "aws" if n and self.seat("ab"[n - 1])["ORDERS"] == "live" else "none" for n in range(3)], [(standin.server_page(n, True) or {}).get("peers") for n in range(3)]
 
     def calls(self):
         f = self.w / "calls"
@@ -237,6 +269,100 @@ class Move(unittest.TestCase):
 
     def test_the_way_back_killed_and_then_start(self):
         self.assertEqual(self.cut_everywhere("robot-back", ("robot-live", "a"), start=True), 6)
+
+    def robots_away(self, *seats):
+        self.prepared()
+        for k in seats:
+            code, out = self.step("robot-live", k)
+            self.assertEqual(code, 0, out)
+
+    def test_the_servers_move_and_come_back(self):
+        self.robots_away("a", "b")
+        for k, want in (("a", ["mac", "aws", "mac"]), ("b", ["mac", "aws", "aws"])):
+            code, out = self.step("servers-live", k)
+            self.assertEqual((code, self.servers(), self.seat(k)["LIVE"], self.mac("servers-watch", "livetest-")), (0, (want, [2, 2, 2]), "on", False), out)
+        n = self.calls()
+        self.assertEqual((self.step("servers-live", "a")[0], self.calls()), (0, n), "again is no harm")
+        self.assertEqual((self.step("robot-image", NEW)[0], self.calls()), (2, n), "a new image for a signing server is another step")
+        for k, want in (("b", ["mac", "aws", "mac"]), ("a", ["mac", "mac", "mac"])):
+            code, out = self.step("servers-back", k)
+            self.assertEqual((code, self.servers(), self.seat(k)["LIVE"], self.seat(k)["desired"]), (0, (want, [2, 2, 2]), "on", 1), out)
+        self.assertTrue(self.mac("servers-watch", "livetest-"))
+        self.assertEqual([json.loads((self.w / f"home/leanmig/lanes/live-test-1225/svc/run/orders-extra.{n}.json").read_text()) for n in range(3)], [{"via": "x"}] * 3)
+        self.assertEqual(self.step("servers-back", "a")[0], 0, "again is no harm")
+
+    def test_a_server_is_refused_and_nothing_changed(self):
+        self.prepared()
+        n = self.calls()
+        code, out = self.step("servers-live", "a")
+        self.assertEqual((code, self.calls()), (2, n), "the robot first")
+        self.assertIn("robot-live a", out)
+        self.assertEqual(self.step("robot-live", "a")[0], 0)
+        n, run = self.calls(), self.w / "home/leanmig/lanes/live-test-1225/svc/run"
+        Web.servers = "9" * 40
+        self.assertEqual((self.step("servers-live", "a")[0], self.calls()), (2, n), "other servers in the image")
+        Web.servers = SERVERS
+        self.assertEqual((self.step("servers-live", "a", FAKE_BLIND_SERVER="1")[0], self.calls()), (2, n), "fewer markets than the Mac's")
+        (run / "orders-bundle.2").write_text("orders-server-34.mjs\n")
+        self.assertEqual((self.step("servers-live", "a")[0], self.calls()), (2, n), "a Mac's server that signs nothing with it")
+        (run / "orders-bundle.2").write_text("orders-server-35.mjs\n")
+        subprocess.run([sys.executable, str(HERE / "standin_ecs.py"), "launchctl", "bootout", "gui/1/com.percolator.livetest-orders2"], env=self.env, check=True)
+        code, out = self.step("servers-live", "a")
+        self.assertEqual((code, self.calls(), self.mac(1, "livetest-orders")), (2, n, True), out)
+        self.assertIn("order server 3 does not trade", out)
+
+    def test_a_server_that_does_not_take_over_gives_the_key_back(self):
+        self.robots_away("a")
+        (self.w / "deaf").write_text("")
+        for extra in ({}, {"FAKE_BAD_ORDERS": "1"}):
+            code, out = self.step("servers-live", "a", **extra)
+            self.assertEqual((code, self.servers(), self.seat("a")["ORDERS"], self.seat("a")["LIVE"]), (3, (["mac"] * 3, [2, 2, 2]), "dry", "on"), out)
+            self.assertIn("trades again", out)
+
+    def test_a_server_of_the_mac_that_does_not_end_keeps_its_key(self):
+        self.robots_away("a")
+        code, out = self.step("servers-live", "a", FAKE_ROBOT_STAYS="1")
+        self.assertEqual((code, self.seat("a")["ORDERS"]), (3, "dry"), out)
+
+    def test_the_emergency_stop_with_servers(self):
+        self.robots_away("a")
+        self.assertEqual(self.step("servers-live", "a")[0], 0)
+        self.assertEqual(self.step("stop")[0], 0)
+        for x in (["enable", "gui/1/com.percolator.livetest-orders1"], ["bootstrap", "gui/1", str(self.agents / "com.percolator.livetest-orders1.plist")]):
+            subprocess.run([sys.executable, str(HERE / "standin_ecs.py"), "launchctl", *x], env=self.env, check=True)
+        n = self.calls()
+        self.assertEqual((self.step("start")[0], self.calls()), (2, n), "the Mac's server has the key")
+        code, out = self.step("servers-back", "a")
+        self.assertEqual((code, self.servers(), self.seat("a")["LIVE"], self.seat("a")["desired"]), (0, (["mac"] * 3, [2, 2, 2]), "on", 1), out)
+
+    def server_cuts(self, part, name, *before):
+        """as cut_everywhere, for the servers; part 0 of 2 takes the even places"""
+        self.robots_away("a")
+        for n in range(1 + part, 60, 2):
+            for a in before:
+                code, out = self.step(*a)
+                self.assertEqual(code, 0, out)
+            (self.w / "cut").write_text(str(n))
+            code, out = self.step(name, "a", FAKE_CUT="1")
+            if code == 0:
+                return n
+            self.assertEqual(code, -signal.SIGKILL, out)
+            for _ in range(4):
+                self.step("look")
+            code, out = self.step("servers-back", "a")
+            self.assertEqual((code, self.servers(), self.seat("a")["ORDERS"], self.seat("a")["LIVE"], self.seat("a")["desired"]), (0, (["mac"] * 3, [2, 2, 2]), "dry", "on", 1), f"cut after change {n}\n{out}")
+
+    def test_servers_live_killed_odd(self):
+        self.assertGreaterEqual(self.server_cuts(0, "servers-live"), 7)
+
+    def test_servers_live_killed_even(self):
+        self.assertGreaterEqual(self.server_cuts(1, "servers-live"), 6)
+
+    def test_servers_back_killed_odd(self):
+        self.assertGreaterEqual(self.server_cuts(0, "servers-back", ("servers-live", "a")), 7)
+
+    def test_servers_back_killed_even(self):
+        self.assertGreaterEqual(self.server_cuts(1, "servers-back", ("servers-live", "a")), 6)
 
     def test_start_refuses_while_the_mac_has_the_key(self):
         self.prepared()

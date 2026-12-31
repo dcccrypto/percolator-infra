@@ -20,8 +20,8 @@ env:
   # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#654 (council PASS 8.0), the robot that the Mac runs since
   # 30 Dec. Its orders feed is #655 (PASS 8.0) with #654's repairs of the files that both use
   PRICE_SHA: b42b8a4c779bfb2c6e20b925165073e8e8291f6b
-  # price server of the price seats: percolator-lean#104 (on #103)
-  ORDERS_SHA: 224cc6ac0092c0c9a54e3e55926b71ab6697f090
+  # price server of the price seats and its relay: percolator-lean#136 on #135 (fast read of 31 Dec: nothing serious; aws/scripts/ecs.py SERVERS names it too)
+  ORDERS_SHA: 07edaecd80fc79bfd052149d4ca4baf99ef9d041
 # A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.
 concurrency:
   group: images-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
@@ -120,7 +120,6 @@ jobs:
           # the saver and the price robot run on the launch keeper's installed packages
           for d in src-saver src-price; do cmp src-keeper/pnpm-lock.yaml "$d/pnpm-lock.yaml"; diff -r src-keeper/vendor "$d/vendor"; done
           mkdir -p ctx/gateway ctx/sup && mv src-keeper ctx/keeper && mv src-saver ctx/saver && mv src-price ctx/price && mv src-indexer ctx/indexer && mv src-lean/companions ctx/lean
-          cp images/devnet-one/shim.mjs ctx/lean/orders-server/shim.mjs
           cp images/rpc-gateway/gateway.mjs images/rpc-gateway/gpa-complete.mjs images/rpc-gateway/features.json ctx/gateway/
           cp images/devnet-one/main.mjs images/devnet-one/stack.mjs images/devnet-one/supervisor.mjs images/devnet-one/env-from-file.mjs images/devnet-one/limits.mjs images/devnet-one/quiet.mjs ctx/sup/
           cp images/obs/obs.mjs ctx/
@@ -157,6 +156,25 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with: { name: "rehearsal-robots", path: "${{ runner.temp }}/rehearsal", retention-days: 14 }
+  rehearse-servers:
+    # the same for the order servers, once the robots are there
+    if: github.event_name != 'push'
+    needs: devnet-one
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: image-one-arm64, path: images-in }
+      - name: the move and the way back
+        run: |
+          gunzip -c images-in/one-arm64.tar.gz | docker load && rm -r images-in
+          mkdir "$RUNNER_TEMP/svm" && (cd "$RUNNER_TEMP/svm" && npm init -y > /dev/null && npm i --ignore-scripts --no-audit --no-fund litesvm@1.6.6 > /dev/null)
+          LITESVM_AT="$RUNNER_TEMP/svm/x.js" python3 aws/rehearse/servers.py one:ci "$RUNNER_TEMP/rehearsal"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: "rehearsal-servers", path: "${{ runner.temp }}/rehearsal", retention-days: 14 }
   publish:
     # the only job with a registry token; pushes the artifacts of the jobs above
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

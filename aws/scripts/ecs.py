@@ -8,6 +8,8 @@ which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). 
   ecs.py feed one|all           the Mac's orders feed reads the list of robot 0 alone (needed before a robot leaves the Mac), or of all three as before
   ecs.py robot-live a|b         the Mac's robot stops, then the seat's robot signs with that key. If it does not post, all goes back by itself
   ecs.py robot-back a|b         the seat's robot stops signing, then the Mac's starts. Works from every state
+  ecs.py servers-live a|b       the Mac's order server of that key ends, then the seat's server signs with it, and its public name points to AWS. By itself back on failure
+  ecs.py servers-back a|b       the seat's server stops signing, then the Mac's starts and has its name again. The seat's robot goes on. Works from every state
   ecs.py stop | start           the emergency stop of both seats, and back as they were. The Mac's own: live-test-1225/scripts/stop-all.sh
   ecs.py main-image sha256:..   the main task (saver, outsider, indexer, limit store) to that image; its indexer has to be the one of today
   ecs.py helper-allow           the main task's start role may read the parameter helper-keypair (one line more in its one policy, nothing else)
@@ -41,6 +43,10 @@ TAKES = ("family", "taskRoleArn", "executionRoleArn", "networkMode", "containerD
 
 def label(n):
     return f"com.percolator.pushfeed2-p{n}"
+
+
+def server(n):
+    return f"com.percolator.livetest-orders{n}"
 
 
 # ---- ECS -----------------------------------------------------------------------------------------------------------------------------------
@@ -84,6 +90,10 @@ def changed(td, image=None, env=None, secrets=None):
 
 def deploy(k, arn, count, minutes=12):
     """the service on that definition with so many tasks, and settled; ECS going back to another one is a failure at once"""
+    n, e = SEAT_IDX.get(k), env_of(definition(arn)) if count and k in SEAT_IDX else {}
+    for job, signing in ((label, e.get("LIVE") == "on"), (server, e.get("ORDERS") == "live")):
+        if signing and pids(job(n)):
+            raise Failed(f"seat {k} is NOT started: it would sign with the key of the Mac's {job(n)}, which is loaded")
     S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--task-definition", arn, "--desired-count", str(count))
 
     def probe():
@@ -313,6 +323,9 @@ def look():
     for n in range(3):
         ok, seen = posting(n)
         say(f"key {n}: {'posts' if ok else 'DOES NOT POST'}. {seen}")
+    for n in range(3):
+        ok, seen = trades(n)
+        say(f"order server {n + 1}: {'trades' if ok else 'DOES NOT TRADE'}. {seen}")
     say(f"the Mac's feed reads {'the list of robot 0' if feed_lists() else 'all three lists'}, {feed_state()} markets with a fresh price")
 
 
@@ -391,6 +404,149 @@ def robot_back(k):
     if service(k)["desiredCount"] != 1 or service(k)["taskDefinition"] != dry:
         deploy(k, dry, 1)
     say(f"DONE robot-back {k}: key {n} posts from the Mac, seat {k} is dry")
+
+
+# ---- the order servers -----------------------------------------------------------------------------------------------------------------------
+SERVERS = "07edaecd80fc79bfd052149d4ca4baf99ef9d041"  # percolator-lean: the servers and the relay of the image (ORDERS_SHA in images.yml)
+WITH_THEM = ("orders-server-35.mjs", "orders-server-slim.mjs")  # the Mac's files that sign together with them (lane orders-slim-1230, its mixed rows)
+PEERS = os.environ.get("ECS_PEERS", ",".join(f"wss://devnet-price-{n + 1}.{S.ZONE}" for n in range(3)))
+
+
+def seat_of(n):
+    return next((k for k, i in SEAT_IDX.items() if i == n), None)
+
+
+def trades(n, least=1, sees=1):
+    """does order server n + 1 work, wherever it is: its place in the set, so many markets with a fresh price, a line to the chain, and others that it hears"""
+    aws = seat_of(n) and signs(seat_of(n), "ORDERS", "live")
+    try:
+        x = S.get_json(S.PUBLIC.format(n=n + 1) if aws else S.MAC.format(port=24851 + n))
+        m = x["markets"]
+        fresh = sum(1 for y in m if y.get("priceAgeMs") is not None and y["priceAgeMs"] < 20_000)
+        ok = x["idx"] == n and x["peers"] >= sees and x.get("ws") != "down" and fresh >= least
+        return ok, f"{'AWS' if aws else 'Mac'}: {len(m)} markets, {fresh} with a fresh price, hears {x['peers']} of 2, line {x.get('ws')}"
+    except Exception as e:  # noqa: BLE001 - any failure is "does not work"
+        return False, f"{'AWS' if aws else 'Mac'}: no answer ({type(e).__name__})"
+
+
+def markets_of(n):
+    try:
+        return len(S.get_json(S.MAC.format(port=24851 + n))["markets"])
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def server_ready(k):
+    """why this seat's server may not take over now (Refused). It says one line in 5 minutes"""
+    seen = [m for l in lines(k, 7) or [] if (m := re.search(r"sup: price server slot=\d+ peers=\d+ markets=(\d+) fresh=(\d+) websocket=(\S+)", l))]
+    if not seen:
+        raise Refused(f"seat {k} has not said yet how its order server is: within 5 minutes of its start")
+    have, fresh, line = int(seen[-1][1]), int(seen[-1][2]), seen[-1][3]
+    want = markets_of(SEAT_IDX[k])
+    if not want or have < want or fresh < 0.95 * have or line != "paid":
+        raise Refused(f"seat {k}'s order server has {have} markets, {fresh} with a fresh price, line {line}; the Mac's server {SEAT_IDX[k] + 1} has {want}")
+
+
+def same_servers(k):
+    td = definition(service(k)["taskDefinition"])
+    if labels(td["containerDefinitions"][0]["image"].rsplit("@", 1)[1]).get("perc.orders.sha") != SERVERS:
+        raise Refused(f"seat {k}'s image has other order servers than {SERVERS[:8]}: robot-image first")
+    if "TUNNEL_TOKEN" not in secrets_of(td) or env_of(td).get("ORDERS_PEERS") != PEERS:
+        raise Refused(f"seat {k} has no tunnel, or its servers are not {PEERS}")
+    for i in range(3):
+        f = S.HOME / f"leanmig/lanes/live-test-1225/svc/run/orders-bundle.{i}"
+        if pids(server(i)) and (not f.exists() or f.read_text().strip() not in WITH_THEM):
+            raise Refused(f"the Mac's order server {i + 1} runs {f.read_text().strip() if f.exists() else '?'}: it signs nothing together with the seat's")
+
+
+def others_trade(n):
+    for i in range(3):
+        if i != n:
+            ok, seen = trades(i)
+            if not ok:
+                raise Refused(f"order server {i + 1} does not trade ({seen}): with server {n + 1} away nothing would be filled")
+
+
+def mac_servers(moved):
+    """the Mac's servers but for those in `moved` run and find the others where they are; one at a time, and the next only when the last one trades again"""
+    for i in (i for i in range(3) if i not in moved):
+        had = max(1, markets_of(i))
+        if not S.answers(i):
+            S.mac_start(server(i), i)
+        S.mac_peers(i, bool(moved))
+        S.wait_for(f"the Mac's order server {i + 1} trades", lambda: trades(i, least=0.95 * had), 6)
+
+
+def server_away(n):
+    was = pids(server(n))
+    S.mac_is({n})  # stops the watch of the three servers, and server n
+    S.wait_for(f"the Mac's order server {n + 1} is gone", lambda: (not (left := [p for p in was | pids(server(n)) if alive(p)]), f"processes left: {left or 'none'}"), 1)
+
+
+def servers_live(k):
+    n = SEAT_IDX[k]
+    if QUIET.exists():
+        raise Refused("lanes/QUIET exists: not now")
+    td = definition(service(k)["taskDefinition"])
+    e = env_of(td)
+    if e.get("ORDERS") == "live":
+        ok, seen = trades(n)
+        if ok and not pids(server(n)):
+            return say(f"seat {k}'s order server signs already: {seen}")
+        raise Refused(f"seat {k}'s order server is set to sign ({seen}; the Mac's {'RUNS' if pids(server(n)) else 'is off'}): servers-back {k} first")
+    if e.get("LIVE") != "on" or service(k)["desiredCount"] != 1:
+        raise Refused(f"the robot first: robot-live {k}")
+    same_servers(k)
+    server_ready(k)
+    others_trade(n)
+    others_post(n)  # the seat starts anew: its robot is away for that time
+    try:
+        S.tunnel_id(k, False), S.tunnel_id(k, True)
+    except (OSError, ValueError, KeyError) as x:
+        raise Refused(f"the two tunnels of devnet-price-{n + 1} can not be read here ({type(x).__name__}): no name could be moved")
+    arn = changed(td, env={"ORDERS": "live"})
+    remember(k, td["taskDefinitionArn"])
+    began = time.time()
+    try:
+        mac_servers({n} | S.signing_on_aws())  # these find server n + 1 by its public name from now on
+        gone = time.time()
+        server_away(n)
+        deploy(k, arn, 1)
+        S.dns(k, back=False)  # by hand if it failed: the check waits for it
+        S.wait_for(f"devnet-price-{n + 1} on AWS trades with both others", lambda: trades(n, sees=2), 10)
+        for i in (i for i in range(3) if i != n):
+            S.wait_for(f"order server {i + 1} hears both others", lambda: trades(i, sees=2), 3)
+        S.wait_for(f"robot {n} posts again", lambda: posting(n), 4)
+    except (Failed, KeyboardInterrupt) as x:
+        say(f"NOT GOOD: {x}\nback to the Mac")
+        servers_back(k)
+        raise Failed(f"seat {k}'s order server did not take over; the Mac's order server {n + 1} trades again")
+    say(f"DONE servers-live {k}: order server {n + 1} signs on AWS, {time.time() - gone:.0f} s with two servers, {time.time() - began:.0f} s in all. Now one test order. Way back: {sys.argv[0]} servers-back {k}")
+
+
+def servers_back(k):
+    n = SEAT_IDX[k]
+    td = definition(service(k)["taskDefinition"])
+    dry = changed(td, env={"ORDERS": "dry"})  # LIVE stays: the robot is not in this step
+    if signs(k, "ORDERS", "live"):
+        S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--desired-count", "0")
+        S.wait_stopped(k)
+        deploy(k, dry, 0)  # what ECS goes back to if a start fails
+        if signs(k, "ORDERS", "live"):
+            raise Failed(f"seat {k} can still sign orders: the Mac's order server {n + 1} is NOT started")
+        S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--desired-count", "1")  # the robot again; the last lines wait for it
+    elif dry != td["taskDefinitionArn"]:
+        deploy(k, dry, 0)
+    if not S.answers(n):
+        S.mac_start(server(n), n)
+    S.dns(k, back=True)
+    moved = S.signing_on_aws()
+    mac_servers(moved)
+    S.mac_is(moved)  # the watch of the three servers runs again when all three are here
+    if service(k)["desiredCount"] != 1 or service(k)["taskDefinition"] != dry or service(k)["runningCount"] != 1:
+        deploy(k, dry, 1)
+    S.wait_for(f"devnet-price-{n + 1} is the Mac's again", lambda: ((s := S.status_of(S.PUBLIC.format(n=n + 1)))[0] == n and (s[1] or 0) >= 1, f"idx/peers {s}"), 5)
+    say(f"DONE servers-back {k}: order server {n + 1} is the Mac's, seat {k}'s is dry")
 
 
 # ---- the main keeper: a second helper, in the main task (infra#69) ----------------------------------------------------------------------------
@@ -518,6 +674,8 @@ def start():
     for k, n in SEAT_IDX.items():  # all looked at before the first one starts
         if env_of(definition(service(k)["taskDefinition"])).get("LIVE") == "on" and pids(label(n)):
             raise Refused(f"the Mac's robot {n} runs, and seat {k} would sign with the same key: robot-back {k}")
+        if env_of(definition(service(k)["taskDefinition"])).get("ORDERS") == "live" and pids(server(n)):
+            raise Refused(f"the Mac's order server {n + 1} runs, and seat {k} would sign with the same key: servers-back {k}")
     for k in SEAT_IDX:
         deploy(k, service(k)["taskDefinition"], 1)
     say("DONE start: both seats as they were")
@@ -545,7 +703,7 @@ def main(argv):
             S.login()
         except Failed as e:
             raise Refused(str(e))
-        if name in ("robot-check", "robot-live", "robot-back") and (len(args) != 1 or args[0] not in SEAT_IDX):
+        if name in ("robot-check", "robot-live", "robot-back", "servers-live", "servers-back") and (len(args) != 1 or args[0] not in SEAT_IDX):
             raise Refused("name the seat: a or b")
         if name == "look":
             look()
@@ -576,6 +734,10 @@ def main(argv):
             robot_live(args[0])
         elif name == "robot-back":
             robot_back(args[0])
+        elif name == "servers-live":
+            servers_live(args[0])
+        elif name == "servers-back":
+            servers_back(args[0])
         else:
             raise Refused(f"unknown step {name}")
         return 0
