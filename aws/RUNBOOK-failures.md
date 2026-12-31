@@ -39,7 +39,7 @@ for J in com.percolator.pushfeed2-p$N com.percolator.livetest-orders$N ; do laun
 echo "$(cat ~/.config/percolator-cloudflare/devnet-launch-mac.id).cfargotunnel.com"
 ```
    In Cloudflare, DNS: point the CNAME `devnet-price-2` (seat b: `devnet-price-3`) to the printed name, proxied. About a minute.
-   When the login works again: `$E servers-back` and `$E robot-back` for that seat; it comes up dry.
+   When the login works again: `$E servers-back`, then `$E robot-back` for that seat. The first ends with exit 3 here ("seat is NOT started", because its robot would still sign); the second finishes, and the seat comes up dry.
    **No console either:** leave it, trading waits. Ask Khubair; starting the Mac's jobs then can let one key sign twice.
 
 ## Stop everything
