@@ -390,7 +390,12 @@ def mac_robot_step(which, folder=None, ask=True):
         mac_robot_with(n, d)
     except (Failed, KeyboardInterrupt) as x:
         if good and old and old != d:
-            say(f"NOT GOOD: {x}\nback to {old.name}")
+            say(f"NOT GOOD: {x or 'interrupted'}\nback to {old.name}")
+            if works(lambda: posting(n)):  # it came up after all
+                try:
+                    others_post(n)
+                except Refused as y:
+                    raise Failed(f"{x or 'interrupted'}\nIt stays with {d.name}, for it works: {y}")
             mac_robot_with(n, old)
             raise Failed(f"the Mac's robot {which} did not come up with {d.name}; it runs {old.name} again and posts")
         raise Failed(f"{x}\nThe Mac's robot {which} does not post with {d.name}. Its log: ~/leanmig/svc/lean-devnet2/push/logs/p{n}.log")
@@ -607,7 +612,7 @@ def robot_image(digest):
         if e.get("ORDERS") == "live":
             raise (Failed if touched else Refused)(f"seat {k}'s order server signs: it comes to the Mac before its seat gets another image.{next_step('servers-back', k)}")
         if service(k)["desiredCount"] != 1:
-            raise (Failed if touched else Refused)(f"seat {k} is down: `start` or `robot-back {k}` first")
+            raise (Failed if touched else Refused)(f"seat {k} is down.{next_step('servers-back' if e.get('LIVE') == 'on' else 'robot-back', k)}")
         arn = changed(td, image=S.IMAGE + digest, env={**new_hashes(td), "MANIFEST_MORE_GZ_B64": more})
         if arn == td["taskDefinitionArn"]:
             say(f"seat {k} runs it already")
@@ -640,7 +645,9 @@ def robot_live(k):
             return say(f"seat {k}'s robot signs already: {seen}")
         raise Refused(f"seat {k} is set to sign ({seen}; the Mac's robot {'RUNS' if pids(label(n)) else 'is off'}).{next_step('robot-back', k)}")
     if feed_lists() != str(RUN / "user-feeds-0.json"):
-        raise Refused("the Mac's feed still wants two of three lists: `feed one` first, or new tokens reach no order server")
+        raise Refused(f"the Mac's feed still wants two of three lists: new tokens would reach no order server.{next_step('feed', 'one')}")
+    if s["desiredCount"] != 1:
+        raise Refused(f"seat {k} is down.{next_step('robot-back', k)}")
     same_robot(k)
     ready(k)
     others_post(n)
@@ -849,8 +856,10 @@ def servers_live(k):
         if ok and not pids(server(n)):
             return say(f"seat {k}'s order server signs already: {seen}")
         raise Refused(f"seat {k}'s order server is set to sign ({seen}; the Mac's {'RUNS' if pids(server(n)) else 'is off'}).{next_step('servers-back', k)}")
-    if e.get("LIVE") != "on" or service(k)["desiredCount"] != 1:
+    if e.get("LIVE") != "on":
         raise Refused(f"the robot first.{next_step('robot-live', k)}")
+    if service(k)["desiredCount"] != 1 or not pids(server(n)):  # a step was cut off: nobody signs with this key
+        raise Refused(f"{'the seat ' + k + ' is down' if service(k)['desiredCount'] != 1 else f'order server {n + 1} does not run on the Mac'}: it is brought back first.{next_step('servers-back', k)}")
     same_servers(k)
     server_ready(k)
     others_trade(n)

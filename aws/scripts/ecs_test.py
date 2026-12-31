@@ -1,5 +1,6 @@
 """ecs.py, whole steps against standin_ecs.py. After each: did two sides ever sign with one key?"""
 import base64, gzip, hashlib, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
+from unittest import mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -683,6 +684,45 @@ class Move(unittest.TestCase):
         big = lambda: (lambda w: w["tds"][w["services"]["a"]["td"]]["cpu"])(self.state()) == "512" and standin.fills(1)
         did = self.when(big, lambda: (self.sick("silent", "a"), self.ends("livetest-orders0")()))
         self.middle(("seat-size", "a", "512"), did, "NEXT: mac-server 1")
+
+    def test_the_way_back_of_mac_server_leaves_the_last_two(self):
+        """server 1 comes up with the new file, but with fewer prices than before: the step fails, though it works. Meanwhile server 3 ended"""
+        self.prepared()
+        self.sick("watch-away")
+        did = self.when(self.anew(0), lambda: (self.sick("stale", "0 1"), self.ends("livetest-orders2")()))
+        self.middle(("mac-server", "1", STOCK), did, "NEXT: mac-server 3")
+        self.assertEqual(((self.w / "home/leanmig/lanes/live-test-1225/svc/run/orders-bundle.0").read_text().strip(), self.mac(0, "livetest-orders")), (STOCK, True))
+
+    def test_the_way_back_of_mac_robot_leaves_the_last_two(self):
+        """the robot came up with the new version after all (or somebody interrupted the step), and meanwhile another one ended"""
+        import ecs
+        tried, refusal = [], "robot 2 does not post\nNEXT: mac-robot 2"
+
+        def start(n, d):
+            tried.append(d.name)
+            raise ecs.Failed("after 3 min still no post")
+        with tempfile.TemporaryDirectory() as t, mock.patch.multiple(ecs, folder_of=lambda n: pathlib.Path(t, "old"), head_of=lambda d: "c" * 40, mac_robot_with=start, posting=lambda n: (True, "posts"),
+                                                                     others_post=mock.Mock(side_effect=[None, ecs.Refused(refusal)])):
+            with self.assertRaises(ecs.Failed) as x:
+                ecs.mac_robot_step("0", str(pathlib.Path(t, "new")))
+        self.assertEqual((tried, str(x.exception).splitlines()[-1]), (["new"], "NEXT: mac-robot 2"))
+
+    def test_a_seat_that_is_down_is_named(self):
+        """a step was cut off, or `stop`: what is refused for that says what brings the seat up"""
+        self.robots_away("a")
+        self.assertEqual(self.step("stop")[0], 0)
+        self.first(("servers-live", "a"), ("servers-back", "a"))
+        self.first(("robot-image", OLD), ("servers-back", "a"))
+        self.first(("robot-live", "b"), ("robot-back", "b"))
+        for step in (("servers-back", "a"), ("robot-back", "b")):
+            code, out = self.step(*step)
+            self.assertEqual(code, 0, out)
+        self.assertEqual([(self.seat(k)["desired"], self.seat(k)["LIVE"]) for k in "ab"], [(1, "on"), (1, "off")])
+
+    def test_the_feed_comes_before_the_robot(self):
+        self.prepared()
+        self.assertEqual(self.step("feed", "all")[0], 0)
+        self.first(("robot-live", "a"), ("feed", "one"))
 
     def test_a_server_that_ends_while_servers_live_starts_the_others(self):
         self.robots_away("a")
