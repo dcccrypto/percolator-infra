@@ -63,9 +63,10 @@ test("many ask for one list with an old reference: the free node is asked once",
   await sleep(1100); assert.equal(x.free.asked - before, 1);
 });
 
-test("reference older than half an hour: no list is taken from the paid node alone", async () => {
-  const x = two(5, { deadlineMs: 800 }); await x.list();
-  x.free.mode = "429"; x.clock.skew += 1_860_000; const paid = x.c.calls.paid;
+test("reference 29 minutes old is still answered; older than half an hour: no list is taken from the paid node alone", async () => {
+  const x = two(5, { deadlineMs: 800, gpaComplete: { refWaitMs: 100 } }); await x.list();
+  x.free.mode = "429"; x.clock.skew += 1_740_000; assert.equal(N((await timed(x.list())).r), 5);
+  x.clock.skew += 120_000; const paid = x.c.calls.paid;
   const { r } = await timed(x.list()); assert.ok(r.error, JSON.stringify(r)); assert.equal(x.c.calls.paid, paid);
 });
 
@@ -87,6 +88,14 @@ test("past five minutes each list counts against a ceiling a day; over it, as be
 test("under five minutes the ceiling changes nothing", async () => {
   const x = two(5, { gpaComplete: { staleCreditsADay: 0, refWaitMs: 100 } }); await x.list();
   x.free.mode = "429"; x.clock.skew += 180_000; assert.equal(N((await timed(x.list())).r), 5);
+});
+
+test("as shipped: slowed to three quarters for five minutes, 3 s for the free node, 300,000 credits a day", async () => {
+  const x = two(); await x.list();
+  assert.deepEqual([x.g.cfg.slowMs, x.g.cfg.slowFactor, x.g.cfg.freeWaitMs], [300_000, 0.75, 3_000]);
+  x.free.mode = "429"; x.clock.skew += 600_000; assert.equal(N((await timed(x.list())).r), 5); assert.equal(x.g.stats().gpaComplete.staleCredits, 10);
+  const { makeGpaComplete } = await import(new URL("gpa-complete.mjs", new URL(process.env.GW_FILE ?? "./gateway.mjs", import.meta.url)));
+  const c = makeGpaComplete({}).cfg; assert.deepEqual([c.refWaitMs, c.hardMs, c.staleMs, c.staleCreditsADay], [3_000, 300_000, 1_800_000, 300_000]);
 });
 
 test("the ceiling can be set from the environment", () => {

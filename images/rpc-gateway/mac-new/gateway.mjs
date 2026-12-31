@@ -53,7 +53,7 @@ export function makeGateway(opts = {}) {
     gpaPaidRate: opts.gpaPaidRate ?? num("GW_GPA_PAID_RATE", 3), // lists / s asked of the upstream marked notmethods=getProgramAccounts (its lists can be short), only with the feature gpaComplete
     gpaComplete: opts.gpaComplete ?? (env.GW_STALE_CREDITS_A_DAY ? { staleCreditsADay: num("GW_STALE_CREDITS_A_DAY", 0) } : {}), // times and caps of gpa-complete.mjs
     // lists-wait-1231: an upstream without a key (the free node) that refused is asked at slowFactor of its rates for slowMs; a question another, keyed upstream could take waits freeWaitMs for it
-    slowMs: opts.slowMs ?? num("GW_SLOW_MS", 300_000), slowFactor: opts.slowFactor ?? num("GW_SLOW_FACTOR", 0.5), freeWaitMs: opts.freeWaitMs ?? num("GW_FREE_WAIT_MS", 3_000),
+    slowMs: opts.slowMs ?? num("GW_SLOW_MS", 300_000), slowFactor: opts.slowFactor ?? num("GW_SLOW_FACTOR", 0.75), freeWaitMs: opts.freeWaitMs ?? num("GW_FREE_WAIT_MS", 3_000),
     now: opts.now ?? Date.now, log: opts.log ?? ((l) => console.log(`${new Date().toISOString()} ${l}`)),
     batchMs: opts.batchMs ?? num("GW_BATCH_MS", 40),
     request: opts.request, // test seam: async (upstreamUrl, bodyString) => { status, text }
