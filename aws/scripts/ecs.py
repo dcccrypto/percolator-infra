@@ -480,8 +480,8 @@ def robot_back(k):
 
 
 # ---- the order servers -----------------------------------------------------------------------------------------------------------------------
-SERVERS = "07edaecd80fc79bfd052149d4ca4baf99ef9d041"  # percolator-lean: the servers and the relay of the image (ORDERS_SHA in images.yml)
-WITH_THEM = ("orders-server-35.mjs", "orders-server-slim.mjs")  # the Mac's files that sign together with them (lane orders-slim-1230, its mixed rows)
+SERVERS = "cb458254dca10c559c791ea0a97bdb0b1ae3934f"  # percolator-lean: the servers and the relay of the image (ORDERS_SHA in images.yml)
+WITH_THEM = ("orders-server-35.mjs", "orders-server-slim.mjs", "orders-server-slim2.mjs")  # the Mac's files that sign together with them (the first two: lane orders-slim-1230, its mixed rows; slim2 is SERVERS itself, built for the Mac)
 PEERS = os.environ.get("ECS_PEERS", ",".join(f"wss://devnet-price-{n + 1}.{S.ZONE}" for n in range(3)))
 
 

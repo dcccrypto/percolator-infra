@@ -20,8 +20,8 @@ env:
   # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#654 (council PASS 8.0), the robot that the Mac runs since
   # 30 Dec. Its orders feed is #655 (PASS 8.0) with #654's repairs of the files that both use
   PRICE_SHA: b42b8a4c779bfb2c6e20b925165073e8e8291f6b
-  # price server of the price seats and its relay: percolator-lean#136 on #135 (fast read of 31 Dec: nothing serious; aws/scripts/ecs.py SERVERS names it too)
-  ORDERS_SHA: 07edaecd80fc79bfd052149d4ca4baf99ef9d041
+  # price server of the price seats and its relay: percolator-lean#136 on #135 (aws/scripts/ecs.py SERVERS names it too)
+  ORDERS_SHA: cb458254dca10c559c791ea0a97bdb0b1ae3934f
 # A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.
 concurrency:
   group: images-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}

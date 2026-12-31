@@ -9,7 +9,7 @@ IMG = "ghcr.io/dcccrypto/percolator-devnet-one@"
 OLD, NEW = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 SAVER, MACS, DENIED, HELPER = "S" * 44, "M" * 44, "D" * 44, "H" * 44
 ROBOT = "b42b8a4c779bfb2c6e20b925165073e8e8291f6b"
-SERVERS = "07edaecd80fc79bfd052149d4ca4baf99ef9d041"
+SERVERS = "cb458254dca10c559c791ea0a97bdb0b1ae3934f"
 
 
 class Web(BaseHTTPRequestHandler):
@@ -338,6 +338,20 @@ class Move(unittest.TestCase):
         self.assertTrue(self.mac("servers-watch", "livetest-"))
         self.assertEqual([json.loads((self.w / f"home/leanmig/lanes/live-test-1225/svc/run/orders-extra.{n}.json").read_text()) for n in range(3)], [{"via": "x"}] * 3)
         self.assertEqual(self.step("servers-back", "a")[0], 0, "again is no harm")
+
+    def test_signing_servers_get_a_new_image(self):
+        """both come back to the Mac, which has the new file by then; the image; both go out again. step() looks after each for a key in two places; that two servers trade all the time is seen in rehearse/servers.py"""
+        third = "sha256:" + "3" * 63 + "2"
+        self.robots_away("a", "b")
+        for k in "ab":
+            self.assertEqual(self.step("servers-live", k)[0], 0)
+        run = self.w / "home/leanmig/lanes/live-test-1225/svc/run"
+        for n in range(3):
+            (run / f"orders-bundle.{n}").write_text("orders-server-slim2.mjs\n")
+        for args, want in ((("servers-back", "b"), ["mac", "aws", "mac"]), (("servers-back", "a"), ["mac"] * 3), (("robot-image", third), ["mac"] * 3), (("servers-live", "a"), ["mac", "aws", "mac"]), (("servers-live", "b"), ["mac", "aws", "aws"])):
+            code, out = self.step(*args)
+            self.assertEqual((code, self.servers(), [self.seat(k)["LIVE"] for k in "ab"]), (0, (want, [2, 2, 2]), ["on", "on"]), out)
+        self.assertEqual([self.seat(k)["image"] for k in "ab"], [IMG + third] * 2)
 
     def test_the_macs_servers_restart_one_after_the_other(self):
         self.env["FAKE_SLOW_END"] = "1"
