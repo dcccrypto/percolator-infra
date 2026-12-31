@@ -33,6 +33,8 @@ class Web(BaseHTTPRequestHandler):
 
 
 class Move(unittest.TestCase):
+    limit = 180  # seconds a step may take; the rehearsal with real containers gives more
+
     def setUp(self):
         self.w = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(self.clean)
@@ -89,7 +91,7 @@ class Move(unittest.TestCase):
         shutil.rmtree(self.w, ignore_errors=True)
 
     def step(self, *args, **extra):
-        r = subprocess.run([sys.executable, str(self.root / "aws/scripts/ecs.py"), *args], env={**self.env, **extra}, capture_output=True, text=True, timeout=180)
+        r = subprocess.run([sys.executable, str(self.root / "aws/scripts/ecs.py"), *args], env={**self.env, **extra}, capture_output=True, text=True, timeout=self.limit)
         broken = self.w / "broken"
         self.assertFalse(broken.exists(), (broken.read_text() if broken.exists() else "") + r.stdout + r.stderr)
         return r.returncode, r.stdout + r.stderr

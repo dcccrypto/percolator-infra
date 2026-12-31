@@ -35,6 +35,7 @@ first = re.search(r'PFP_FIRST_FEEDS = "([^"]+)"', tfvars)[1]
 log = open(OUT / "chain.log", "w")
 node = subprocess.Popen(["node", str(ROOT / "aws/rehearse/chain.mjs"), str(OUT)], stdout=log, stderr=log)
 m = E.Move("test_the_emergency_stop")
+m.limit = 1800
 m.setUp()
 
 
@@ -88,7 +89,8 @@ def tick():
 
 def agree(k):
     """what the Mac's robots hold is stood in for by what the OTHER seat's robot found by itself"""
-    (m.w / "held.json").write_text(json.dumps(robot("b" if k == "a" else "a")["held"].split(",")))
+    (m.w / "held.new").write_text(json.dumps(robot("b" if k == "a" else "a").get("held", "").split(",")))  # nothing yet, after a start: refused, and asked again
+    os.replace(m.w / "held.new", m.w / "held.json")  # the stand-in robots read it all the time
     time.sleep(1)
     return m.step("robot-check", k)
 

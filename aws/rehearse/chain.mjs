@@ -13,7 +13,7 @@ import { createServer } from "node:http";
 import { takeWs } from "../../images/devnet-one/fake-ws.mjs";
 import { base58 } from "../../images/devnet-one/stack.mjs";
 if (process.env.GITHUB_ACTIONS !== "true") throw new Error("only on a GitHub runner: it opens ports for everybody");
-const need = createRequire(process.env.LITESVM_AT ?? import.meta.url), { LiteSVM, FailedTransactionMetadata, SlotHash } = need("litesvm"), { address, getTransactionDecoder, lamports } = need("@solana/kit");
+const need = createRequire(process.env.LITESVM_AT ?? import.meta.url), { LiteSVM, FailedTransactionMetadata } = need("litesvm"), { address, getTransactionDecoder, lamports } = need("@solana/kit");
 const out = process.argv[2], root = new URL("../../", import.meta.url).pathname;
 const m = JSON.parse(readFileSync(`${root}hosts/manifest/devnet2/stack-manifest.public.json`, "utf8")), PF = m.programs.push_feed.id, SET = m.singletons.pushSet, GENESIS = m.genesisHash;
 const DEVNET = ["https://api.devnet.solana.com", "https://solana-devnet.api.onfinality.io/public", "https://devnet.rpcpool.com"], MAINNET = ["https://api.mainnet-beta.solana.com", "https://solana-rpc.publicnode.com", "https://solana.api.onfinality.io/public"];
@@ -48,7 +48,7 @@ const put = (k, a) => svm.setAccount({ address: address(k), data: new Uint8Array
 const slot0 = await up(DEVNET, "getSlot", []), t0 = Date.now(), slot = () => slot0 + Math.floor((Date.now() - t0) / 400);
 function tick() {
   const c = svm.getClock(); c.slot = BigInt(slot()); c.unixTimestamp = BigInt(Math.floor(Date.now() / 1000)); svm.setClock(c);
-  const h = svm.latestBlockhash(); svm.setSlotHashes(Array.from({ length: 200 }, (_, i) => new SlotHash(BigInt(slot() - 1 - i), h)));
+  const h = svm.latestBlockhash(); svm.setSlotHashes(Array.from({ length: 200 }, (_, i) => ({ slot: BigInt(slot() - 1 - i), hash: h })));
 }
 tick(); setInterval(tick, 200);
 const one = async (k) => (await up(DEVNET, "getAccountInfo", [k, { encoding: "base64" }])).value;
