@@ -16,7 +16,7 @@ env:
   # indexer: percolator-indexer#597 head (on #596)
   INDEXER_SHA: b99be257f8d01a906b7612a1372d67feb861efdd # #597 head with a plain council PASS (round 15, 8.0, 29 Dec)
   # saver, helper and outsider (KEEPER=saver): percolator-oracle-keeper rw/longtail-keeper with #672, #673, #668, #675, #677, #685
-  SAVER_SHA: c92d4ff9909523a83049e12dcb0e86abddafb195
+  SAVER_SHA: ecb2e6b075ac92247543979b49794d0d05ef6f8f
   # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#654 (council PASS 8.0), the robot that the Mac runs since
   # 30 Dec, and its orders feed #655 (PASS 8.0). With #657 (volume lifts the room no further than the depth does), #681, #682, #674 and #684 (repairs)
   PRICE_SHA: f742b09dacc8a36f42c14988709e3d26751cb7a3

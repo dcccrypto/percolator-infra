@@ -9,7 +9,7 @@ IMG = "ghcr.io/dcccrypto/percolator-devnet-one@"
 FILES = [f"hosts/manifest/devnet2/stack-manifest.{x}public.json" for x in ("", "earlier.")]
 OLD, NEW = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 SAVER, MACS, DENIED, HELPER = "S" * 44, "M" * 44, "D" * 44, "H" * 44
-ROBOT = "19e953430d5f4c46f5bcab99daad39ab327c839b"
+ROBOT = re.search(r"(?m)^  PRICE_SHA: ([0-9a-f]{40})$", (HERE.parents[1] / ".github/workflows/images.yml").read_text())[1]  # the Mac's robot is the image's (rehearse/robots.py takes both)
 SERVERS = "5e0440fcb3c17e64ac587ffe322c1e689f9df5eb"
 
 
@@ -73,7 +73,7 @@ class Move(unittest.TestCase):
         (self.root / "hosts/manifest/devnet2/stack-manifest.earlier.public.json").write_text('{"dex":"first"}')
         home = self.w / "home"
         self.agents, self.run_dir = home / "Library/LaunchAgents", home / "leanmig/svc/lean-devnet2/push/run"
-        robots = home / "robots-19e95343"
+        robots = home / f"robots-{ROBOT[:8]}"
         for d in (self.agents, self.run_dir, robots):
             d.mkdir(parents=True)
         (robots / "HEAD").write_text(ROBOT + "\n")
