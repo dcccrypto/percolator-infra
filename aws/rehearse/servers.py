@@ -176,7 +176,7 @@ try:
     until("robot 1 has its list", lambda: subprocess.run(["sudo", "test", "-s", f"{m.w}/disk-a-keep/user-feeds.json"]).returncode == 0 and "sup: orders started" in logs("a"), 6)
 
     # the Mac's side from the seat's own settings: relay, feed and three servers of the image, each a container, all in one network
-    mac = m.w / "mac"
+    mac = m.w / "mac-side"  # "mac" is the stand-in's own list of launchctl calls
     mac.mkdir()
     (mac / "user-feeds.json").write_text(sh("sudo", "cat", f"{m.w}/disk-a-keep/user-feeds.json"))
     inside = lambda uid, cmd: sh("docker", "exec", "-u", f"{uid}:{uid}", task("a"), "sh", "-c", cmd)
