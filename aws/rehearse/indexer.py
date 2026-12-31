@@ -61,6 +61,8 @@ try:
         const k = generateKeyPairSync("ed25519"), s = k.privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32), p = k.publicKey.export({ format: "der", type: "spki" }).subarray(-32);
         console.log(JSON.stringify({ text: JSON.stringify([...s, ...p]), pub: base58(p) }));""", str(ROOT / "images/devnet-one/stack.mjs")))
     pack = lambda t: sh("python3", "-c", "import base64,gzip,sys;print(base64.b64encode(gzip.compress(sys.stdin.buffer.read(),9,mtime=0)).decode(),end='')", input=t)
+    for x in ("", "earlier."):  # the checkout that applies holds the address files: the step reads them (new_hashes)
+        shutil.copy(ROOT / f"hosts/manifest/devnet2/stack-manifest.{x}public.json", m.root / "hosts/manifest/devnet2")
     node = "http://127.0.0.1:18899"
     env = {"MANIFEST_GZ_B64": pack((ROOT / "hosts/manifest/devnet2/stack-manifest.public.json").read_text()), "LITESTREAM_GZ_B64": pack(replica(OLD_COPY)),
            "GW_UPSTREAMS": f"{node};rate=20", "GW_RATE": "20", "LIVE": "off", "KEEPER": "saver", "KEEPER_PUBKEY": keys["pub"], "KEEPER_KEYS": keys["pub"],
