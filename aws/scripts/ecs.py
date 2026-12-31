@@ -156,29 +156,7 @@ def mac_robot(n):
         return None
 
 
-def pids(name):
-    """the job's process and all below it (the robot itself is a child of the one that launchd started)"""
-    r = subprocess.run(S.LAUNCHCTL + ["print", f"gui/{os.getuid()}/{name}"], capture_output=True, text=True)
-    m = re.search(r"(?m)^\s*pid = (\d+)", r.stdout) if r.returncode == 0 else None
-    if not m:
-        return set()
-    child = {}
-    for l in subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines():
-        p, q = map(int, l.split())
-        child.setdefault(q, []).append(p)
-    out, todo = set(), [int(m[1])]
-    while todo:
-        p = todo.pop()
-        if p not in out:
-            out.add(p)
-            todo += child.get(p, [])
-    return out
-
-
-def alive(p):
-    """a process that ended and waits to be collected signs nothing"""
-    r = subprocess.run(["ps", "-o", "stat=", "-p", str(p)], capture_output=True, text=True).stdout.strip()
-    return bool(r) and not r.startswith("Z")
+pids, alive = S.pids, S.alive
 
 
 def posting(n):
@@ -547,19 +525,23 @@ def servers_live(k):
 def servers_back(k):
     n = SEAT_IDX[k]
     td = definition(service(k)["taskDefinition"])
-    dry = changed(td, env={"ORDERS": "dry"})  # LIVE stays: the robot is not in this step
+    dry, again = changed(td, env={"ORDERS": "dry"}), False  # LIVE stays: the robot is not in this step
     if signs(k, "ORDERS", "live"):
         S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--desired-count", "0")
         S.wait_stopped(k)
         deploy(k, dry, 0)  # what ECS goes back to if a start fails
         if signs(k, "ORDERS", "live"):
             raise Failed(f"seat {k} can still sign orders: the Mac's order server {n + 1} is NOT started")
-        S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--desired-count", "1")  # the robot again; the last lines wait for it
+        again = True
     elif dry != td["taskDefinitionArn"]:
         deploy(k, dry, 0)
-    if not S.answers(n):
-        S.mac_start(server(n), n)
-    S.dns(k, back=True)
+    try:
+        if not S.answers(n):
+            S.mac_start(server(n), n)
+        S.dns(k, back=True)  # before the dry seat runs: a page that came to it in between would stay with a server that fills nothing
+    finally:  # the robot again, whatever became of the server; the last lines wait for it
+        if again:
+            S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--desired-count", "1")
     moved = S.signing_on_aws()
     mac_servers(moved)
     S.mac_is(moved)  # the watch of the three servers runs again when all three are here

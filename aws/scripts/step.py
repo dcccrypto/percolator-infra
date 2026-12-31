@@ -637,6 +637,31 @@ def job_in(label):
     wait_for(f"{label} is loaded", probe, 1)
 
 
+def pids(name):
+    """the job's process and all below it (the robot itself is a child of the one that launchd started)"""
+    r = subprocess.run(LAUNCHCTL + ["print", f"gui/{os.getuid()}/{name}"], capture_output=True, text=True)
+    m = re.search(r"(?m)^\s*pid = (\d+)", r.stdout) if r.returncode == 0 else None
+    if not m:
+        return set()
+    child = {}
+    for l in subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines():
+        p, q = map(int, l.split())
+        child.setdefault(q, []).append(p)
+    out, todo = set(), [int(m[1])]
+    while todo:
+        p = todo.pop()
+        if p not in out:
+            out.add(p)
+            todo += child.get(p, [])
+    return out
+
+
+def alive(p):
+    """a process that ended and waits to be collected signs nothing"""
+    r = subprocess.run(["ps", "-o", "stat=", "-p", str(p)], capture_output=True, text=True).stdout.strip()
+    return bool(r) and not r.startswith("Z")
+
+
 def answers(i):
     return status_of(MAC.format(port=24851 + i))[0] == i
 
@@ -669,7 +694,7 @@ def mac_peers(i, public):
     want = [f"ws://127.0.0.1:{24851 + n}" if n == i else f"wss://devnet-price-{n + 1}.{ZONE}" for n in range(3)] if public else None
     if extra.get("peers") == want:
         return
-    old = f.read_text() if f.exists() else None
+    old, was = f.read_text() if f.exists() else None, pids(f"com.percolator.livetest-orders{i}")
     extra.pop("peers", None)
     if want:
         extra["peers"] = want
@@ -683,8 +708,13 @@ def mac_peers(i, public):
         lctl("kickstart", "-k", f"gui/{os.getuid()}/com.percolator.livetest-orders{i}")
 
     put(json.dumps(extra) + "\n")
+    def back():
+        left = [p for p in was if alive(p)]  # the old one may still answer for a moment
+        s = status_of(MAC.format(port=24851 + i))
+        return not left and s[0] == i and (s[1] or 0) >= 1, f"the old one runs still {left}" if left else f"idx/peers {s}"
+
     try:  # one at a time: it is back, and with another, before the next is touched
-        wait_for(f"Mac server {i + 1} is back with another", lambda: (((s := status_of(MAC.format(port=24851 + i)))[0] == i and (s[1] or 0) >= 1), f"idx/peers {s}"), 2)
+        wait_for(f"Mac server {i + 1} is back with another", back, 2)
     except Failed:
         put(old)
         raise
