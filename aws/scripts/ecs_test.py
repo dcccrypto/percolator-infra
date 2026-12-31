@@ -507,7 +507,7 @@ class Move(unittest.TestCase):
         self.assertEqual((code, self.seat("e")), (3, was), out)
         self.assertIn("as before again", out)
 
-    def plan_of(self, change=lambda k, td: None, only="eab"):
+    def plan_of(self, change=lambda k, td: None, only="eab", stopped=""):
         """an offline plan as tofu writes it, of a file that says what runs now, but for `change`"""
         w, rows = self.state(), []
         for k in only:
@@ -520,6 +520,7 @@ class Move(unittest.TestCase):
             change(k, td)
             rows.append({"address": "aws_ecs_task_definition.stack" if k == "e" else f'aws_ecs_task_definition.seat["{k}"]', "change": {"after": {
                 "cpu": td["cpu"], "memory": td["memory"], "volume": [{"name": v["name"]} for v in td["volumes"]], "container_definitions": json.dumps(td["containerDefinitions"])}}})
+            rows.append({"address": "aws_ecs_service.stack" if k == "e" else f"aws_ecs_service.seat_{k}[0]", "change": {"after": {"desired_count": 0 if k in stopped else 1}}})
         (self.w / "plan.json").write_text(json.dumps({"resource_changes": rows}))
         return {"ECS_PLAN": str(self.w / "plan.json")}
 
@@ -564,6 +565,12 @@ class Move(unittest.TestCase):
         self.assertIn("helper-keypair", out)
         self.assertEqual(self.step("file-check", **self.plan_of(only="ea"))[0], 2, "a seat that the file does not have")
 
+    def test_a_file_that_would_stop_a_task(self):
+        for k, name in (("e", "one"), ("a", "seat-a"), ("b", "seat-b")):
+            code, out = self.step("file-check", **self.plan_of(stopped=k))
+            self.assertEqual(code, 2, out)
+            self.assertIn(f"{name}, tasks: runs 1, the file says 0", out)
+
     def test_a_key_more_to_watch_waits_and_a_stopped_seat_does_not(self):
         def more(k, td):
             for e in td["containerDefinitions"][0]["environment"]:
@@ -575,7 +582,7 @@ class Move(unittest.TestCase):
         self.assertEqual(self.step("stop")[0], 0)
         code, out = self.step("file-check", **self.plan_of(more))
         self.assertEqual(code, 2, out)
-        self.assertIn("seat-a is stopped", out)
+        self.assertIn("seat-a, tasks: runs 0, the file says 1", out)
 
     def test_the_main_image_keeps_its_indexer(self):
         Web.indexer = "9" * 40

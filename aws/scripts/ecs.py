@@ -324,7 +324,7 @@ def look():
 
 
 # ---- devnet.tfvars against what runs ---------------------------------------------------------------------------------------------------------------
-TASKS = {None: "aws_ecs_task_definition.stack", "a": 'aws_ecs_task_definition.seat["a"]', "b": 'aws_ecs_task_definition.seat["b"]'}
+TASKS = {None: ("aws_ecs_task_definition.stack", "aws_ecs_service.stack"), **{k: (f'aws_ecs_task_definition.seat["{k}"]', f"aws_ecs_service.seat_{k}[0]") for k in SEAT_IDX}}
 
 
 def bare(v):
@@ -357,17 +357,18 @@ def of_file(account):
             S.run([str(ROOT / "aws/scripts/offline-plan.sh"), f, "-var", f"account_id={account}"])
         plan = {r["address"]: r["change"]["after"] for r in json.loads(pathlib.Path(f).read_text())["resource_changes"]}
     out = {}
-    for k, address in TASKS.items():
-        td = plan.get(address)
-        if not td or not td.get("container_definitions"):
-            raise Refused(f"the offline plan does not show {address}")
-        out[k] = flat(td["container_definitions"], {"cpu": td["cpu"], "memory": td["memory"], "volumes": sorted(v["name"] for v in td.get("volume") or [])})
+    for k, (address, unit) in TASKS.items():
+        td, count = plan.get(address) or {}, (plan.get(unit) or {}).get("desired_count")
+        if not td.get("container_definitions") or count is None:
+            raise Refused(f"the offline plan does not show {address} and {unit}")
+        out[k] = flat(td["container_definitions"], {"tasks": count, "cpu": td["cpu"], "memory": td["memory"], "volumes": sorted(v["name"] for v in td.get("volume") or [])})
     return out
 
 
 def file_check():
     """an apply of a file that differs from what runs would undo a move: a key with nobody, or the old image"""
-    run = {k: definition(service(k)["taskDefinition"]) for k in TASKS}
+    now = {k: service(k) for k in TASKS}
+    run = {k: definition(s["taskDefinition"]) for k, s in now.items()}
     try:
         file = of_file(run[None]["executionRoleArn"].split(":")[4])
         may = readable(role_policy())
@@ -375,7 +376,7 @@ def file_check():
         raise Refused(str(e))
     off = []
     for k, td in run.items():
-        have = flat(json.dumps(td["containerDefinitions"]), {"cpu": td["cpu"], "memory": td["memory"], "volumes": sorted(v["name"] for v in td.get("volumes") or [])})
+        have = flat(json.dumps(td["containerDefinitions"]), {"tasks": now[k]["desiredCount"], "cpu": td["cpu"], "memory": td["memory"], "volumes": sorted(v["name"] for v in td.get("volumes") or [])})
         for n in sorted(set(have) | set(file[k])):
             a, b = have.get(n), file[k].get(n)
             if a == b:
@@ -384,8 +385,6 @@ def file_check():
                 say(f"{S.family(k)}: the file lets the outsider watch {len(set(b.split(',')) - set(a.split(',')))} keys more; that waits for the apply")  # S.with_waiting
                 continue
             off.append(f"{S.family(k)}, {n}: runs {show(a)}, the file says {show(b)}")
-        if service(k)["desiredCount"] != 1:
-            off.append(f"{S.family(k)} is stopped; the file says it runs")
     want = {v for n, v in file[None].items() if n.startswith("secret ")}
     if set(may) != want:
         off.append("the main task's start role may read other parameters: " + ", ".join(sorted(x.rsplit("/", 1)[-1] for x in set(may) ^ want)))

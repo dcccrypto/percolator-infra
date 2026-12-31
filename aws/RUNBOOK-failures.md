@@ -31,18 +31,20 @@ Not `stop-all.sh start` of live-test-1225 while the seats sign: it asks for all 
 Seen as `cannot get a fresh login` or `ExpiredToken`.
 1. `aws login --profile percolator` on the Mac, by whoever has the login. Then the same step again: each can be run twice.
 2. If a step was cut off in the middle: `$E look`, then the same step again, or its way back.
-3. **No login to be had, and a seat is away:** by hand, and only if for 5 minutes its public name has not answered and its robot has not posted on the chain. Seat a is `1`, seat b is `2`:
+3. **No login, and one seat is away:** do nothing by hand. The other two work and nobody notices.
+4. **No login, and two of the three are away:** the Mac may take a seat's key only when that seat can not start again. ECS starts it at any time, and nobody would see it without the login. So first, in the AWS console in a browser: ECS, London, cluster `percolator-devnet`, service `percolator-devnet-seat-a` (`-b`), desired tasks 0, and wait until it shows no task. Then on the Mac (seat a is `1`, seat b is `2`):
 ```
 N=1 ; U=gui/$(id -u) ; A=~/Library/LaunchAgents
 for J in com.percolator.pushfeed2-p$N com.percolator.livetest-orders$N ; do launchctl enable $U/$J ; launchctl bootstrap $U $A/$J.plist ; done
 echo "$(cat ~/.config/percolator-cloudflare/devnet-launch-mac.id).cfargotunnel.com"
 ```
-   In Cloudflare, DNS: write down where it points now, then point the CNAME `devnet-price-2` (seat b: `devnet-price-3`) to the printed name, proxied. About a minute.
-   ECS may start that seat again at any time, and then one key signs twice. If its robot or server comes back, take the Mac's away at once: `launchctl disable $U/$J ; launchctl bootout $U/$J` for both, and the CNAME back to where it pointed. When the login works: `$E servers-back` and `$E robot-back` for that seat.
+   In Cloudflare, DNS: point the CNAME `devnet-price-2` (seat b: `devnet-price-3`) to the printed name, proxied. About a minute.
+   When the login works again: `$E servers-back` and `$E robot-back` for that seat; it comes up dry.
+   **No console either:** leave it, trading waits. Ask Khubair; starting the Mac's jobs then can let one key sign twice.
 
 ## Stop everything
-`$E stop`, and `WORD=yes ~/leanmig/lanes/live-test-1225/scripts/stop-all.sh stop`. Without the AWS login only the second works, and the seats go on trading.
+`$E stop`, and `WORD=yes ~/leanmig/lanes/live-test-1225/scripts/stop-all.sh stop`. Without the AWS login only the second works, and the seats go on trading (or console, as above, both seats to 0). The keepers go on in both cases.
 Again: `$E start` for the seats, `WORD=yes ~/leanmig/lanes/aws-move-1231/draft/mac-off.sh on` for the Mac. About 4 minutes until orders fill.
 
 ## tofu
-Held since 31 Dec: every plan and apply is refused. `RUNBOOK-ecs.md`, "When EC2 answers again".
+Held since 31 Dec: every plan and apply is refused. `tofu destroy` is not: it stops all of AWS. `RUNBOOK-ecs.md`, "When EC2 answers again".
