@@ -84,7 +84,8 @@ def until(what, f, minutes):
 def tick():
     """the stand-in for ECS goes on only when it is looked at"""
     for k in "ab":
-        subprocess.run([sys.executable, str(ROOT / "aws/scripts/standin_ecs.py"), "aws", "ecs", "describe-services", "--services", f"percolator-devnet-seat-{k}"], env=m.env, check=True, capture_output=True)
+        r = subprocess.run([sys.executable, str(ROOT / "aws/scripts/standin_ecs.py"), "aws", "ecs", "describe-services", "--services", f"percolator-devnet-seat-{k}"], env=m.env, capture_output=True, text=True)
+        assert r.returncode == 0, r.stderr
 
 
 def agree(k):
@@ -106,6 +107,7 @@ try:
     nodes = json.dumps([{"url": f"http://127.0.0.1:{p}/"} for p in (18901, 18902, 18903)])
     w = json.loads((m.w / "ecs.json").read_text())
     w["tasks"] = {}
+    del w["services"]["e"]  # the main task is not in this rehearsal
     for i, k in ((1, "a"), (2, "b")):
         (m.w / f"secrets/seat-{k}-keypair").write_text(keys[i]["text"])
         box = w["tds"][w["services"][k]["td"]]["containerDefinitions"][0]
