@@ -158,7 +158,7 @@ export function makeGpaComplete(o) {
   const refresh = (e, s) => {
     if (e.refreshing) return e.refreshing;
     const at = now(); st.refLists++;
-    return (e.refreshing = o.ref("gpa-ref", [s.prog, s.opts], cfg.refreshWaitMs).then((v) => { const list = listOf(v); if (!list) { st.refreshFailed++; return; } for (const r of list.rows.values()) note(e, r, list.slot); e.refAt = at; e.refSlot = list.slot; st.refreshes++; }, () => { st.refreshFailed++; }).finally(() => { e.refreshing = null; }));
+    return (e.refreshing = o.ref("gpa-ref", [s.prog, s.opts], cfg.refreshWaitMs).then((v) => { const list = listOf(v); if (!list) { st.refreshFailed++; return null; } for (const r of list.rows.values()) note(e, r, list.slot); e.refAt = at; e.refSlot = list.slot; st.refreshes++; return list; }, () => { st.refreshFailed++; return null; }).finally(() => { e.refreshing = null; }));
   };
 
   const answer = async (lab, s, budgetMs) => {
@@ -170,11 +170,12 @@ export function makeGpaComplete(o) {
       const r = await fromRef(e, s, lab, end, budgetMs); if (r.error) st.errors++; else st.fromRef++; return r;
     }
     st.first++;
-    // The free node is slow or refusing and what it said is not older than staleMs: it gets refWaitMs (nothing if it may not be asked within that), then the paid list checked against what is remembered.
+    // A reference not older than staleMs: the free node gets refWaitMs (nothing if it may not be asked within that). Its list in time is the answer, as before; else the paid list checked against what is remembered.
     // No reference, or an older one: only the free node's list is given out.
     if (age <= cfg.staleMs && o.paidUp()) {
       const asked = refresh(e, s); // one question per list, whoever waits; an answer after the wait still counts
-      if ((o.refWaitFor?.() ?? 0) <= cfg.refWaitMs) await Promise.race([asked, nap(Math.min(cfg.refWaitMs, end - now()))]);
+      const list = (o.refWaitFor?.() ?? 0) <= cfg.refWaitMs ? await Promise.race([asked, nap(Math.min(cfg.refWaitMs, end - now()))]) : null;
+      if (list && list.slot >= Math.max(s.min, e.floor)) { const r = await complete(e, s, lab, list, end, { n: 0 }, true); if (!r.why) { st.fromRef++; return r; } } // not older than what was asked for or already given
       const p = await stale(e, s, lab, end); if (!p.why) { st.fromPaid++; return p; }
       st.fallback[p.why] = (st.fallback[p.why] ?? 0) + 1;
     }
@@ -193,5 +194,5 @@ export function makeGpaComplete(o) {
     if (!p.why && age > cfg.softMs) { st.degraded++; if (long) st.staleLists++; }
     return p;
   };
-  return { shape: shapeOf, answer, stats: () => ({ ...st, keys: mem.size, accounts: [...mem.values()].reduce((n, e) => n + e.known.size, 0) }), cfg, mem };
+  return { shape: shapeOf, answer, stats: () => ({ ...st, keys: mem.size, referenced: [...mem.values()].filter((e) => e.refAt !== null).length, accounts: [...mem.values()].reduce((n, e) => n + e.known.size, 0) }), cfg, mem };
 }

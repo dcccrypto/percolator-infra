@@ -20,6 +20,7 @@ function two(n = 5, o = {}) {
   const c = chain(); for (let i = 0; i < n; i++) c.put(name(i), Buffer.alloc(8, i));
   const free = { mode: "ok", asked: 0 }, clock = { skew: 0 };
   const g = makeGateway({ upstreams: [PAID, FREE], WebSocketImpl: null, deadlineMs: 8000, gpaRate: 20, burst: 20, maxInflight: 24, ttl: { getProgramAccounts: 0 }, log: () => {}, now: () => Date.now() + clock.skew, ...o,
+    longListLabels: ["monitor", "other", "a", "b", "c", "d"],
     gpaComplete: { retryMs: 1, ...(o.gpaComplete ?? {}) },
     request: async (url, body) => {
       const b = JSON.parse(body);
@@ -32,7 +33,7 @@ function two(n = 5, o = {}) {
       return say(c.free(b.params));
     } });
   g.feat.gpaComplete = true;
-  const list = (label = "app", params = Q) => g.submit(label, "getProgramAccounts", params);
+  const list = (label = "monitor", params = Q) => g.submit(label, "getProgramAccounts", params);
   return { g, c, free, clock, list };
 }
 
@@ -108,6 +109,48 @@ test("as shipped: slowed to three quarters for five minutes, 3 s for the free no
   x.free.mode = "429"; x.clock.skew += 600_000; assert.equal(N((await timed(x.list())).r), 5); assert.equal(x.g.stats().gpaComplete.staleCredits, 10);
   const { makeGpaComplete } = await import(new URL("gpa-complete.mjs", new URL(process.env.GW_FILE ?? "./gateway.mjs", import.meta.url)));
   const c = makeGpaComplete({}).cfg; assert.deepEqual([c.refWaitMs, c.hardMs, c.staleMs, c.staleCreditsADay], [3_000, 300_000, 1_800_000, 300_000]);
+});
+
+test("a label that acts keeps the five-minute rule; the watching label gets half an hour", async () => {
+  const x = two(5, { deadlineMs: 700, longListLabels: undefined, gpaComplete: { refWaitMs: 100 } }); await x.list("keeper");
+  x.free.mode = "429"; x.clock.skew += 180_000; assert.equal(N((await timed(x.list("keeper"))).r), 5);
+  x.clock.skew += 420_000; const paid = x.c.calls.paid;
+  for (const l of ["keeper", "relay", "wishes", "pusher", "orders"]) assert.ok((await timed(x.list(l))).r.error, l);
+  assert.equal(x.c.calls.paid, paid); assert.equal(N((await timed(x.list("monitor"))).r), 5);
+});
+
+test("what the watching label was given is not handed to a keeper, from the 20 s store or in flight", async () => {
+  const x = two(5, { deadlineMs: 700, ttl: {}, gpaComplete: { refWaitMs: 100 } }); await x.list("monitor");
+  x.free.mode = "429"; x.clock.skew += 600_000;
+  const [m, k] = await Promise.all([timed(x.list("monitor")), timed(x.list("keeper"))]); assert.equal(N(m.r), 5); assert.ok(k.r.error, "in flight: " + JSON.stringify(k.r));
+  assert.ok((await timed(x.list("keeper"))).r.error, "stored"); const paid = x.c.calls.paid;
+  assert.equal(N((await timed(x.list("monitor"))).r), 5); assert.equal(x.c.calls.paid, paid, "the watching label still has its own store");
+  await x.g.submit("monitor", "sendTransaction", ["t"]); x.c.tick(); await timed(x.list("monitor")); assert.ok(x.c.calls.paid > paid, "a send empties that store too");
+});
+
+test("what the watching label was given is not handed to a keeper through the many-markets list", async () => {
+  const x = two(0, { deadlineMs: 700, gpaSupersetMs: 100, gpaComplete: { refWaitMs: 100 } });
+  for (let i = 0; i < 6; i++) x.c.put(name(i), Buffer.from([(i % 3) + 1, 7, 7, 7]));
+  const q = (l, b) => x.list(l, [PROG, { encoding: "base64", commitment: "confirmed", filters: [{ dataSize: 4 }, { memcmp: { offset: 0, bytes: b } }] }]);
+  for (const b of ["2", "3", "4", "2"]) await q("monitor", b);
+  x.free.mode = "429"; x.clock.skew += 600_000;
+  assert.equal(N((await timed(q("monitor", "2"))).r), 2);
+  const k = await timed(q("keeper", "2")); assert.ok(k.r.error, JSON.stringify(k.r));
+});
+
+test("a list on an old reference is counted in /stats and logged, at most one line a minute", async () => {
+  const lines = []; const x = two(5, { log: (l) => lines.push(l), gpaComplete: { refWaitMs: 100 } }); await x.list();
+  const said = () => lines.filter((l) => l.startsWith("LIST ON AN OLD REFERENCE")).length;
+  await x.list(); assert.deepEqual([x.g.stats().gpaComplete.oldRef.lists, said()], [0, 0]);
+  x.free.mode = "429"; x.clock.skew += 180_000; await x.list(); await x.list(); await x.list("other");
+  const o = x.g.stats().gpaComplete.oldRef; assert.deepEqual([o.lists, o.byLabel, o.lastLabel, o.lastAgeS >= 180, said()], [3, { monitor: 2, other: 1 }, "other", true, 1]);
+  x.clock.skew += 61_000; await x.list(); assert.equal(said(), 2); assert.match(lines.filter((l) => l.startsWith("LIST ON")).at(-1), /: 3 since the last such line/);
+});
+
+test("the labels with the long limit can be set from the environment", () => {
+  const of = () => makeGateway({ request: async () => say({ result: 1 }), log: () => {} }).cfg.longListLabels;
+  assert.deepEqual(of(), ["monitor"]);
+  process.env.GW_LONG_LIST_LABELS = "monitor, obs"; try { assert.deepEqual(of(), ["monitor", "obs"]); } finally { delete process.env.GW_LONG_LIST_LABELS; }
 });
 
 test("the ceiling can be set from the environment", () => {
