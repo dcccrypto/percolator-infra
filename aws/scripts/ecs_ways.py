@@ -77,8 +77,8 @@ class Ways(E.Move):
         for a in FORWARD[:steps]:
             self.walk(a)
 
-    def home(self):
-        for a in HOME:
+    def home(self, names_first=True):
+        for a in HOME if names_first else HOME[3:] + HOME[:3]:  # the other order: the tool alone finds out which file does not serve
             self.walk(a)
         self.at_home()
         code, out = self.step("look")
@@ -124,7 +124,7 @@ def possible(steps, fault):
             and all(int(x) - 1 in here for x, y in zip(fault.split("_")[1:], fault.split("_")) if y == "file"))
 
 
-def back_from(steps, fault):
+def back_from(steps, fault, names_first=True):
     def f(self):
         self.forward(steps)
         for x in FAULTS[fault]:
@@ -133,7 +133,7 @@ def back_from(steps, fault):
             self.walk(("robot-back", "a"))
             (self.w / "deaf").unlink()
         print(f"  -- after {steps} steps, sick: {fault or 'nothing'}")
-        self.home()
+        self.home(names_first)
     return f
 
 
@@ -143,6 +143,8 @@ for steps in range(3, len(FORWARD) + 1):
     for fault in FAULTS:
         if possible(steps, fault):
             setattr(Ways, f"test_back_from_{steps}_{fault or 'well'}", back_from(steps, fault))
+            if "file" in fault or "ended" in fault:
+                setattr(Ways, f"test_servers_first_from_{steps}_{fault}", back_from(steps, fault, False))
 
 
 def step_fails(steps, fault):

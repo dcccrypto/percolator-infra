@@ -210,13 +210,29 @@ def posting(n):
     return ok, "Mac: " + (f"{r['landed']} posts landed, last word {r['age']:.0f} s ago, {len(r['held'])} places, {r['sol']:.2f} SOL" if r else "no health file")
 
 
+def settled(n):
+    """as posting, but a robot whose seat has just started (fewer than 5 looks at the markets, one a minute) is waited for: it needs 2 to 4 minutes"""
+    k = seat_of(n)
+    for left in range(60, -1, -1):
+        ok, seen = posting(n)
+        if ok or not (k and signs(k, "LIVE", "on")):
+            break
+        r = aws_robot(k)
+        if r and r[-1]["good"] >= 5 or not left:
+            break
+        if left == 60:
+            say(f"robot {n} is only starting ({seen}): waiting, up to 5 minutes")
+        time.sleep(5 * S.WAIT)
+    return ok, seen
+
+
 def others_post(n):
     for i in range(3):
         if i != n:
-            ok, seen = posting(i)
+            ok, seen = settled(i)
             if not ok:
                 k = seat_of(i)
-                first = f"After a start of its seat it takes 2 to 4 minutes. If it stays so:{next_step('robot-back', k)}" if k and signs(k, "LIVE", "on") else f"It is the Mac's: launchctl kickstart -k gui/{os.getuid()}/{label(i)}"
+                first = f"The Mac's robot can take its place.{next_step('robot-back', k)}" if k and signs(k, "LIVE", "on") else f"It is the Mac's: launchctl kickstart -k gui/{os.getuid()}/{label(i)}"
                 raise Refused(f"robot {i} does not post ({seen}): with robot {n} away there would be one price of three, and no market has a price. {first}")
 
 
@@ -482,7 +498,7 @@ def robot_image(digest):
         td = definition(service(k)["taskDefinition"])
         e = env_of(td)
         if e.get("ORDERS") == "live":
-            raise (Failed if touched else Refused)(f"seat {k}'s order server signs: a new image for it is another step")
+            raise (Failed if touched else Refused)(f"seat {k}'s order server signs: it comes to the Mac before its seat gets another image.{next_step('servers-back', k)}")
         if service(k)["desiredCount"] != 1:
             raise (Failed if touched else Refused)(f"seat {k} is down: `start` or `robot-back {k}` first")
         if e.get("LIVE") == "on" and posted[k] and td["containerDefinitions"][0]["image"] != S.IMAGE + digest:
@@ -516,7 +532,7 @@ def robot_live(k):
         ok, seen = posting(n)
         if ok and not pids(label(n)):
             return say(f"seat {k}'s robot signs already: {seen}")
-        raise Refused(f"seat {k} is set to sign ({seen}; the Mac's robot {'RUNS' if pids(label(n)) else 'is off'}): robot-back {k} first")
+        raise Refused(f"seat {k} is set to sign ({seen}; the Mac's robot {'RUNS' if pids(label(n)) else 'is off'}).{next_step('robot-back', k)}")
     if feed_lists() != str(RUN / "user-feeds-0.json"):
         raise Refused("the Mac's feed still wants two of three lists: `feed one` first, or new tokens reach no order server")
     same_robot(k)
@@ -672,16 +688,19 @@ def others_trade(n):
 def mac_servers(moved):
     """the Mac's servers but for those in `moved` run and find the others where they are. One at a time, those that do not trade first, and the next only when the last one takes orders"""
     for i in sorted((i for i in range(3) if i not in moved), key=lambda i: trades(i)[0]):
-        had = max(1, markets_of(i))
-        if not S.answers(i):
-            S.mac_start(server(i), i)
-        elif not S.peers_right(i, bool(moved)) and trades(i)[0]:
+        had, there = max(1, markets_of(i)), S.answers(i)
+        if there and not S.peers_right(i, bool(moved)) and trades(i)[0]:
             try:
                 others_trade(i)
             except Refused as x:
                 raise Failed(f"the Mac's order server {i + 1} has to start anew and is left alone: {x}")
-        S.mac_peers(i, bool(moved))
-        S.wait_for(f"the Mac's order server {i + 1} takes orders", takes(i, least=0.95 * had), 6)
+        try:
+            if not there:
+                S.mac_start(server(i), i)
+            S.mac_peers(i, bool(moved))
+            S.wait_for(f"the Mac's order server {i + 1} takes orders", takes(i, least=0.95 * had), 6)
+        except Failed as x:
+            raise Failed(f"{x}{next_step('mac-server', str(i + 1))}")
 
 
 def server_away(n):
@@ -700,14 +719,14 @@ def servers_live(k):
         ok, seen = trades(n)
         if ok and not pids(server(n)):
             return say(f"seat {k}'s order server signs already: {seen}")
-        raise Refused(f"seat {k}'s order server is set to sign ({seen}; the Mac's {'RUNS' if pids(server(n)) else 'is off'}): servers-back {k} first")
+        raise Refused(f"seat {k}'s order server is set to sign ({seen}; the Mac's {'RUNS' if pids(server(n)) else 'is off'}).{next_step('servers-back', k)}")
     if e.get("LIVE") != "on" or service(k)["desiredCount"] != 1:
-        raise Refused(f"the robot first: robot-live {k}")
+        raise Refused(f"the robot first.{next_step('robot-live', k)}")
     same_servers(k)
     server_ready(k)
     others_trade(n)
     others_post(n)  # the seat starts anew: its robot is away for that time
-    if not works(lambda: posting(n)):
+    if not works(lambda: settled(n)):
         raise Refused(f"robot {n} itself does not post.{next_step('robot-back', k)}")
     moved = {n} | S.signing_on_aws()
     if any(not S.peers_right(i, True) for i in range(3) if i not in moved) and not works(lambda: trades(n, by_name=True)):

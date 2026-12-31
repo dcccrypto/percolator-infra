@@ -522,6 +522,35 @@ class Move(unittest.TestCase):
         code, out = self.step("servers-back", "a", "anyway")
         self.assertEqual(code, 0, out)
 
+    def test_a_robot_that_is_only_starting_is_waited_for(self):
+        self.all_out()
+        self.sick("silent", "b")
+        t = threading.Timer(3, (self.w / "silent").unlink)
+        t.start()
+        code, out = self.step("servers-back", "a", FAKE_YOUNG="1")
+        t.join()
+        self.assertEqual((code, self.servers()), (0, (["mac", "mac", "aws"], [2, 2, 2])), out)
+
+    def test_every_refusal_that_wants_another_step_says_next(self):
+        self.robots_away("a")
+        self.first(("servers-live", "b"), ("robot-live", "b"))
+        self.assertEqual(self.step("servers-live", "a")[0], 0)
+        self.first(("robot-image", OLD), ("servers-back", "a"))
+        self.sick("deaf", "a")
+        self.first(("servers-live", "a"), ("servers-back", "a"))
+        self.sick("silent", "a")
+        self.first(("robot-live", "a"), ("robot-back", "a"))
+
+    def test_a_server_of_the_mac_that_fails_in_the_middle_of_a_step_is_named(self):
+        """the server on AWS is sick, so nobody is asked before it comes back; then the Mac's server 1 has to start anew and does not come"""
+        self.all_out()
+        (self.w / "home/leanmig/lanes/live-test-1225/svc/run/orders-bundle.0").write_text(STOCK + "\n")
+        self.sick("deaf")
+        self.lctl("bootout", "gui/1/com.percolator.livetest-orders0")
+        self.sick("bad-files", f"0 {STOCK}\n")
+        code, out = self.step("servers-back", "b")
+        self.assertEqual((code, out.strip().splitlines()[-1]), (3, "NEXT: mac-server 1"), out)
+
     def test_robot_back_is_done_when_the_seats_server_takes_orders(self):
         self.all_out()
         self.sick("young", "14")
