@@ -3,7 +3,8 @@
 new image, which know each other by their keys; the seats as in robots.py, robots signing. Stand-ins: ECS and its logs, launchctl, Cloudflare (a name is a port of
 this runner that leads to the Mac's side or to a seat), the Mac's robot 0. Not in it: an order (the chain copy has only the price program; percolator-lean's
 rows fill orders with these servers) and file 35 on the Mac's side (its mixed rows have it).
-usage: servers.py NEW_IMAGE OUT   (docker, sudo, node with litesvm at $LITESVM_AT)"""
+usage: servers.py NEW_IMAGE OUT [kill]   kill: servers-live is killed half way, for a once the Mac's server is off, for b once its name points to AWS; then servers-back
+(docker, sudo, node with litesvm at $LITESVM_AT)"""
 import json, os, pathlib, re, subprocess, sys, threading, time, urllib.request
 
 if os.environ.get("GITHUB_ACTIONS") != "true":
@@ -12,7 +13,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "aws/scripts"))
 import ecs_test as E
 
-IMAGE, OUT = sys.argv[1], pathlib.Path(sys.argv[2]).resolve()
+IMAGE, OUT, KILL = sys.argv[1], pathlib.Path(sys.argv[2]).resolve(), sys.argv[3:] == ["kill"]
 OUT.mkdir(parents=True, exist_ok=True)
 began, table = time.time(), []
 PEERS = [f"ws://127.0.0.1:1900{n}" for n in (1, 2, 3)]
@@ -153,7 +154,7 @@ try:
     for i, k in ((1, "a"), (2, "b")):
         (m.w / f"secrets/seat-{k}-keypair").write_text(keys[i]["text"])
         box = w["tds"][w["services"][k]["td"]]["containerDefinitions"][0]
-        box["image"] = E.IMG + E.OLD  # the same image by another name
+        box["image"] = E.IMG + (E.NEW if KILL else E.OLD)  # the same image by another name
         box["linuxParameters"] = {"capabilities": {"add": [], "drop": ["AUDIT_WRITE", "FSETID", "MKNOD", "NET_BIND_SERVICE", "NET_RAW", "SETFCAP", "SETPCAP", "SYS_CHROOT"]}}
         box["environment"] = [{"name": n, "value": v} for n, v in {
             "ROLE": "seat", "SEAT_IDX": str(i), "SET_KEYS": ",".join(x["pub"] for x in keys), "LIVE": "on", "ORDERS": "dry", "ORDERS_PEERS": ",".join(PEERS), "MANIFEST_GZ_B64": manifest, "MANIFEST_MORE_GZ_B64": more,
@@ -216,47 +217,66 @@ exec docker run --rm --init --name "mac-orders$n-$$" --network container:net-m -
     most = min(len(x["markets"]) for x in pages())
     say(f"the Mac's three servers hear each other, {most} markets")
     until("both robots of the seats post", lambda: all(landed(n) > 3 for n in (1, 2)), 4)
-    step("robot-image", E.NEW)  # while both sign: one after the other
+    if not KILL:
+        step("robot-image", E.NEW)  # while both sign: one after the other
     until("both seats have said how their servers are", lambda: all(re.search(r"sup: price server slot=\d+ peers=0 markets=(\d{3})", logs(k)) for k in "ab"), 12)
     threading.Thread(target=watch, daemon=True).start()
 
     mine = lambda: [("aws" if (m.w / f"dns-{n}").exists() and (m.w / f"dns-{n}").read_text().startswith("aws") else "mac", (x or {}).get("idx"), (x or {}).get("peers")) for n, x in zip((1, 2, 3), pages())]
-    for k, n in (("a", 1), ("b", 2)):
-        text = step("servers-live", k)
-        table.append((f"order server {n + 1} moves to AWS", re.search(r"signs on AWS, (.*?)\. Now", text)[1]))
-        assert mine()[n] == ("aws", n, 2), mine()
-    assert mine() == [("mac", 0, 2), ("aws", 1, 2), ("aws", 2, 2)], mine()
-    say(f"two servers on AWS, one on the Mac: {mine()}; moments with fewer than two servers that trade (second, how long): {few}")
-    assert not few, few
-    was = [landed(n) for n in (1, 2)]
-    until("the seats' robots go on", lambda: all(landed(n) > a + 2 for n, a in zip((1, 2), was)), 3)
+    if KILL:
+        for k, n, what, there in (("a", 1, "the Mac's server is off", lambda: not (m.w / "job-com.percolator.livetest-orders1").exists()), ("b", 2, "its name points to AWS", lambda: mine()[2][0] == "aws")):
+            p = subprocess.Popen([sys.executable, str(m.root / "aws/scripts/ecs.py"), "servers-live", k], env=m.env, stdout=log, stderr=log)
+            while not there():
+                assert p.poll() is None, f"servers-live {k} ended by itself, exit {p.returncode}"
+                time.sleep(0.05)
+            p.kill()
+            p.wait()
+            say(f"servers-live {k} killed when {what}: {mine()}")
+            t = time.time()
+            step("servers-back", k)
+            table.append((f"order server {n + 1} back after a kill when {what}", f"{time.time() - t:.0f} s"))
+            until("all three on the Mac", lambda: all(good(x, 0.9 * most) and x["peers"] == 2 for x in pages()), 3)
+            say(f"moments with fewer than two servers that trade: {few}")
+            assert mine() == [("mac", n, 2) for n in range(3)] and not few, (mine(), few)
+        was = [landed(n) for n in (1, 2)]
+        until("the seats' robots go on", lambda: all(landed(n) > a + 2 for n, a in zip((1, 2), was)), 4)
+    else:
+        for k, n in (("a", 1), ("b", 2)):
+            text = step("servers-live", k)
+            table.append((f"order server {n + 1} moves to AWS", re.search(r"signs on AWS, (.*?)\. Now", text)[1]))
+            assert mine()[n] == ("aws", n, 2), mine()
+        assert mine() == [("mac", 0, 2), ("aws", 1, 2), ("aws", 2, 2)], mine()
+        say(f"two servers on AWS, one on the Mac: {mine()}; moments with fewer than two servers that trade (second, how long): {few}")
+        assert not few, few
+        was = [landed(n) for n in (1, 2)]
+        until("the seats' robots go on", lambda: all(landed(n) > a + 2 for n, a in zip((1, 2), was)), 3)
 
-    step("stop")
-    until("nothing trades after the emergency stop", lambda: sum(bool(x) for x in pages()) == 1, 1)
-    n0 = len(few)
-    step("start")
-    until("all three again", lambda: all(good(x, 0.9 * most) and x["peers"] == 2 for x in pages()), 5)
-    time.sleep(2)
-    say(f"stop and start: {few}")
-    del few[:]
-    for k, n in (("b", 2), ("a", 1)):
-        t = time.time()
-        step("servers-back", k)
-        table.append((f"order server {n + 1} back to the Mac", f"{time.time() - t:.0f} s"))
-        assert mine()[n][:2] == ("mac", n), mine()
-    until("all three on the Mac", lambda: all(good(x, 0.9 * most) and x["peers"] == 2 for x in pages()), 3)
-    say(f"on the way back, moments with fewer than two servers that trade: {few}")
-    assert mine() == [("mac", n, 2) for n in range(3)], mine()
-    assert not few, few
+        step("stop")
+        until("nothing trades after the emergency stop", lambda: sum(bool(x) for x in pages()) == 1, 1)
+        n0 = len(few)
+        step("start")
+        until("all three again", lambda: all(good(x, 0.9 * most) and x["peers"] == 2 for x in pages()), 5)
+        time.sleep(2)
+        say(f"stop and start: {few}")
+        del few[:]
+        for k, n in (("b", 2), ("a", 1)):
+            t = time.time()
+            step("servers-back", k)
+            table.append((f"order server {n + 1} back to the Mac", f"{time.time() - t:.0f} s"))
+            assert mine()[n][:2] == ("mac", n), mine()
+        until("all three on the Mac", lambda: all(good(x, 0.9 * most) and x["peers"] == 2 for x in pages()), 3)
+        say(f"on the way back, moments with fewer than two servers that trade: {few}")
+        assert mine() == [("mac", n, 2) for n in range(3)], mine()
+        assert not few, few
     step("look")
     assert not (m.w / "broken").exists()
     for k in "ab":
         assert not re.search(r"ALERT devnet-one(?!.*(no other price server|fresh price))", logs(k)), [l for l in logs(k).splitlines() if "ALERT" in l][:5]
     rows = [f"- {a}: {b}" for a, b in table]
-    say("VERIFIED: the order servers' move and the way back, with the real image on both sides\n" + "\n".join(rows))
+    say(f"VERIFIED: the order servers' {'way back after a kill' if KILL else 'move and the way back'}, with the real image on both sides\n" + "\n".join(rows))
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-            f.write("\n".join(["## Order servers: rehearsed", *rows, ""]))
+            f.write("\n".join([f"## Order servers: rehearsed{', killed half way' if KILL else ''}", *rows, ""]))
 finally:
     ending = True
     (OUT / "keys.json").unlink(missing_ok=True)

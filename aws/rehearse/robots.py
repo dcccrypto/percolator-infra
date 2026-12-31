@@ -30,7 +30,7 @@ def chain(path=""):
 
 
 tfvars = (ROOT / "aws/devnet/devnet.tfvars").read_text()
-old = re.search(r"percolator-devnet-one@(sha256:866de7a0[0-9a-f]{56})", tfvars)[1]
+old = "sha256:866de7a0e5f35271141fb0e6d2734dd9244f3b7a60f15297a29a829a1f50ae91"  # what the seats ran before the move of 31 Dec
 first = re.search(r'PFP_FIRST_FEEDS = "([^"]+)"', tfvars)[1]
 log = open(OUT / "chain.log", "w")
 node = subprocess.Popen(["node", str(ROOT / "aws/rehearse/chain.mjs"), str(OUT)], stdout=log, stderr=log)

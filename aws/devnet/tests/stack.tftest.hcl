@@ -9,6 +9,7 @@ mock_provider "aws" {
 
 # devnet.tfvars records what is applied, and the runs are read on top of it: no run sees recorded seats unless it sets its own
 variables {
+  plan_read    = "ecs-1231" # hold.tf
   seats        = {}
   snap_url     = ""
   pushfeed_env = {}
@@ -168,6 +169,26 @@ run "refuses_a_limit_store_without_the_tunnel" {
     limits_store = true
   }
   expect_failures = [terraform_data.ready]
+}
+
+# hold.tf: what ecs.py changed is not in tofu's state, so no plan and no apply until somebody gives the word
+run "refused_while_held" {
+  command = plan
+  variables { plan_read = "" }
+  expect_failures = [terraform_data.ready]
+}
+run "refused_with_another_word" {
+  command = plan
+  variables { plan_read = "yes" }
+  expect_failures = [terraform_data.ready]
+}
+run "refused_while_held_with_a_seat_alone_too" { # an apply with -target of one seat does not look at `ready`
+  command = plan
+  variables {
+    plan_read = ""
+    seats     = { a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true } }
+  }
+  expect_failures = [terraform_data.ready, terraform_data.seats_ready]
 }
 
 run "refuses_unpinned_image" {

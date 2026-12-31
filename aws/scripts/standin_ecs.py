@@ -120,6 +120,8 @@ def turn(w):
                 broken(f"seat {k} starts to sign while the Mac's robot {IDX[k]} runs")
             if orders and k in IDX and mac_runs(IDX[k], "livetest-orders"):
                 broken(f"seat {k} starts to sign orders while the Mac's order server {IDX[k] + 1} runs")
+            if not orders and k in IDX and (W / f"dns-{IDX[k] + 1}").exists() and (W / f"dns-{IDX[k] + 1}").read_text().startswith("aws"):
+                (W / "dry-behind-its-name").write_text(k)
             tid = f"t{len(w['tasks']):03d}{k}"
             w["tasks"][tid] = {"k": k, "td": s["td"], "status": "RUNNING", "at": time.time(), "looks": 0}
             s["state"] = "IN_PROGRESS"
@@ -242,6 +244,11 @@ def launchctl(a):
     elif what == "kickstart":
         if not job.exists():
             return 113
+        going = W / "restarted"  # the last server that was told to end so
+        if "livetest-orders" in name:
+            if going.exists() and running(int(going.read_text())):
+                broken(f"{name} is restarted while the server before it still ends: two of them load at once")
+            going.write_text(job.read_text())
         os.kill(int(job.read_text()), signal.SIGTERM)
         begin(name, job)
     elif what == "bootstrap":
@@ -271,6 +278,8 @@ def begin(name, job):
 def robot(n, d):
     """what a robot of the Mac shows of itself; for the feed only the process"""
     landed = 0
+    if "livetest-orders" in n and os.environ.get("FAKE_SLOW_END"):  # it takes a moment to end, and still answers
+        signal.signal(signal.SIGTERM, lambda *_: (time.sleep(1), os._exit(0)))
     while True:
         landed += 1
         if n.isdigit():

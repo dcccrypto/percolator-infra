@@ -31,8 +31,17 @@ Measured 31 Dec on an ARM runner of GitHub, one minute a row, server, relay and 
 So 0.25 vCPU does not carry 8 orders a second: with the robot about 0.20 is left for them. 0.5 does. A seat short of CPU does not get slow, it loses most orders. Both seats at 0.5 vCPU and 2 GB: about 72 USD a month in all, 58 with 0.25. Not measured: a Fargate core against a runner's, and orders beyond 20 a second.
 
 ## When EC2 answers again
-tofu's state still names the old task definitions. **Before any other `step.py` or `apply`:**
-1. `ecs.py look`; write what runs into `devnet.tfvars` (image and CPU of each seat, `live` of each seat, main image, `helper`, `helper_pubkey`, `helper_live`) by PR. `helper*` exist in tofu only once #69 is merged.
-2. `tofu plan`, nothing else. Expected: new task definitions for the services that were changed here, and the role policy, all with the content that already runs. If a setting differs from what runs, correct the file first.
-3. Applying that starts each changed task once more: one seat at a time, a price key is away for the length of a restart, the main task for about 5 minutes. A seat must not be applied with `live = false` while its robot is off on the Mac.
-Not tried: no plan has been possible since the first of these steps.
+tofu's state is from before these steps. `devnet.tfvars` says what runs since 31 Dec, and `hold.tf` refuses every plan and apply, and every step of `step.py`, until somebody gives the word `ecs-1231`. An apply of older settings would make both seats dry while the Mac's copies are off: no prices, no fills.
+1. `ecs.py file-check`: is `devnet.tfvars` what runs? It changes nothing and needs no EC2. If it says no: correct the file by PR first.
+2. In `aws/devnet`, on main: `tofu plan -var-file=devnet.tfvars -var plan_read=ecs-1231 -out=read.tfplan`. It fails as long as EC2 does not answer.
+3. Read it all. Expected:
+   - three task definitions replaced by ones with the content that already runs, and their three services updated;
+   - `helper_ready` created;
+   - what waited: the words of the seats' log filters and `KEEPER_KEYS` of the main task, if `file-check` named it.
+
+   Anything of the network, the disks, the keys or a bucket: do not apply. `LIVE`, `ORDERS`, `HELPER_LIVE`, an image or a cpu that differs from `ecs.py look`: do not apply.
+4. `tofu apply read.tfplan`, that saved plan and no other. Seat a starts anew, then seat b: each key is away for some minutes and the other two work, so key 0 on the Mac has to work. The main task is away for about 5 minutes.
+5. `ecs.py look` and `ecs.py file-check`, then a PR with `held = ""` and without the hold's `refused_*` runs in `tests/stack.tftest.hcl`. After that `step.py` works again.
+
+Whoever changes something by `ecs.py` before that brings `devnet.tfvars` up to date by PR. The hold is in the code: a checkout older than it does not refuse, so apply only from main.
+Not tried: no plan against the real state has been possible since the first of these steps. An offline plan shows the three definitions as ecs.py made them.

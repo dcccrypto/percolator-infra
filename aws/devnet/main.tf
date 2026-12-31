@@ -126,6 +126,10 @@ resource "terraform_data" "ready" {
       error_message = "the keeper needs its own new key (public address in devnet.tfvars)."
     }
     precondition {
+      condition     = local.held == "" || var.plan_read == local.held
+      error_message = "HELD: ecs.py changed what runs and tofu has not caught up; an apply can stop prices and orders. RUNBOOK-ecs.md, When EC2 answers again."
+    }
+    precondition {
       condition     = !var.run || !var.pyth_pusher || (can(regex(local.address, var.pusher_pubkey)) && var.keeper_pubkey != var.pusher_pubkey)
       error_message = "the pusher needs its own new key (public address in devnet.tfvars)."
     }

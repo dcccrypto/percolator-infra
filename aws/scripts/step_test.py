@@ -29,6 +29,10 @@ if cmd in ("plan", "apply"):
     open(str(world) + ".tokens", "a").write(cmd + " " + token + "\n")
     if os.environ.get("FAKE_NEEDS_LOGIN") and not token.startswith("fetched-"):
         sys.exit("Error: ExpiredToken: the security token included in the request is expired")
+hold = root / "hold.tf"
+word = re.search(r'held = "([^"]*)"', hold.read_text())[1] if hold.exists() else ""
+if cmd == "plan" and word and f"-var=plan_read={word}" not in args:
+    sys.exit("Error: HELD")
 def want():
     t = (root / "devnet.tfvars").read_text(); m = (root / "../../hosts/manifest/devnet2/stack-manifest.public.json").resolve().read_text()
     top = lambda n: re.search(rf'(?m)^{n}[ \t]*=[ \t]*"?([^"\s#]*)', t).group(1)
@@ -358,6 +362,38 @@ class Steps(unittest.TestCase):
         code, out = self.step("plan")
         self.assertEqual((code, self.applies()), (0, []), out)
         self.assertIn("nothing to change", out)
+
+    def hold(self, word):
+        """main holds tofu (hold.tf); this stand-in for tofu says no to a plan without the word, as the real one"""
+        (self.origin / "aws/devnet/hold.tf").write_text(f'# why\nlocals {{ held = "{word}" }}\n')
+        self.git(self.origin, "add", ".")
+        self.git(self.origin, "commit", "-qm", "hold")
+
+    def test_no_step_and_no_way_back_while_tofu_is_held(self):
+        code, out = self.step("price-live", "a")
+        self.assertEqual(code, 0, out)
+        before, applied, journal = self.state(), len(self.applies()), (self.root / "aws/devnet/.step-journal.json").read_text()
+        self.hold("ecs-1")
+        for args in (("seats-image", NEW), ("price-live", "b"), ("orders-live", "a"), ("manifest",), ("back",)):
+            code, out = self.step(*args)
+            self.assertEqual((code, self.state(), len(self.applies())), (2, before, applied), out)
+            self.assertIn("When EC2 answers again", out)
+        self.assertEqual((self.root / "aws/devnet/.step-journal.json").read_text(), journal)
+        self.assertEqual([x for x in self.mac() if not x.startswith("ecs:")], [])
+        code, out = self.step("plan")  # it is read, never applied
+        self.assertEqual((code, len(self.applies())), (0, applied), out)
+        self.hold("")
+        code, out = self.step("back")
+        self.assertEqual(code, 0, out)
+
+    def test_a_held_plan_with_a_change_is_shown_and_not_applied(self):
+        self.hold("ecs-1")
+        w = self.state()
+        w["b"] = {**w["b"], "env": {**w["b"]["env"], "LIVE": "on"}}
+        self.world.write_text(json.dumps(w))
+        code, out = self.step("plan")
+        self.assertEqual((code, self.applies()), (2, []), out)
+        self.assertIn('seat["b"]', out)
 
     def test_seats_image_and_back(self):
         code, out = self.step("seats-image", NEW)

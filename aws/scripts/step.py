@@ -409,15 +409,27 @@ def build(name, args, tf):
 
 
 # ---- tofu, logs ----------------------------------------------------------------------------------------------------------------------------
+def held(root):
+    """the word in hold.tf while tofu's state is older than what runs; "" when nothing is held"""
+    f = root / "aws/devnet/hold.tf"
+    if not f.exists():
+        return ""
+    m = re.search(r'(?m)^locals \{ held = "([^"]*)" \}$', f.read_text())
+    if not m:
+        raise Refused("aws/devnet/hold.tf does not say whether tofu is held")
+    return m[1]
+
+
 def plan_apply(root, rules, label):
     """plan, look at what it would change, apply that very plan. -> True if something was applied"""
     d = [f"-chdir={root / 'aws/devnet'}"]
+    word = [f"-var=plan_read={held(root)}"] if not rules and held(root) else []  # without rules any change is refused: that plan is only read
     rules = with_waiting(rules) if rules else rules
     with tempfile.TemporaryDirectory() as tmp:
         out = os.path.join(tmp, "step.plan")
         try:
             run(TOFU + d + ["fmt", "devnet.tfvars"])  # what a step writes is recorded in the repo, and CI wants it formatted
-            run(TOFU + d + ["plan", "-input=false", "-no-color", "-var-file=devnet.tfvars", f"-out={out}"])
+            run(TOFU + d + ["plan", "-input=false", "-no-color", "-var-file=devnet.tfvars", *word, f"-out={out}"])
             changed, problems = guard(json.loads(run(TOFU + d + ["show", "-json", out])), rules)
         except Failed as e:
             raise Refused(f"the plan failed:\n{e}")
@@ -637,6 +649,31 @@ def job_in(label):
     wait_for(f"{label} is loaded", probe, 1)
 
 
+def pids(name):
+    """the job's process and all below it (the robot itself is a child of the one that launchd started)"""
+    r = subprocess.run(LAUNCHCTL + ["print", f"gui/{os.getuid()}/{name}"], capture_output=True, text=True)
+    m = re.search(r"(?m)^\s*pid = (\d+)", r.stdout) if r.returncode == 0 else None
+    if not m:
+        return set()
+    child = {}
+    for l in subprocess.run(["ps", "-axo", "pid=,ppid="], capture_output=True, text=True).stdout.splitlines():
+        p, q = map(int, l.split())
+        child.setdefault(q, []).append(p)
+    out, todo = set(), [int(m[1])]
+    while todo:
+        p = todo.pop()
+        if p not in out:
+            out.add(p)
+            todo += child.get(p, [])
+    return out
+
+
+def alive(p):
+    """a process that ended and waits to be collected signs nothing"""
+    r = subprocess.run(["ps", "-o", "stat=", "-p", str(p)], capture_output=True, text=True).stdout.strip()
+    return bool(r) and not r.startswith("Z")
+
+
 def answers(i):
     return status_of(MAC.format(port=24851 + i))[0] == i
 
@@ -669,7 +706,7 @@ def mac_peers(i, public):
     want = [f"ws://127.0.0.1:{24851 + n}" if n == i else f"wss://devnet-price-{n + 1}.{ZONE}" for n in range(3)] if public else None
     if extra.get("peers") == want:
         return
-    old = f.read_text() if f.exists() else None
+    old, was = f.read_text() if f.exists() else None, pids(f"com.percolator.livetest-orders{i}")
     extra.pop("peers", None)
     if want:
         extra["peers"] = want
@@ -683,8 +720,13 @@ def mac_peers(i, public):
         lctl("kickstart", "-k", f"gui/{os.getuid()}/com.percolator.livetest-orders{i}")
 
     put(json.dumps(extra) + "\n")
+    def back():
+        left = [p for p in was if alive(p)]  # the old one may still answer for a moment
+        s = status_of(MAC.format(port=24851 + i))
+        return not left and s[0] == i and (s[1] or 0) >= 1, f"the old one runs still {left}" if left else f"idx/peers {s}"
+
     try:  # one at a time: it is back, and with another, before the next is touched
-        wait_for(f"Mac server {i + 1} is back with another", lambda: (((s := status_of(MAC.format(port=24851 + i)))[0] == i and (s[1] or 0) >= 1), f"idx/peers {s}"), 2)
+        wait_for(f"Mac server {i + 1} is back with another", back, 2)
     except Failed:
         put(old)
         raise
@@ -962,6 +1004,9 @@ def main(argv, root=ROOT):
         if (root / "aws/scripts/step.py").read_bytes() != mine and os.environ.get("STEP_SYNCED") != "1":
             os.environ["STEP_SYNCED"] = "1"  # main brought a newer step.py: that one runs (the lock goes with this process image)
             os.execv(sys.executable, [sys.executable, str(root / "aws/scripts/step.py"), *argv])
+        if held(root) and name != "plan":
+            raise Refused("ecs.py changed what runs and tofu's state is older: no step and no `back` until a plan was read (aws/RUNBOOK-ecs.md, When EC2 answers again). "
+                          "Until then: aws/scripts/ecs.py")
         if name == "plan":
             plan_apply(root, {}, "plan")
         elif name == "back":
