@@ -756,6 +756,11 @@ class Move(unittest.TestCase):
         self.assertIn(f"main task: percolator-devnet-one:1, 1 of 1 running, {'1' * 12}, history {self.OLD_COPY}", self.step("look")[1])
         self.assertEqual(self.step("indexer-new", NEW, self.NEW_COPY)[0], 0)
         self.assertIn(f"{'2' * 12}, history {self.NEW_COPY}", self.step("look")[1])
+        w = self.state()
+        del w["services"]["e"]
+        (self.w / "ecs.json").write_text(json.dumps(w))
+        code, out = self.step("look")
+        self.assertEqual((code, "main task: not known" in out, "the Mac's feed reads" in out), (0, True, True), out)
 
     def test_the_indexer_step_cut_off_after_each_change(self):
         """killed after the registration, then after the update of the service: indexer-back and the step itself both work from there"""

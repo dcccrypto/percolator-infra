@@ -348,13 +348,16 @@ def look():
     for n in range(3):
         ok, seen = trades(n)
         say(f"order server {n + 1}: {'trades' if ok else 'DOES NOT TRADE'}. {seen}")
-    s = service(None)
-    td = definition(s["taskDefinition"])
     try:
-        history = copy_of(td)[1]
-    except Refused:
-        history = "unknown"
-    say(f"main task: {short(s['taskDefinition'])}, {s['runningCount']} of {s['desiredCount']} running, {td['containerDefinitions'][0]['image'][-64:][:12]}, history {history}")
+        s = service(None)
+        td = definition(s["taskDefinition"])
+        try:
+            history = copy_of(td)[1]
+        except Refused:
+            history = "unknown"
+        say(f"main task: {short(s['taskDefinition'])}, {s['runningCount']} of {s['desiredCount']} running, {td['containerDefinitions'][0]['image'][-64:][:12]}, history {history}")
+    except (Failed, Refused) as x:  # the seats and the Mac are said all the same
+        say(f"main task: not known ({str(x).splitlines()[0][:160]})")
     if not S.is_in(FEED):
         say(FEED_OFF)
     say(f"the Mac's feed reads {'the list of robot 0' if feed_lists() else 'all three lists'}, {feed_state()} markets with a fresh price")
