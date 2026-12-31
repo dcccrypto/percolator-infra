@@ -440,6 +440,26 @@ class Move(unittest.TestCase):
         code, out = self.step("servers-back", "a")
         self.assertEqual((code, self.servers(), self.seat("a")["LIVE"], self.seat("a")["desired"]), (0, (["mac"] * 3, [2, 2, 2]), "on", 1), out)
 
+    def test_servers_back_waits_for_the_public_name(self):
+        self.robots_away("a", "b")
+        for k in "ab":
+            code, out = self.step("servers-live", k)
+            self.assertEqual(code, 0, out)
+        (self.w / "name-late").write_text("6")
+        for k, left in (("a", ["mac", "mac", "aws"]), ("b", ["mac"] * 3)):  # the stand-in for launchctl says it when a server is restarted while a name is still away
+            code, out = self.step("servers-back", k)
+            self.assertEqual((code, self.servers()), (0, (left, [2, 2, 2])), out)
+
+    def test_servers_back_when_the_public_name_stays_away(self):
+        self.robots_away("a")
+        self.assertEqual(self.step("servers-live", "a")[0], 0)
+        (self.w / "name-late").write_text("1000000")
+        code, out = self.step("servers-back", "a")
+        self.assertEqual((code, self.seat("a")["ORDERS"], self.seat("a")["LIVE"], self.seat("a")["desired"], self.mac(1, "livetest-orders")), (3, "dry", "on", 1, True), out)
+        (self.w / "name-late").unlink()
+        code, out = self.step("servers-back", "a")
+        self.assertEqual((code, self.servers()), (0, (["mac"] * 3, [2, 2, 2])), out)
+
     def server_cuts(self, part, name, *before):
         """as cut_everywhere, for the servers; part 0 of 2 takes the even places"""
         self.robots_away("a")

@@ -516,11 +516,11 @@ def seat_of(n):
     return next((k for k, i in SEAT_IDX.items() if i == n), None)
 
 
-def trades(n, least=1, sees=1):
-    """does order server n + 1 work, wherever it is: its place in the set, so many markets with a fresh price, a line to the chain, and others that it hears"""
+def trades(n, least=1, sees=1, by_name=False):
+    """does order server n + 1 work, wherever it is: its place in the set, so many markets with a fresh price, a line to the chain, and others that it hears. by_name: as everybody sees it, also when it is the Mac's"""
     aws = seat_of(n) and signs(seat_of(n), "ORDERS", "live")
     try:
-        x = S.get_json(S.PUBLIC.format(n=n + 1) if aws else S.MAC.format(port=24851 + n))
+        x = S.get_json(S.PUBLIC.format(n=n + 1) if aws or by_name else S.MAC.format(port=24851 + n))
         m = x["markets"]
         fresh = sum(1 for y in m if y.get("priceAgeMs") is not None and y["priceAgeMs"] < 20_000)
         ok = x["idx"] == n and x["peers"] >= sees and x.get("ws") != "down" and fresh >= least
@@ -644,12 +644,14 @@ def servers_back(k):
     finally:  # the robot again, whatever became of the server; the last lines wait for it
         if again:
             S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--desired-count", "1")
+    # the next lines restart the Mac's other servers, one at a time: until this one trades by its public name, only one name of three would fill orders then (31 Dec: twice for about 15 s)
+    S.wait_for(f"devnet-price-{n + 1} trades on the Mac", lambda: trades(n, least=max(1, 0.95 * markets_of(n)), by_name=True), 10)
     moved = S.signing_on_aws()
     mac_servers(moved)
     S.mac_is(moved)  # the watch of the three servers runs again when all three are here
     if service(k)["desiredCount"] != 1 or service(k)["taskDefinition"] != dry or service(k)["runningCount"] != 1:
         deploy(k, dry, 1)
-    S.wait_for(f"devnet-price-{n + 1} is the Mac's again", lambda: ((s := S.status_of(S.PUBLIC.format(n=n + 1)))[0] == n and (s[1] or 0) >= 1, f"idx/peers {s}"), 5)
+    S.wait_for(f"devnet-price-{n + 1} is the Mac's again", lambda: trades(n, by_name=True), 5)
     say(f"DONE servers-back {k}: order server {n + 1} is the Mac's, seat {k}'s is dry")
 
 
