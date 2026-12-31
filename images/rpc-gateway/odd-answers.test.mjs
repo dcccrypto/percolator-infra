@@ -66,3 +66,24 @@ test("a node that answers no accounts for a while is left alone with them: the o
 test("one thing in a batch that is no request gets its own error, the others their answers", async () => {
   const { g } = mk(() => text(7)); after(() => g.close()); const v = await within(g.handle("a", [null, { id: 1, method: "getBalance", params: [K("A")] }, 5, { id: 2 }]), 3000, "the batch"); assert.deepEqual(v.map((x) => x.result ?? x.error.code), [-32600, 7, -32600, -32600]); assert.deepEqual(v.map((x) => x.id), [null, 1, null, 2]);
 });
+
+// the second node fails, too, after the first one's odd answer: the first is asked once more, nobody waits for the deadline
+const fails = { "429": () => ({ status: 429, text: "slow down" }), "500": () => ({ status: 500, text: "" }), "no result": () => ({ status: 200, text: "{}" }), "no connection": () => { throw new Error("refused"); }, "out of quota": () => ({ status: 429, text: "max usage reached" }) };
+for (const [name, f] of Object.entries(fails)) test(`one odd answer, and the second node fails (${name}): the first node's next answer comes at once; when that is odd, too, an error within the 3 s`, async () => {
+  for (const always of [false, true]) { let n = 0; const { g } = mk((b) => (b.host === "two.test" ? f() : ++n === 1 || always ? text(null) : text({ context: { slot: 9 }, value: b.params[0].map(() => acc(1)) })), { deadlineMs: 30_000 }); after(() => g.close());
+    const v = await within(g.submit("a", "getMultipleAccounts", [[K("A")], O]), always ? 3500 : 1500, name); if (always) assert.ok(v.error); else assert.equal(v.result?.value?.[0].lamports, 1); assert.equal(g.stats().inflight, 0); assert.equal(g.stats().queue, 0); }
+});
+test("after an odd answer no node is free for a long time: an error after 3 s, not at the deadline, and the next read is a new one", async () => {
+  let n = 0; const { g } = mk(() => (++n === 1 ? text(null) : { status: 429, text: "max usage reached" }), { deadlineMs: 30_000 }); after(() => g.close()); const at = Date.now(); assert.ok((await within(g.submit("a", "getMultipleAccounts", [[K("A")], O]), 6000, "no node free")).error); assert.ok(Date.now() - at < 5000);
+});
+test("one node gives odd answers for a while: when it is well its next read is answered at once, no pause holds it", async () => {
+  let odd = true; const { g } = mk((b) => (odd ? text(null) : text({ context: { slot: 9 }, value: b.params[0].map(() => acc(1)) })), one); after(() => g.close()); for (const k of "ABCD") assert.ok((await within(g.submit("a", "getMultipleAccounts", [[K(k)], O]), 1500, k)).error);
+  odd = false; assert.equal((await within(g.submit("a", "getMultipleAccounts", [[K("E")], O]), 1000, "the first good one")).result?.value.length, 1);
+});
+test("an address that is none in the settings: its calls fail, the process lives", async () => {
+  const g = makeGateway({ upstreams: ["no address"], rate: 50, methodRate: 50, deadlineMs: 300, upstreamTotalMs: 200, log: () => {} }); after(() => g.close()); assert.ok((await within(g.submit("a", "getBalance", [K("A")]), 3000, "no address")).error); await sleep(400);
+});
+test("a 429 whose body is cut off is a 429: the node is left alone", async () => {
+  let n = 0; const s = http.createServer((q, r) => { n++; q.resume(); r.writeHead(429, { "content-length": "1000" }); r.write("slow"); setTimeout(() => r.destroy(), 20); }); await new Promise((r) => s.listen(0, "127.0.0.1", r)); after(() => { s.closeAllConnections(); s.close(); });
+  const g = makeGateway({ upstreams: [`http://127.0.0.1:${s.address().port}`], rate: 50, methodRate: 50, deadlineMs: 700, log: () => {} }); after(() => g.close()); assert.ok((await within(g.submit("a", "getBalance", [K("A")]), 4000, "a cut 429")).error); assert.equal(n, 1); assert.equal(g.stats().upstream429, 1);
+});

@@ -47,6 +47,7 @@ export function makeGateway(opts = {}) {
     maxSockets: opts.maxSockets ?? num("GW_SOCKETS", 3),
     deadlineMs: opts.deadlineMs ?? num("GW_DEADLINE_MS", 40_000),
     upstreamTimeoutMs: opts.upstreamTimeoutMs ?? num("GW_UPSTREAM_TIMEOUT_MS", 12_000), // this long without a byte
+    oddWaitMs: opts.oddWaitMs ?? 3000, // a call that had an odd answer waits at most this long for another one
     upstreamTotalMs: opts.upstreamTotalMs ?? num("GW_UPSTREAM_TOTAL_MS", 60_000), // one call as a whole, also when its answer drips
     ttl: { getLatestBlockhash: 1500, getSlot: 1000, getSignatureStatuses: 1200, getBlockHeight: 800, getGenesisHash: 3_600_000, getVersion: 3_600_000, getBlockTime: 600_000, getMinimumBalanceForRentExemption: 600_000, getEpochInfo: 5000,
       getAccountInfo: 600, getMultipleAccounts: 600, getBalance: 600, getTokenAccountBalance: 1000, getProgramAccounts: 20_000, getRecentPrioritizationFees: 5000, getRecentPerformanceSamples: 30_000, getFeeForMessage: 5000,
@@ -106,14 +107,14 @@ export function makeGateway(opts = {}) {
   const cache = new Map(), inflightKeys = new Map(), queue = [];
   let inflight = 0, timer = null;
   const defaultRequest = (url, body) => new Promise((resolve, reject) => {
-    // ended in the middle of the answer: `cut` when the node ended it, not when we did (`late`)
-    let late = false; const giveUp = () => { late = true; req.destroy(new Error("upstream timeout")); }, end = setTimeout(giveUp, cfg.upstreamTotalMs), broken = () => { clearTimeout(end); reject(late ? new Error("upstream timeout") : Object.assign(new Error("answer cut off"), { cut: true })); };
     const u = new URL(url), mod = u.protocol === "https:" ? https : http;
     const req = mod.request({ hostname: u.hostname, port: u.port || (u.protocol === "https:" ? 443 : 80), path: u.pathname + u.search, method: "POST", agent: u.protocol === "https:" ? agent : undefined,
       headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) }, timeout: cfg.upstreamTimeoutMs }, (res) => {
-      const ch = []; res.on("data", (c) => ch.push(c)); res.on("end", () => { clearTimeout(end); resolve({ status: res.statusCode, text: Buffer.concat(ch).toString("utf8") }); });
+      const ch = []; res.on("data", (c) => ch.push(c)); res.on("end", () => { clearTimeout(end); whole(); });
+      const whole = () => resolve({ status: res.statusCode, text: Buffer.concat(ch).toString("utf8") }), broken = () => { clearTimeout(end); if (late) reject(new Error("upstream timeout")); else if (res.statusCode !== 200) whole(); /* a 429 says enough without its body */ else reject(Object.assign(new Error("answer cut off"), { cut: true })); };
       res.on("error", broken); res.on("aborted", broken); // without these a call that is cut off never ends, and its place in `inflight` is lost
     });
+    let late = false; const giveUp = () => { late = true; req.destroy(new Error("upstream timeout")); }, end = setTimeout(giveUp, cfg.upstreamTotalMs); // (after `req`: an address that is none has thrown by now)
     req.on("socket", (s) => { if (!s.__gw) { s.__gw = 1; st.socketsOpened++; } });
     req.on("timeout", giveUp); req.on("error", (e) => { clearTimeout(end); reject(e); }); req.end(body);
   });
@@ -129,7 +130,9 @@ export function makeGateway(opts = {}) {
   };
   const bucket = (u, m) => { let b = u.perM.get(m); if (!b) { const rate = Math.min(u.rate, m === PAID_LIST ? cfg.gpaPaidRate : cfg.methodRateOverride[m] ?? cfg.methodRate); b = { n: Math.max(1, Math.min(rate, cfg.burstCap)), cap: Math.max(1, Math.min(rate * 2, cfg.burstCap + 2)), rate }; u.perM.set(m, b); } return b; };
   const PAID_LIST = "getProgramAccounts#paid", shortLists = (u) => u.not.has("getProgramAccounts"); // an upstream whose lists can miss accounts: asked for a list only by gpa-complete (q.paidList), which repairs it
-  const allowed = (u, q) => cfg.now() >= u.downUntil && !(cfg.now() < u.noAccountsUntil && ofAccounts(q)) && cfg.now() >= u.pauseUntil && (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && (q.paidList ? shortLists(u) : !u.not.has(q.method)) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !q.tried?.has(u) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);
+  const able = (u, q) => cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && (q.paidList ? shortLists(u) : !u.not.has(q.method)) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !q.tried?.has(u) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);
+  // a node that gives no accounts at the moment is left alone with them, but only while another one can take the call
+  const allowed = (u, q) => able(u, q) && !(cfg.now() < u.noAccountsUntil && ofAccounts(q) && ups.some((x) => x !== u && cfg.now() >= x.noAccountsUntil && able(x, q)));
   const mprio = (m) => (m === "getSlot" || m === "getGenesisHash" || m === "getBlockHeight" || m === "getVersion" ? -20 : m === "sendTransaction" ? 0 : m === "simulateTransaction" || m === "getSignatureStatuses" || m === "getLatestBlockhash" ? 1 : m === "getProgramAccounts" ? 4 : 2);
   const score = (q) => (mprio(q.method) < -10 ? mprio(q.method) : (cfg.labelPrio[q.label] ?? 5) * 10 + mprio(q.method)) - (cfg.now() - q.at) / 2000;
 
@@ -181,12 +184,13 @@ export function makeGateway(opts = {}) {
       q.done(j.error ? { error: j.error } : { result: j.result });
     } finally { inflight--; pump(); }
   };
-  // an answer that is none (cut off, or without the accounts): another node if one may take the call now, else the same one once more, else an error at once. Never a wait for the deadline: identical reads join this call
+  // an answer that is none (cut off, or without the accounts): another node if one may take the call now, else all of them once more, else an error. Whatever fails after it comes here too, and after oddWaitMs it is an error in any case: identical reads join this call, so it must not wait for the deadline
   const again = (q, u) => {
-    q.odd = (q.odd ?? 0) + 1; const tried = new Set(q.tried).add(u);
-    if (ups.some((x) => allowed(x, { ...q, tried }))) requeue(q, u); else if (q.odd < 2) requeue(q); else q.done({ error: { code: -32603, message: "rpc-gateway: no upstream gave a whole answer" } });
+    q.odd = true; q.deadline = Math.min(q.deadline, cfg.now() + cfg.oddWaitMs); const tried = new Set(q.tried); if (u) tried.add(u);
+    if (ups.some((x) => allowed(x, { ...q, tried }))) q.tried = tried; else if (!q.twice) { q.twice = true; q.tried = undefined; } else { q.done({ error: { code: -32603, message: "rpc-gateway: no upstream gave a whole answer" } }); return; }
+    queue.push(q); pump();
   };
-  const requeue = (q, u) => { if (q.paidList) { q.done(NO_LIST); return; } if (u) (q.tried ??= new Set()).add(u); if (cfg.now() < q.deadline) { queue.push(q); pump(); } else { st.expired++; q.done({ error: { code: -32005, message: "rpc-gateway: deadline while retrying upstream" } }); } };
+  const requeue = (q, u) => { if (q.paidList) { q.done(NO_LIST); return; } if (q.odd) { again(q, u); return; } if (u) (q.tried ??= new Set()).add(u); if (cfg.now() < q.deadline) { queue.push(q); pump(); } else { st.expired++; q.done({ error: { code: -32005, message: "rpc-gateway: deadline while retrying upstream" } }); } };
   const hostOf = (u) => { try { return new URL(u).host; } catch { return "?"; } };
 
 
