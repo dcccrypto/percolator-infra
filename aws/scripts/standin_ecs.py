@@ -221,6 +221,10 @@ def launchctl(a):
             return 119  # "Service is disabled"
         if job.exists():
             return 37
+        no = W / f"refuse-{name}"
+        if no.exists() and int(no.read_text()) > 0:  # "5: Input/output error": the old job is not quite gone
+            no.write_text(str(int(no.read_text()) - 1))
+            return 5
         m = re.search(r"pushfeed2-p(\d)$", name)
         if m:
             k = next((k for k, i in IDX.items() if i == int(m[1])), None)

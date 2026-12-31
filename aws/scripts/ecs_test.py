@@ -17,8 +17,8 @@ class Web(BaseHTTPRequestHandler):
 
     def do_GET(self):
         p, x = self.path, None
-        if p.startswith("/feed"):
-            x = {"markets": {str(i): {"ageMs": 900} for i in range(Web.fresh)}}
+        if p.startswith("/feed"):  # it answers while its job runs
+            x = {"markets": {str(i): {"ageMs": 900} for i in range(Web.fresh)}} if (Web.world / "job-com.percolator.livetest-feed").exists() else None
         elif "/token?" in p:
             x = {"token": "t"}
         elif "/manifests/" in p:
@@ -38,6 +38,7 @@ class Move(unittest.TestCase):
     def setUp(self):
         self.w = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(self.clean)
+        Web.world = self.w
         Web.fresh, Web.robot, Web.indexer = 10, ROBOT, "1" * 40
         server = ThreadingHTTPServer(("127.0.0.1", 0), Web)
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -186,6 +187,52 @@ class Move(unittest.TestCase):
         self.assertIn("feed one", out)
         Web.fresh = 0
         self.assertEqual(self.step("feed", "one")[0], 2)
+
+    def refuse(self, job, times):
+        (self.w / f"refuse-com.percolator.{job}").write_text(str(times))
+
+    def feed_is(self, on):
+        return self.assertEqual((self.w / "job-com.percolator.livetest-feed").exists(), on)
+
+    def test_launchd_refuses_the_feed_at_first(self):
+        """error 5 while the old job is not quite gone: council fastread-aws-1231, SERIOUS 1"""
+        for which, times in (("one", 1), ("all", 5)):
+            self.refuse("livetest-feed", times)
+            code, out = self.step("feed", which)
+            self.assertEqual(code, 0, out)
+            self.feed_is(True)
+
+    def test_the_feed_that_stays_off_is_said_loudly_and_started_by_the_same_step(self):
+        self.refuse("livetest-feed", 999)
+        code, out = self.step("feed", "one")
+        self.assertEqual(code, 3, out)
+        self.assertIn("THE MAC'S FEED IS OFF", out)
+        self.feed_is(False)
+        self.assertIn("THE MAC'S FEED IS OFF", self.step("look")[1])
+        self.refuse("livetest-feed", 0)
+        for which in ("one", "all"):
+            code, out = self.step("feed", which)
+            self.assertEqual(code, 0, out)
+            self.feed_is(True)
+        self.assertNotIn("FEED IS OFF", self.step("look")[1])
+
+    def test_the_feed_killed_after_each_of_its_changes(self):
+        for n in range(1, 9):
+            (self.w / "cut").write_text(str(n))
+            code, out = self.step("feed", "one", FAKE_CUT="1")
+            if code == 0:
+                break
+            self.assertEqual(self.step("feed", "one")[0], 0)
+            self.feed_is(True)
+            self.assertEqual(self.step("feed", "all")[0], 0)
+        self.assertEqual(n, 3)
+
+    def test_launchd_refuses_a_robot_at_first(self):
+        self.prepared()
+        self.assertEqual(self.step("robot-live", "a")[0], 0)
+        self.refuse("pushfeed2-p1", 4)
+        code, out = self.step("robot-back", "a")
+        self.assertEqual((code, self.mac(1)), (0, True), out)
 
     def test_the_emergency_stop(self):
         self.prepared()
