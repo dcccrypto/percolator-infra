@@ -19,8 +19,9 @@ const timed = async (p, ms = 9000) => { const t0 = Date.now(); const r = await P
 function two(n = 5, o = {}) {
   const c = chain(); for (let i = 0; i < n; i++) c.put(name(i), Buffer.alloc(8, i));
   const free = { mode: "ok", asked: 0, seen: [] }, clock = { skew: 0 };
-  const g = makeGateway({ upstreams: [PAID, FREE], WebSocketImpl: null, deadlineMs: 8000, gpaRate: 20, burst: 20, maxInflight: 24, ttl: { getProgramAccounts: 0 }, log: () => {}, now: () => Date.now() + clock.skew, ...o,
-    longListLabels: ["monitor", "other", "a", "b", "c", "d"],
+  const g = makeGateway({ upstreams: [PAID, FREE], WebSocketImpl: null, deadlineMs: 8000, gpaRate: 20, burst: 20, maxInflight: 24, ttl: { getProgramAccounts: 0 }, log: () => {}, now: () => Date.now() + clock.skew,
+    longListLabels: ["monitor", "other", "a", "b", "c", "d"], // these rows stand for the watch label
+    ...o,
     gpaComplete: { retryMs: 1, ...(o.gpaComplete ?? {}) },
     request: async (url, body) => {
       const b = JSON.parse(body);
@@ -172,7 +173,8 @@ test("free node refusing and the paid list failing too: the list gives up after 
 test("a send on a slow free node is not sent a second time", async () => {
   let keyedSends = 0;
   const g = withKeyed("rate=1", { sendFailover: true }, async (u, body) => { const send = JSON.parse(body).method === "sendTransaction"; if (u.includes("keyed")) { if (send) keyedSends++; return say({ result: "keyed" }); } await sleep(4000); return say({ result: "free" }); });
-  const a = g.submit("orders", "getBalance", ["one"]), { r } = await timed(g.submit("orders", "sendTransaction", ["tx"]));
+  const a = g.submit("orders", "getBalance", ["one"]); await sleep(100); // the keyed node's one call is taken: the send goes to the free node
+  const { r } = await timed(g.submit("orders", "sendTransaction", ["tx"]));
   await a; assert.deepEqual([r.result, keyedSends], ["free", 0], JSON.stringify(r));
 });
 
