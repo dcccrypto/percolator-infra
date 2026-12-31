@@ -13,8 +13,25 @@ For a time in which the account's EC2 calls fail (30 Dec 2026, AuthFailure in eu
 - A price key signs in one place. It moves only when the side that had it is seen stopped; ECS starts a seat's new task after the old one is gone (`maximumPercent` 100, looked at in every step).
 - A task that does not start is replaced by the last definition that settled. So the settings a seat falls back to are the dry ones: `robot-back` puts them in while no task runs.
 - `robot-back` works from every state, also after `stop`.
+- Two of three robots and two of three order servers are needed. A step that takes away one that works asks first whether both others work, by their public names. One that does not work goes at once.
 - Exit 0 done, 2 refused and nothing changed, 3 something changed and a check failed: read the text, then `ecs.py look`.
 - Each change writes the definition of before to `aws/devnet/.ecs-journal.jsonl` (git-ignored, no secrets).
+
+## A new image for seats that sign (order servers, robots)
+A seat with a signing order server gets no other image: both servers come to the Mac first. The Mac's server has the new file by then, checked by its sha256 (`WITH_THEM`), and the seats may run the servers of this image or of the one before (`SERVERS`): these sign together.
+
+| | forward | way back, from every state |
+|---|---|---|
+| 1 | `mac-server 2 NEW` ; `mac-server 3 NEW` (names the file only, AWS has the keys) | `mac-server 2 OLD` ; `mac-server 3 OLD` ; `mac-server 1 OLD` |
+| 2 | `mac-server 1 NEW` | `servers-back b` |
+| 3 | `servers-back b` | `servers-back a` |
+| 4 | `servers-back a` | `robot-image <image before>` |
+| 5 | `robot-image <new image>` | `robot-live a`, `robot-live b`: says that it signs already, unless its robot had to come to the Mac |
+| 6 | `servers-live a` | `servers-live a` |
+| 7 | `servers-live b` | `servers-live b` |
+
+**The one rule:** a step that ends with exit 2 or 3 and a last line `NEXT: <step>` wants that step first, then the same step again. If NEXT leads back to a step that was refused already, that one goes with the word `anyway` at its end; nothing is filled, or no market has a price, for that time. A `robot-live` that says "not known yet" wants 12 minutes, not another step.
+`ecs_ways.py` walks this way back from every one of these states, times what can be sick then, by that rule alone. `rehearse/servers.py` does it with real images and nothing sick.
 
 ## The size of a seat (`seat-size a|b 256|512`)
 Measured 31 Dec on an ARM runner of GitHub, one minute a row, server, relay and gateway of one seat together (percolator-lean `rw/aws-size`, run 52889806161). An order costs a seat about 20 ms of CPU. The robot and its feed are not in the rows; they take about 0.05 vCPU more (CloudWatch, 30 Dec: a dry seat 0.07 on average).

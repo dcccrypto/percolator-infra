@@ -105,10 +105,15 @@ few, ending = [], False
 
 
 def watch():
-    """how long fewer than two servers that hear another one and have fresh prices for nearly all markets were there: nothing is filled then"""
-    since = None
+    """how long fewer than two servers that hear another one, have fresh prices for nearly all markets and are past their first 14 slots were there: nothing is filled then"""
+    since, first = None, {n: 0 for n in range(3)}  # the slot from which on a server has been good
     while not ending:
-        n = sum(good(x, 0.9 * most) and x["peers"] >= 1 for x in pages())
+        n = 0
+        for i, x in enumerate(pages()):
+            if good(x, 0.9 * most) and x["peers"] >= 1:
+                n += int(x["slot"]) - first.setdefault(i, int(x["slot"])) >= 14
+            else:
+                first.pop(i, None)
         if n < 2:
             since = since or time.time()
         elif since:
@@ -182,8 +187,10 @@ try:
     (m.w / "ecs.json").write_text(json.dumps(w))
     m.env |= {"STANDIN_DOCKER": "1", "STANDIN_IMAGES": json.dumps({E.OLD: runs, E.NEW: IMAGE}), "STANDIN_MAC_SERVER": str(m.w / "mac-server.sh"), "STEP_WAIT": "1",
               "STEP_PUBLIC": "http://127.0.0.1:1900{n}/", "STEP_MAC": "http://127.0.0.1:{port}/", "ECS_PEERS": ",".join(PEERS)}
-    has = json.loads(sh("docker", "image", "inspect", IMAGE))[0]["Config"]["Labels"]
+    inside_of = lambda image: json.loads(sh("docker", "image", "inspect", image))[0]["Config"]["Labels"]
+    has = inside_of(IMAGE)
     E.Web.robot, E.Web.servers = has["perc.price.sha"], has["perc.orders.sha"]
+    E.Web.labels = {} if KILL else {"1": inside_of(runs)}
     chain("refuse")
     say("the seats: robots sign, order servers dry")
     tick()
@@ -283,6 +290,19 @@ exec docker run --rm --init --name "mac-orders$n-$$" --network container:net-m -
         until("all three on the Mac", lambda: all(good(x, 0.9 * most) and x["peers"] == 2 for x in pages()), 3)
         say(f"on the way back, moments with fewer than two servers that trade: {few}")
         assert mine() == [("mac", n, 2) for n in range(3)], mine()
+        assert not few, few
+
+        # the way back of a release: the image of before, its servers beside the Mac's new one
+        t = time.time()
+        step("mac-server", "1")
+        table.append(("order server 1 started anew on the Mac", f"{time.time() - t:.0f} s"))
+        step("robot-image", E.OLD)
+        until("both seats have said how their servers are", lambda: all(re.search(r"sup: price server slot=\d+ peers=0 markets=(\d{3})", logs(k)) for k in "ab"), 12)
+        for k, n in (("a", 1), ("b", 2)):
+            text = step("servers-live", k)
+            table.append((f"order server {n + 1} of the image before moves to AWS", re.search(r"signs on AWS, (.*?)\. Now", text)[1]))
+        until("old and new hear each other", lambda: mine() == [("mac", 0, 2), ("aws", 1, 2), ("aws", 2, 2)], 3)
+        say(f"the image of before beside the Mac's new server: {mine()}; moments with fewer than two servers that take orders: {few}")
         assert not few, few
     step("look")
     assert not (m.w / "broken").exists()

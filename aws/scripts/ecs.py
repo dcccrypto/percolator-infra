@@ -566,8 +566,8 @@ def robot_back(k, ask=True):
 
 
 # ---- the order servers -----------------------------------------------------------------------------------------------------------------------
-SERVERS = ("f3bdb8cd6408c82b5cf234c5bcb917e257c33754", "db2877d567a07184696929c1bbbd5250199a4718")  # percolator-lean: the servers of the image (ORDERS_SHA in images.yml), and those of the image before it, for the way back
-WITH_THEM = {"orders-server-slim2.mjs": "caad5fcfcaa6923b22c83b2c32fc198ba154fe0efd9648736864fecab73e86dd", "orders-server-stock.mjs": "733e9d5c948a34569f5316e67a1476d1858f2827dc77a07ef2caa1d7617a20d0",
+SERVERS = ("f5a8708d094dfe1ce6c66ab2a42f2c340dc50268", "db2877d567a07184696929c1bbbd5250199a4718")  # percolator-lean: the servers of the image (ORDERS_SHA in images.yml), and those of the image before it, for the way back
+WITH_THEM = {"orders-server-slim2.mjs": "caad5fcfcaa6923b22c83b2c32fc198ba154fe0efd9648736864fecab73e86dd", "orders-server-stock.mjs": "4f57a2f2cf7909fa1d267a210b008e54310a039361a90f675bee44f31cde07b5",
              **json.loads(os.environ.get("ECS_FILES", "{}"))}  # the Mac's files that sign together with both, and their sha256 (slim2 is the second of SERVERS, stock the first, built for the Mac: percolator-lean rw/orders-next-rehearsal has them in one set)
 PEERS = os.environ.get("ECS_PEERS", ",".join(f"wss://devnet-price-{n + 1}.{S.ZONE}" for n in range(3)))
 

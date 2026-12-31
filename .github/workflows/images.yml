@@ -13,15 +13,16 @@ env:
   # the one-container image (images/devnet-one)
   # launch keeper: percolator-oracle-keeper#599 head (the launch keeper of #595 is in it); the Mac's frozen copy is this commit byte for byte
   KEEPER_SHA: a169991f0d5e069d2d08157a483d7c428b0e85c6
-  # indexer: percolator-indexer#597 head (on #596)
-  INDEXER_SHA: b99be257f8d01a906b7612a1372d67feb861efdd # #597 head with a plain council PASS (round 15, 8.0, 29 Dec)
+  # indexer: percolator-indexer#604 as merged (council PASS 8.0), on #603. Its own copy of the database: ecs.py indexer-new, not main-image
+  INDEXER_SHA: ec0d935fd9327f6fae490340e5d9c4a6b3586414
   # saver, helper and outsider (KEEPER=saver): percolator-oracle-keeper rw/longtail-keeper with #672, #673, #668, #675, #677, #685
   SAVER_SHA: ecb2e6b075ac92247543979b49794d0d05ef6f8f
   # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#654 (council PASS 8.0), the robot that the Mac runs since
-  # 30 Dec, and its orders feed #655 (PASS 8.0). With #657 (volume lifts the room no further than the depth does), #681, #682, #674 and #684 (repairs)
-  PRICE_SHA: f742b09dacc8a36f42c14988709e3d26751cb7a3
-  # price server of the price seats and its relay: percolator-lean rw/launch with #142, #146 and #149 (aws/scripts/ecs.py SERVERS names it too)
-  ORDERS_SHA: f3bdb8cd6408c82b5cf234c5bcb917e257c33754
+  # 30 Dec, and its orders feed #655 (PASS 8.0). With #657 (volume lifts the room no further than the depth does), #681, #682, #674 and #684 (repairs), #688 (its nodes)
+  PRICE_SHA: 4e3d86ff7b5adcda614582b581ef5eec10f790ad
+  # price server of the price seats and its relay: percolator-lean rw/launch with #142, #146, #149 and #150 (aws/scripts/ecs.py SERVERS names it too).
+  # With #132 before them: on terms that drain a pool the servers take only orders marked reduce-only
+  ORDERS_SHA: f5a8708d094dfe1ce6c66ab2a42f2c340dc50268
 # A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.
 concurrency:
   group: images-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
