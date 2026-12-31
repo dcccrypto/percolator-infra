@@ -56,7 +56,21 @@ def server_up(n):
     return mac_runs(n, "livetest-orders")
 
 
+def name_late(n, looks):
+    """a name that was led to the Mac answers only after so many more looks at it (WORLD/name-late); looks=True: this is one"""
+    f, d = W / f"late-{n}", W / f"dns-{n + 1}"
+    if not (W / "name-late").exists() or not d.exists() or d.read_text().startswith("aws"):
+        f.unlink(missing_ok=True)
+        return False
+    seen = int(f.read_text() or 0) if f.exists() else 0
+    if looks:
+        f.write_text(str(seen + 1))
+    return seen < int((W / "name-late").read_text())
+
+
 def server_page(n, public):
+    if public and name_late(n, True):
+        return None
     f = W / f"home/leanmig/lanes/live-test-1225/svc/run/orders-extra.{n}.json"
     if public and not server_up(n) or not public and not mac_runs(n, "livetest-orders"):
         return None
@@ -249,6 +263,9 @@ def launchctl(a):
             if going.exists() and running(int(going.read_text())):
                 broken(f"{name} is restarted while the server before it still ends: two of them load at once")
             going.write_text(job.read_text())
+            good = [i for i in range(3) if i != int(name[-1]) and server_up(i) and not name_late(i, False)]
+            if len(good) < 2:
+                broken(f"{name} is restarted while of the others only {[i + 1 for i in good]} can be reached by name: nothing would be filled")
         os.kill(int(job.read_text()), signal.SIGTERM)
         begin(name, job)
     elif what == "bootstrap":
