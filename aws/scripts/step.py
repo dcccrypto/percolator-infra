@@ -624,6 +624,19 @@ def lctl(*args, must=True):
         raise Failed(f"launchctl {' '.join(args)}: exit {r.returncode} {r.stderr.strip()}")
 
 
+def is_in(label):
+    return subprocess.run(LAUNCHCTL + ["print", f"gui/{os.getuid()}/{label}"], capture_output=True, text=True).returncode == 0
+
+
+def job_in(label):
+    """the job is loaded, also when launchd refuses it at first (error 5 while the old one is not quite gone): a try every 5 s for a minute"""
+    def probe():
+        if not is_in(label):
+            lctl("bootstrap", f"gui/{os.getuid()}", str(HOME / f"Library/LaunchAgents/{label}.plist"), must=False)
+        return is_in(label), "in launchd" if is_in(label) else "launchd does not take it yet"
+    wait_for(f"{label} is loaded", probe, 1)
+
+
 def answers(i):
     return status_of(MAC.format(port=24851 + i))[0] == i
 
@@ -642,7 +655,7 @@ def mac_start(label, server=None):
         raise Failed(f"Mac server {server + 1} is NOT started: AWS can sign with its key. Run `step.py back` (or set that seat's run = false) first")
     u = f"gui/{os.getuid()}"
     lctl("enable", f"{u}/{label}")
-    lctl("bootstrap", u, str(HOME / f"Library/LaunchAgents/{label}.plist"), must=False)  # loaded already = fine
+    job_in(label)
     if server is not None:
         wait_for(f"Mac server {server + 1} answers", lambda: (answers(server), "answers" if answers(server) else "no answer"), 2)
     say(f"Mac: {label} enabled and started")
