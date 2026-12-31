@@ -47,12 +47,12 @@ export function makeGateway(opts = {}) {
       ...(env.GW_GPA_TTL_MS ? { getProgramAccounts: num("GW_GPA_TTL_MS", 20_000) } : {}), ...(opts.ttl ?? {}) },
     // infra-harden-1224: per-consumer budgets. GW_LABEL_RATES="keeper=20,relay=8,indexer=6" = most upstream calls a second that label may use (unset label = unlimited, as before). A label over its budget waits in the queue (and expires at the deadline) while the others go on; with a paid key this protects the monthly credit allowance from a runaway consumer.
     labelRate: Object.fromEntries(String(opts.labelRates ?? env.GW_LABEL_RATES ?? "").split(",").map((x) => x.trim().split("=")).filter((x) => x.length === 2 && Number(x[1]) > 0).map(([k, v]) => [k, Number(v)])),
-    labelPrio: { orders: 0, keeper: 1, rc: 1, relay: 1, pusher: 0, pusherb: 2, monitor: 2, indexer: 1, sampler: 3, bot: 4, ...(opts.labelPrio ?? {}) },
+    labelPrio: { orders: 0, keeper: 1, rc: 1, relay: 1, pusher: 0, pusherb: 2, monitor: 2, "gpa-ref": 1, indexer: 1, sampler: 3, bot: 4, ...(opts.labelPrio ?? {}) },
     burstCap: opts.burstCap ?? num("GW_BURST_CAP", 3),            // token-bucket burst; 3 suits the free endpoint, raise it with a paid plan
     methodRateOverride: { getProgramAccounts: opts.gpaRate ?? num("GW_GPA_RATE", 0.3), ...(opts.methodRateOverride ?? {}) },
     gpaPaidRate: opts.gpaPaidRate ?? num("GW_GPA_PAID_RATE", 3), // lists / s asked of the upstream marked notmethods=getProgramAccounts (its lists can be short), only with the feature gpaComplete
     gpaComplete: opts.gpaComplete ?? (env.GW_STALE_CREDITS_A_DAY ? { staleCreditsADay: num("GW_STALE_CREDITS_A_DAY", 0) } : {}), // times and caps of gpa-complete.mjs
-    longListLabels: opts.longListLabels ?? String(env.GW_LONG_LIST_LABELS ?? "monitor").split(",").map((x) => x.trim()).filter(Boolean), // lists-wait-1231: labels that only watch (they sign nothing): a list may be answered on a free-node reference up to 30 min old; every other label keeps 5 min
+    longListLabels: opts.longListLabels ?? String(env.GW_LONG_LIST_LABELS ?? "watch").split(",").map((x) => x.trim()).filter(Boolean), // lists-wait-1231: a label for what only watches (signs nothing, gates nothing; `monitor` is NOT that: upgrade scripts read through it): a list may be answered on a free-node reference up to 30 min old; every other label keeps 5 min
     // lists-wait-1231: an upstream without a key (the free node) that refused is asked at slowFactor of its rates for slowMs; a question another, keyed upstream could take waits freeWaitMs for it
     slowMs: opts.slowMs ?? num("GW_SLOW_MS", 300_000), slowFactor: opts.slowFactor ?? num("GW_SLOW_FACTOR", 0.75), freeWaitMs: opts.freeWaitMs ?? num("GW_FREE_WAIT_MS", 3_000),
     now: opts.now ?? Date.now, log: opts.log ?? ((l) => console.log(`${new Date().toISOString()} ${l}`)),
@@ -136,7 +136,9 @@ export function makeGateway(opts = {}) {
     refillLabels();
     queue.sort((a, b) => score(a) - score(b));
     for (let i = 0; i < queue.length && inflight < cfg.maxInflight; ) {
-      const q = queue[i]; let hit = null; const lb = q.method === "getGenesisHash" || q.method === "getSlot" ? null : labelBucket(q.label);
+      const q = queue[i];
+      if (q.tried && !q.again && !ups.some((x) => allowed(x, q))) { const back = ups.find((x) => x.keyed && q.tried.has(x) && t >= x.downUntil && t >= x.pauseUntil); if (back) { q.tried.delete(back); q.again = true; } }
+      let hit = null; const lb = q.method === "getGenesisHash" || q.method === "getSlot" ? null : labelBucket(q.label);
       if (lb && lb.n < 1) { lb.throttled++; i++; continue; }
       for (const u of ups.filter((x) => x.labels?.has(q.label)).concat(ups.filter((x) => !x.labels?.has(q.label)))) { if (!allowed(u, q)) continue; const b = bucket(u, q.paidList ? PAID_LIST : q.method); if (u.n >= 1 && b.n >= 1) { hit = [u, b]; break; } }
       if (hit) { hit[0].n -= 1; hit[1].n -= 1; if (lb) lb.n -= 1; queue.splice(i, 1); dispatch(q, hit[0]); } else i++;
@@ -158,7 +160,7 @@ export function makeGateway(opts = {}) {
     try {
       st.upstreamCalls++; u.calls++; win(q.label, q.method, "up"); ((st.upByLabel[q.label] ??= {})[q.method] = ((st.upByLabel[q.label] ??= {})[q.method] ?? 0) + 1);
       let res;
-      const alt = !u.keyed && !q.paidList && ups.some((x) => x.keyed && x !== u && allowed(x, q));
+      const alt = !u.keyed && !q.paidList && q.method !== "sendTransaction" && ups.some((x) => x.keyed && x !== u && allowed(x, q));
       try { const asked = request(u.url, JSON.stringify({ jsonrpc: "2.0", id: 1, method: q.method, params: q.params })); res = await (alt ? within(cfg.freeWaitMs, asked) : asked); } catch (e) { if (e === SLOW) { st.freeSlow++; requeue(q, u); return; } st.upstreamErr++; if (q.paidList) { q.done(NO_LIST); return; } u.downUntil = cfg.now() + 5000; u.why = String(e.message).slice(0, 80); cfg.log(`upstream error ${hostOf(u.url)}: ${u.why}; down 5 s`); requeue(q, u); return; }
       if (res.status === 429 || (/max usage reached|rate limit/i.test(res.text.slice(0, 400)) && res.status >= 400)) {
         if (/max usage reached/i.test(res.text.slice(0, 400))) { u.downUntil = cfg.now() + 300_000; u.why = "max usage reached"; cfg.log(`upstream ${hostOf(u.url)} out of quota: down 300 s`); st.upstream429++; u.n429++; }

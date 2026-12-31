@@ -57,7 +57,7 @@ const retryable = (err) => err?.code === -32603 || err?.code === -32005; // no a
 const behind = (err) => err?.code === -32016 || /minimum context slot/i.test(String(err?.message));
 
 export function makeGpaComplete(o) {
-  const cfg = { refreshMs: 60_000, softMs: 120_000, hardMs: 300_000, staleMs: 1_800_000, staleCreditsADay: 300_000, refreshWaitMs: 120_000, refWaitMs: 3_000, paidWaitMs: 4_000, singleWaitMs: 4_000, retryMs: 400, badMs: 5_000, maxExtraCalls: 5, maxCallBytes: 8_000_000, maxKeys: 256, maxAccounts: 50_000, idleMs: 1_800_000, now: Date.now, log: () => {},
+  const cfg = { refreshMs: 60_000, softMs: 120_000, hardMs: 300_000, staleMs: 1_800_000, lateWaitMs: 10_000, staleCreditsADay: 300_000, refreshWaitMs: 120_000, refWaitMs: 3_000, paidWaitMs: 4_000, singleWaitMs: 4_000, retryMs: 400, badMs: 5_000, maxExtraCalls: 5, maxCallBytes: 8_000_000, maxKeys: 256, maxAccounts: 50_000, idleMs: 1_800_000, now: Date.now, log: () => {},
     ...Object.fromEntries(Object.entries(o.cfg ?? {}).filter(([, v]) => v !== undefined)) };
   const { now } = cfg, nap = (ms) => new Promise((r) => setTimeout(r, ms));
   /** key -> { refAt: when the free node was last asked and answered, refSlot: of what slot, floor: slot of the newest answer given (answers never go back in time while the paid node gives them), known: pubkey -> { slot, sig, space } as last seen } */
@@ -179,14 +179,18 @@ export function makeGpaComplete(o) {
       const p = await stale(e, s, lab, end); if (!p.why) { st.fromPaid++; return p; }
       st.fallback[p.why] = (st.fallback[p.why] ?? 0) + 1;
     }
-    const r = await fromRef(e, s, lab, end, budgetMs); if (r.error) st.errors++; else st.fromRef++; return r;
+    const r = await fromRef(e, s, lab, end, age <= cfg.hardMs ? cfg.lateWaitMs : budgetMs); if (r.error) st.errors++; else st.fromRef++; return r;
   };
   // said out loud: every list answered on an old reference is counted, and a line is logged at once and then at most once a minute
-  let saidAt = -Infinity, unsaid = 0, oldest = 0;
+  let saidAt = -Infinity, oldest = 0, since = {}, said = new Set();
   const sayOld = (lab, age) => {
     const o0 = st.oldRef, s = Math.round(age / 1000); o0.lists++; o0.byLabel[lab] = (o0.byLabel[lab] ?? 0) + 1; o0.maxAgeS = Math.max(o0.maxAgeS, s); o0.lastAt = new Date(now()).toISOString(); o0.lastLabel = lab; o0.lastAgeS = s;
-    unsaid++; oldest = Math.max(oldest, s);
-    if (now() - saidAt >= 60_000) { cfg.log(`LIST ON AN OLD REFERENCE: ${unsaid} since the last such line, the oldest reference ${oldest} s, latest for ${lab}; the free node has not renewed it`); saidAt = now(); unsaid = 0; oldest = 0; }
+    since[lab] = (since[lab] ?? 0) + 1; oldest = Math.max(oldest, s);
+    const due = now() - saidAt >= 60_000;
+    if (!due && said.has(lab)) return;
+    cfg.log(`LIST ON AN OLD REFERENCE: ${Object.entries(since).map(([l, n]) => `${l} ${n}`).join(", ")} since the last such line, the oldest reference ${oldest} s; the free node has not renewed it`);
+    if (due) { said = new Set(); saidAt = now(); }
+    for (const l of Object.keys(since)) said.add(l); since = {}; oldest = 0;
   };
   /** the paid list while the reference is older than softMs. Past hardMs it is counted against a ceiling a day (credits: 10 a list, 1 a read by address) */
   let day = 0, spent = 0;

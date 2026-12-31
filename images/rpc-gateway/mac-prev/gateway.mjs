@@ -52,6 +52,7 @@ export function makeGateway(opts = {}) {
     methodRateOverride: { getProgramAccounts: opts.gpaRate ?? num("GW_GPA_RATE", 0.3), ...(opts.methodRateOverride ?? {}) },
     gpaPaidRate: opts.gpaPaidRate ?? num("GW_GPA_PAID_RATE", 3), // lists / s asked of the upstream marked notmethods=getProgramAccounts (its lists can be short), only with the feature gpaComplete
     gpaComplete: opts.gpaComplete ?? (env.GW_STALE_CREDITS_A_DAY ? { staleCreditsADay: num("GW_STALE_CREDITS_A_DAY", 0) } : {}), // times and caps of gpa-complete.mjs
+    longListLabels: opts.longListLabels ?? String(env.GW_LONG_LIST_LABELS ?? "monitor").split(",").map((x) => x.trim()).filter(Boolean), // lists-wait-1231: labels that only watch (they sign nothing): a list may be answered on a free-node reference up to 30 min old; every other label keeps 5 min
     // lists-wait-1231: an upstream without a key (the free node) that refused is asked at slowFactor of its rates for slowMs; a question another, keyed upstream could take waits freeWaitMs for it
     slowMs: opts.slowMs ?? num("GW_SLOW_MS", 300_000), slowFactor: opts.slowFactor ?? num("GW_SLOW_FACTOR", 0.75), freeWaitMs: opts.freeWaitMs ?? num("GW_FREE_WAIT_MS", 3_000),
     now: opts.now ?? Date.now, log: opts.log ?? ((l) => console.log(`${new Date().toISOString()} ${l}`)),
@@ -408,8 +409,9 @@ export function makeGateway(opts = {}) {
   const gpaApply = (sup, mem) => { const out = []; for (let i = 0; i < sup.list.length; i++) { const b = sup.bufs[i]; if (mem.every((m) => b.length >= m.offset + m.want.length && b.subarray(m.offset, m.offset + m.want.length).equals(m.want))) out.push(sup.list[i]); } return out; };
   // returns a result array or undefined (= take the normal path)
   const gpaLocal = async (lab, shape) => {
-    const t = cfg.now(); let sup = gpaSup.get(shape.key);
-    if (!sup) { sup = { at: 0, list: [], bufs: [], fetching: null, seen: new Map(), bad: 0 }; gpaSup.set(shape.key, sup); if (gpaSup.size > 64) gpaSup.delete(gpaSup.keys().next().value); }
+    const t = cfg.now(); const supKey = shape.key + (longList(lab) ? "#long" : "");
+    let sup = gpaSup.get(supKey);
+    if (!sup) { sup = { at: 0, list: [], bufs: [], fetching: null, seen: new Map(), bad: 0 }; gpaSup.set(supKey, sup); if (gpaSup.size > 64) gpaSup.delete(gpaSup.keys().next().value); }
     if (t < sup.bad) return undefined;
     for (const [k, at] of sup.seen) if (t - at > 60_000) sup.seen.delete(k);
     sup.seen.set(shape.mem.map((m) => m.raw).join("|"), t);
@@ -434,11 +436,13 @@ export function makeGateway(opts = {}) {
   const askList = ask({ paidList: true, timed: true }), askSingle = ask({ timed: true }), askPlain = ask({});
   const gpaC = makeGpaComplete({
     paidUp: () => ups.some((u) => shortLists(u) && !u.noGpaCtx && cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil),
+    long: (lab) => longList(lab),
     refWaitFor: () => Math.max(0, Math.min(...ups.filter((u) => !shortLists(u)).map((u) => Math.max(u.pauseUntil, u.downUntil))) - cfg.now()), // ms until the list node may be asked at all
     paid: (l, p, ms) => askList(l, "getProgramAccounts", p, ms), ref: (l, p, ms) => askPlain(l, "getProgramAccounts", p, ms), single: (l, p, ms) => askSingle(l, "getMultipleAccounts", p, ms),
-    cfg: { now: cfg.now, ...cfg.gpaComplete } });
+    cfg: { now: cfg.now, log: cfg.log, ...cfg.gpaComplete } });
 
   const READ_ONLY = (m) => /^get[A-Z]/.test(m) || m === "isBlockhashValid";
+  const longList = (lab) => cfg.longListLabels.includes(lab);
   const submit = (label, method, params, noSuperset) => new Promise((resolve) => {
     const lab = String(label || "other").slice(0, 24), st0 = (st.byLabel[lab] ??= {}); st0[method] = (st0[method] ?? 0) + 1; win(lab, method, "in");
     { let la; try { la = localAnswer(method, params); } catch (e) { la = undefined; wsp.lastErr = `local: ${String(e.message).slice(0, 60)}`; } if (la) { st.local[method] = (st.local[method] ?? 0) + 1; win(lab, method, "loc"); resolve(la); return; } }
@@ -475,7 +479,7 @@ export function makeGateway(opts = {}) {
         }
       }
     }
-    const t = cfg.now(), ttl = cfg.ttl[method], grp = ups.slice(1).some((u) => u.labels?.has(lab)) ? "S" : "P", key = READ_ONLY(method) ? grp + method + JSON.stringify(params ?? []) : null;
+    const t = cfg.now(), ttl = cfg.ttl[method], grp = ups.slice(1).some((u) => u.labels?.has(lab)) ? "S" : "P", key = READ_ONLY(method) ? grp + method + JSON.stringify(params ?? []) + (method === "getProgramAccounts" && longList(lab) ? "#long" : "") : null;
     if (key && ttl) { const c = cache.get(key); if (c && t - c.at < ttl) { st.cacheHits++; win(lab, method, "hit"); resolve(c.v); return; } }
     if (key) { const f = inflightKeys.get(key); if (f) { st.coalesced++; win(lab, method, "co"); f.push(resolve); return; } inflightKeys.set(key, []); }
     const reqAt = cfg.now();
@@ -546,6 +550,6 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   await g.listen();
   g.cfg.log(`rpc-gateway on 127.0.0.1:${g.cfg.port}; upstreams ${g.stats().upstreams.map((u) => u.host + (u.keyed ? "(keyed)" : "")).join(", ")}; budget ${g.cfg.rate} req/s total, ${g.cfg.methodRate}/s per method, ${g.cfg.maxInflight} in flight, ${g.cfg.maxSockets} sockets`);
   const sf = env.GW_STATS_FILE;
-  setInterval(() => { const s = g.stats(); g.cfg.log(`stats: clients ${s.clientPerSec60}/s, upstream ${s.upstreamPerSec60}/s, cache hits ${s.cacheHits}, coalesced ${s.coalesced}, local ${Object.values(s.local).reduce((a, b) => a + b, 0)}, ws ${s.ws.healthy ? "up" : "down"}, acct served ${s.ws.acct.served} missed ${s.ws.acct.missed}, queue ${s.queue}, 429 ${s.upstream429}, sockets opened ${s.socketsOpened}, expired ${s.expired}`); if (sf) { try { fs.writeFileSync(sf + ".tmp", JSON.stringify(s)); fs.renameSync(sf + ".tmp", sf); } catch {} } }, 60_000);
+  setInterval(() => { const s = g.stats(); g.cfg.log(`stats: clients ${s.clientPerSec60}/s, upstream ${s.upstreamPerSec60}/s, cache hits ${s.cacheHits}, coalesced ${s.coalesced}, local ${Object.values(s.local).reduce((a, b) => a + b, 0)}, lists on an old reference ${s.gpaComplete.oldRef.lists}, ws ${s.ws.healthy ? "up" : "down"}, acct served ${s.ws.acct.served} missed ${s.ws.acct.missed}, queue ${s.queue}, 429 ${s.upstream429}, sockets opened ${s.socketsOpened}, expired ${s.expired}`); if (sf) { try { fs.writeFileSync(sf + ".tmp", JSON.stringify(s)); fs.renameSync(sf + ".tmp", sf); } catch {} } }, 60_000);
   for (const sg of ["SIGINT", "SIGTERM"]) process.on(sg, () => { g.cfg.log(`${sg}: stopping`); process.exit(0); });
 }

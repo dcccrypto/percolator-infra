@@ -63,7 +63,7 @@ export function makeGpaComplete(o) {
   /** key -> { refAt: when the free node was last asked and answered, refSlot: of what slot, floor: slot of the newest answer given (answers never go back in time while the paid node gives them), known: pubkey -> { slot, sig, space } as last seen } */
   const mem = new Map();
   let paidBad = 0; // no list is asked of the paid node before this time (it failed twice in a row)
-  const st = { requests: 0, fromPaid: 0, fromRef: 0, first: 0, refreshes: 0, refreshFailed: 0, degraded: 0, errors: 0, paidLists: 0, refLists: 0, singleCalls: 0, singleKeys: 0, shortLists: 0, restored: 0, dropped: 0, wholeReads: 0, repeats: 0, refShort: 0, torn: 0, maxExtraCallsSeen: 0, staleLists: 0, staleRefused: 0, staleCredits: 0, fallback: {} };
+  const st = { requests: 0, fromPaid: 0, fromRef: 0, first: 0, refreshes: 0, refreshFailed: 0, degraded: 0, errors: 0, paidLists: 0, refLists: 0, singleCalls: 0, singleKeys: 0, shortLists: 0, restored: 0, dropped: 0, wholeReads: 0, repeats: 0, refShort: 0, torn: 0, oldRef: { lists: 0, byLabel: {}, maxAgeS: 0, lastAt: null, lastLabel: null, lastAgeS: 0 }, maxExtraCallsSeen: 0, staleLists: 0, staleRefused: 0, staleCredits: 0, fallback: {} };
 
   const entry = (key) => {
     let e = mem.get(key);
@@ -170,9 +170,9 @@ export function makeGpaComplete(o) {
       const r = await fromRef(e, s, lab, end, budgetMs); if (r.error) st.errors++; else st.fromRef++; return r;
     }
     st.first++;
-    // A reference not older than staleMs: the free node gets refWaitMs (nothing if it may not be asked within that). Its list in time is the answer, as before; else the paid list checked against what is remembered.
+    // A reference not older than hardMs (staleMs for a label that only watches): the free node gets refWaitMs (nothing if it may not be asked within that). Its list in time is the answer, as before; else the paid list checked against what is remembered.
     // No reference, or an older one: only the free node's list is given out.
-    if (age <= cfg.staleMs && o.paidUp()) {
+    if (age <= (o.long?.(lab) ? cfg.staleMs : cfg.hardMs) && o.paidUp()) {
       const asked = refresh(e, s); // one question per list, whoever waits; an answer after the wait still counts
       const list = (o.refWaitFor?.() ?? 0) <= cfg.refWaitMs ? await Promise.race([asked, nap(Math.min(cfg.refWaitMs, end - now()))]) : null;
       if (list && list.slot >= Math.max(s.min, e.floor)) { const r = await complete(e, s, lab, list, end, { n: 0 }, true); if (!r.why) { st.fromRef++; return r; } } // not older than what was asked for or already given
@@ -180,6 +180,13 @@ export function makeGpaComplete(o) {
       st.fallback[p.why] = (st.fallback[p.why] ?? 0) + 1;
     }
     const r = await fromRef(e, s, lab, end, budgetMs); if (r.error) st.errors++; else st.fromRef++; return r;
+  };
+  // said out loud: every list answered on an old reference is counted, and a line is logged at once and then at most once a minute
+  let saidAt = -Infinity, unsaid = 0, oldest = 0;
+  const sayOld = (lab, age) => {
+    const o0 = st.oldRef, s = Math.round(age / 1000); o0.lists++; o0.byLabel[lab] = (o0.byLabel[lab] ?? 0) + 1; o0.maxAgeS = Math.max(o0.maxAgeS, s); o0.lastAt = new Date(now()).toISOString(); o0.lastLabel = lab; o0.lastAgeS = s;
+    unsaid++; oldest = Math.max(oldest, s);
+    if (now() - saidAt >= 60_000) { cfg.log(`LIST ON AN OLD REFERENCE: ${unsaid} since the last such line, the oldest reference ${oldest} s, latest for ${lab}; the free node has not renewed it`); saidAt = now(); unsaid = 0; oldest = 0; }
   };
   /** the paid list while the reference is older than softMs. Past hardMs it is counted against a ceiling a day (credits: 10 a list, 1 a read by address) */
   let day = 0, spent = 0;
@@ -191,7 +198,7 @@ export function makeGpaComplete(o) {
     const tally = { n: 0, lists: 0 }, p = await fromPaid(e, s, lab, end, tally);
     if (long) spent += 10 * tally.lists + tally.n - 10;
     st.staleCredits = spent;
-    if (!p.why && age > cfg.softMs) { st.degraded++; if (long) st.staleLists++; }
+    if (!p.why && age > cfg.softMs) { st.degraded++; if (long) st.staleLists++; sayOld(lab, age); }
     return p;
   };
   return { shape: shapeOf, answer, stats: () => ({ ...st, keys: mem.size, referenced: [...mem.values()].filter((e) => e.refAt !== null).length, accounts: [...mem.values()].reduce((n, e) => n + e.known.size, 0) }), cfg, mem };

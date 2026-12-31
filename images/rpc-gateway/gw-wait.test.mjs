@@ -18,7 +18,7 @@ const timed = async (p, ms = 9000) => { const t0 = Date.now(); const r = await P
 /** a paid node whose lists can leave accounts out, a free node: free.mode = "ok" | "429" | "silent" | ms until it answers */
 function two(n = 5, o = {}) {
   const c = chain(); for (let i = 0; i < n; i++) c.put(name(i), Buffer.alloc(8, i));
-  const free = { mode: "ok", asked: 0 }, clock = { skew: 0 };
+  const free = { mode: "ok", asked: 0, seen: [] }, clock = { skew: 0 };
   const g = makeGateway({ upstreams: [PAID, FREE], WebSocketImpl: null, deadlineMs: 8000, gpaRate: 20, burst: 20, maxInflight: 24, ttl: { getProgramAccounts: 0 }, log: () => {}, now: () => Date.now() + clock.skew, ...o,
     longListLabels: ["monitor", "other", "a", "b", "c", "d"],
     gpaComplete: { retryMs: 1, ...(o.gpaComplete ?? {}) },
@@ -26,7 +26,7 @@ function two(n = 5, o = {}) {
       const b = JSON.parse(body);
       if (b.method === "getMultipleAccounts") return say(c.single(b.params));
       if (url.startsWith("http://paid")) return say(c.paid(b.params));
-      free.asked++;
+      free.asked++; free.seen.push(b.params[1]?.dataSlice?.length ?? "whole");
       if (free.mode === "429") return { status: 429, text: "slow down" };
       if (free.mode === "silent") return new Promise(() => {});
       if (typeof free.mode === "number") await sleep(free.mode);
@@ -111,12 +111,12 @@ test("as shipped: slowed to three quarters for five minutes, 3 s for the free no
   const c = makeGpaComplete({}).cfg; assert.deepEqual([c.refWaitMs, c.hardMs, c.staleMs, c.staleCreditsADay], [3_000, 300_000, 1_800_000, 300_000]);
 });
 
-test("a label that acts keeps the five-minute rule; the watching label gets half an hour", async () => {
-  const x = two(5, { deadlineMs: 700, longListLabels: undefined, gpaComplete: { refWaitMs: 100 } }); await x.list("keeper");
+test("every label in use keeps the five-minute rule; only the watch label gets half an hour", async () => {
+  const x = two(5, { deadlineMs: 700, longListLabels: undefined, gpaComplete: { refWaitMs: 100 } }); await x.list("keeper"); // monitor too keeps five minutes: upgrade scripts read through it
   x.free.mode = "429"; x.clock.skew += 180_000; assert.equal(N((await timed(x.list("keeper"))).r), 5);
   x.clock.skew += 420_000; const paid = x.c.calls.paid;
-  for (const l of ["keeper", "relay", "wishes", "pusher", "orders"]) assert.ok((await timed(x.list(l))).r.error, l);
-  assert.equal(x.c.calls.paid, paid); assert.equal(N((await timed(x.list("monitor"))).r), 5);
+  for (const l of ["keeper", "relay", "wishes", "pusher", "orders", "monitor", "livetest"]) assert.ok((await timed(x.list(l))).r.error, l);
+  assert.equal(x.c.calls.paid, paid); assert.equal(N((await timed(x.list("watch"))).r), 5);
 });
 
 test("what the watching label was given is not handed to a keeper, from the 20 s store or in flight", async () => {
@@ -143,14 +143,50 @@ test("a list on an old reference is counted in /stats and logged, at most one li
   const said = () => lines.filter((l) => l.startsWith("LIST ON AN OLD REFERENCE")).length;
   await x.list(); assert.deepEqual([x.g.stats().gpaComplete.oldRef.lists, said()], [0, 0]);
   x.free.mode = "429"; x.clock.skew += 180_000; await x.list(); await x.list(); await x.list("other");
-  const o = x.g.stats().gpaComplete.oldRef; assert.deepEqual([o.lists, o.byLabel, o.lastLabel, o.lastAgeS >= 180, said()], [3, { monitor: 2, other: 1 }, "other", true, 1]);
-  x.clock.skew += 61_000; await x.list(); assert.equal(said(), 2); assert.match(lines.filter((l) => l.startsWith("LIST ON")).at(-1), /: 3 since the last such line/);
+  const o = x.g.stats().gpaComplete.oldRef; assert.deepEqual([o.lists, o.byLabel, o.lastLabel, o.lastAgeS >= 180, said()], [3, { monitor: 2, other: 1 }, "other", true, 2]); // at once, and again for a label not yet named
+  assert.match(lines.filter((l) => l.startsWith("LIST ON")).at(-1), /: monitor 1, other 1 since the last such line/);
+  await x.list("other"); assert.equal(said(), 2);
+  x.clock.skew += 61_000; await x.list(); assert.equal(said(), 3); assert.match(lines.filter((l) => l.startsWith("LIST ON")).at(-1), /: other 1, monitor 1 since the last such line/);
 });
 
 test("the labels with the long limit can be set from the environment", () => {
   const of = () => makeGateway({ request: async () => say({ result: 1 }), log: () => {} }).cfg.longListLabels;
-  assert.deepEqual(of(), ["monitor"]);
+  assert.deepEqual(of(), ["watch"]);
   process.env.GW_LONG_LIST_LABELS = "monitor, obs"; try { assert.deepEqual(of(), ["monitor", "obs"]); } finally { delete process.env.GW_LONG_LIST_LABELS; }
+});
+
+test("the one question for a waiting list goes ahead of a watcher's lists in the free node's queue", async () => {
+  const x = two(5, { gpaRate: 0.4 }); await x.list("keeper");
+  x.clock.skew += 180_000;
+  const others = [1, 2, 3].map((n) => x.list("monitor", [PROG, { encoding: "base64", commitment: "confirmed", dataSlice: { offset: 0, length: n } }]));
+  await sleep(100); const k = x.list("keeper"); await sleep(2700);
+  assert.equal(x.free.seen[2], "whole", x.free.seen.join()); await Promise.all([k, ...others]);
+});
+
+test("free node refusing and the paid list failing too: the list gives up after about 13 s, not the whole deadline", async () => {
+  const x = two(5, { deadlineMs: 30_000 }); await x.list("keeper");
+  x.free.mode = "429"; x.clock.skew += 180_000; x.c.down.paid = true;
+  const { r, ms } = await timed(x.list("keeper"), 25_000); assert.ok(r.error, JSON.stringify(r)); assert.ok(ms < 17_000, `${ms} ms`);
+});
+
+test("a send on a slow free node is not sent a second time", async () => {
+  let keyedSends = 0;
+  const g = withKeyed("rate=1", { sendFailover: true }, async (u, body) => { const send = JSON.parse(body).method === "sendTransaction"; if (u.includes("keyed")) { if (send) keyedSends++; return say({ result: "keyed" }); } await sleep(4000); return say({ result: "free" }); });
+  const a = g.submit("orders", "getBalance", ["one"]), { r } = await timed(g.submit("orders", "sendTransaction", ["tx"]));
+  await a; assert.deepEqual([r.result, keyedSends], ["free", 0], JSON.stringify(r));
+});
+
+test("the keyed node fails a question once and the free node refuses: the keyed node is asked again, long before the deadline", async () => {
+  let keyed = 0;
+  const g = withKeyed("rate=60", { upstreams: ["http://free/;rate=1.9"], deadlineMs: 20_000, burstCap: 3 }, async (u) => (!u.includes("keyed") ? { status: 429, text: "slow down" } : ++keyed === 1 ? { status: 503, text: "x" } : say({ result: "keyed" })));
+  const { r, ms } = await timed(g.submit("keeper", "getBalance", ["a"]), 15_000); assert.equal(r.result, "keyed", JSON.stringify(r)); assert.ok(ms < 11_000, `${ms} ms`); assert.equal(keyed, 2);
+});
+
+test("the free node is silent, then the keyed node fails once: the keyed node is asked again", async () => {
+  let keyed = 0;
+  const g = withKeyed("rate=1", { deadlineMs: 20_000 }, async (u) => (!u.includes("keyed") ? new Promise(() => {}) : ++keyed === 2 ? { status: 503, text: "x" } : say({ result: "keyed" })));
+  const a = g.submit("bot", "getBalance", ["one"]), { r, ms } = await timed(g.submit("bot", "getBalance", ["two"]), 15_000);
+  await a; assert.equal(r.result, "keyed", JSON.stringify(r)); assert.ok(ms < 12_000, `${ms} ms`);
 });
 
 test("the ceiling can be set from the environment", () => {

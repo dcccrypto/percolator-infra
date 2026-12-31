@@ -12,11 +12,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 25.6.1 }
       - name: new rows on the file in use
-        run: GW_FILE=./mac-old/gateway.mjs node --test --test-timeout=20000 --test-force-exit --test-reporter=spec gw-wait.test.mjs || echo "exit $?"
+        run: GW_FILE=./mac-old/gateway.mjs node --test --test-timeout=40000 --test-force-exit --test-reporter=spec gw-wait.test.mjs || echo "exit $?"
       - name: new rows on the draft before
-        run: GW_FILE=./mac-prev/gateway.mjs node --test --test-timeout=20000 --test-force-exit --test-reporter=spec gw-wait.test.mjs || echo "exit $?"
+        run: GW_FILE=./mac-prev/gateway.mjs node --test --test-timeout=40000 --test-force-exit --test-reporter=spec gw-wait.test.mjs || echo "exit $?"
       - name: new rows on the new file
-        run: GW_FILE=./mac-new/gateway.mjs node --test --test-timeout=20000 --test-force-exit --test-reporter=spec gw-wait.test.mjs
+        run: GW_FILE=./mac-new/gateway.mjs node --test --test-timeout=40000 --test-force-exit --test-reporter=spec gw-wait.test.mjs
       - name: earlier rows, file in use against new file
         run: |
           for side in old new; do
