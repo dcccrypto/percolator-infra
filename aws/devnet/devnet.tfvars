@@ -28,8 +28,8 @@ helper_live   = true
 # with live = false or orders_live = false here nobody has the key, and with two of them away nothing is priced or filled
 seat_cpu = 512 # 0.25 vCPU does not carry 8 orders a second (RUNBOOK-ecs.md)
 seats = {
-  a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, tunnel = true, run = true, live = true, orders_live = true, image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:5b6bfe95ee8cb32cee91446ab7953300a99767c92a7def888a04a3ebbf4e75e4" }
-  b = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true, tunnel = true, run = true, live = true, orders_live = true, image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:5b6bfe95ee8cb32cee91446ab7953300a99767c92a7def888a04a3ebbf4e75e4" }
+  a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, tunnel = true, run = true, live = true, orders_live = true, image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:b6caa98ad150233f6738b3ca78e5199c92edc446bd29cf165fd7af71c245f189" }
+  b = { pubkey = "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", moved_key = true, tunnel = true, run = true, live = true, orders_live = true, image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:b6caa98ad150233f6738b3ca78e5199c92edc446bd29cf165fd7af71c245f189" }
 }
 snap_url     = "https://percolator-test-build.vercel.app/api/lean/snapshot"
 pushfeed_env = { PFP_FIRST_FEEDS = "5UcfsGyBRSYqseGD9RAp4hYYgSG1dNM531ndEKUxrkNG,MKFK4WFYh5b3Eutap26jV5X7iqvHrzanXBViaHwdJ6o,EWJM3rzhjTHWTAPW1CUJyGeZftYDj4UYrHF7N8Tiekfu,6KyHeZCVkJPbPWtvAukmEMoM9RH9GLLJ7q7f689kiJj7,85mUVMA8D7qPXBGthoKbZgPL4PXXpYJ2iQm2mGieqhBc,6tYNStYBWRC19dKzcFGGBarQhoVL8c436M1ZnaB28jk,FbZt5FWpiXPTJ63CViKNttRNfAnsgJAufWDmYLG1PnuE,GRizpQtDbhiSfMpzfP7nyh7oEiH7qJXrR4UEB2YRKmpY,H5EfYyxowzvT1XY5DMG95yQrHVtWK2ggK2xSLEpuNuTx,3wdPA9nF6gvSBb22NxP2TttjcuVCbadspDUjcZbta36e" }
