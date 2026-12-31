@@ -49,6 +49,18 @@ test("free node slow: the list waits about 3 s for it, and its later answer stil
   await sleep(2600); assert.equal(x.g.stats().gpaComplete.refreshes, 1);
 });
 
+test("free node quick and the paid node a slot behind: its list is the answer, asked once, no paid list", async () => {
+  const x = two(); await x.list(); x.c.tick(); x.c.lag.paid = 1; x.clock.skew += 180_000;
+  const paid = x.c.calls.paid, asked = x.free.asked, { r } = await timed(x.list()); assert.equal(N(r), 5);
+  assert.deepEqual([x.free.asked - asked, x.c.calls.paid - paid, r.result.context.slot], [1, 0, x.c.slot]);
+});
+
+test("the figures tell a list with a reference from one only asked for", async () => {
+  const x = two(5, { deadlineMs: 500 }); x.free.mode = "429"; await timed(x.list());
+  const s = x.g.stats().gpaComplete; assert.deepEqual([s.keys, s.referenced], [1, 0]);
+  x.free.mode = "ok"; await sleep(2500); await timed(x.list()); assert.equal(x.g.stats().gpaComplete.referenced, 1);
+});
+
 test("free node paused for longer than the wait: the list does not wait for it", async () => {
   const x = two(5, { gpaComplete: { refWaitMs: 400 } }); await x.list();
   x.free.mode = "429"; x.clock.skew += 180_000; await timed(x.list()); // refused: the free node is paused for 1.1 s or more
