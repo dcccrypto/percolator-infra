@@ -521,13 +521,16 @@ def look():
             say(f"the Mac's robot {n}, running or kept: {folder_of(n).name}")
         except Refused as x:
             say(f"THE MAC'S ROBOT {n} CAN NOT START: {x}".replace("\nNEXT:", " First:"))
-    s = service(None)
-    td = definition(s["taskDefinition"])
     try:
-        history = copy_of(td)[1]
-    except Refused:
-        history = "unknown"
-    say(f"main task: {short(s['taskDefinition'])}, {s['runningCount']} of {s['desiredCount']} running, {td['containerDefinitions'][0]['image'][-64:][:12]}, history {history}")
+        s = service(None)
+        td = definition(s["taskDefinition"])
+        try:
+            history = copy_of(td)[1]
+        except Refused:
+            history = "unknown"
+        say(f"main task: {short(s['taskDefinition'])}, {s['runningCount']} of {s['desiredCount']} running, {td['containerDefinitions'][0]['image'][-64:][:12]}, history {history}")
+    except (Failed, Refused) as x:  # the seats and the Mac are said all the same
+        say(f"main task: not known ({str(x).splitlines()[0][:160]})")
     if not S.is_in(FEED):
         say(FEED_OFF)
     say(f"the Mac's feed reads {'the list of robot 0' if feed_lists() else 'all three lists'}, {feed_state()} markets with a fresh price")
