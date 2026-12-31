@@ -65,12 +65,13 @@ def fills(n):
 
 
 def deaf(n):
-    """server n is on AWS and hears nobody: WORLD/deaf, all of them, or the seat that it names, or those whose image ends with the digit in it"""
+    """server n is on AWS and hears nobody: WORLD/deaf holds nothing (all of them), a seat's letter, the last digit of an image, or both (b2)"""
     f = W / "deaf"
     if not f.exists():
         return False
     who, k, w = f.read_text().strip(), "ab"[n - 1], load()
-    return who == k or who not in IDX and any(t["k"] == k and t["status"] == "RUNNING" and w["tds"][t["td"]]["containerDefinitions"][0]["image"].endswith(who) for t in w["tasks"].values())
+    seats, images = [x for x in who if x in IDX], tuple(x for x in who if x.isdigit())
+    return (not seats or k in seats) and (not images or any(t["k"] == k and t["status"] == "RUNNING" and w["tds"][t["td"]]["containerDefinitions"][0]["image"].endswith(images) for t in w["tasks"].values()))
 
 
 def silent(w, t):
