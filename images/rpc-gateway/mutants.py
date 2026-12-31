@@ -8,7 +8,7 @@ M = [
  ("no-way-back", "q.tried.clear(); q.back = true; }", "q.back = true; }"),
  ("rests-with-nobody-to-take-over", ".trial || ups.some((x) => x !== u && ", ".trial || true || ups.some((x) => x !== u && "),
  ("rests-though-the-others-have-no-budget", " && u.n >= 1 && bucket(u, q.method).n >= 1;", ";"),
- ("lists-wait-for-a-rest", "!q.paidList && isAway", "isAway"),
+ ("lists-rest-after-all", "if (m === PAID_LIST) return;", ""),
  ("resting-node-takes-all-comers", "(u.away.get(keyOf(q)).trial || ", "("),
  ("no-rounds-after-the-last-resort", "(!q.tried.has(x) || isAway(x, keyOf(q)))", "!q.tried.has(x)"),
  ("never-away", "if (++a.n < cfg.awayAfter) return;", "return;"),

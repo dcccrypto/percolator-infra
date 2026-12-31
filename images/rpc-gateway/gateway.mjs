@@ -152,8 +152,8 @@ export function makeGateway(opts = {}) {
   const could = (u, q) => (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && !u.not.has(q.method) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);
   const room = (u, q) => cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && u.n >= 1 && bucket(u, q.method).n >= 1;
   /** a node's rest for a method holds while another node can take the question now (not tried for it, not resting, with room in its budget) and while one call is already there to see how it is.
-   *  Lists do not wait for a rest: gpa-complete has its own pause for a paid node whose list fails */
-  const rests = (u, q) => !q.paidList && isAway(u, keyOf(q)) && (u.away.get(keyOf(q)).trial || ups.some((x) => x !== u && could(x, q) && !q.tried?.has(x) && !isAway(x, keyOf(q)) && room(x, q)));
+   *  No rest is noted for lists (see blame): gpa-complete has its own pause for a paid node whose list fails */
+  const rests = (u, q) => isAway(u, keyOf(q)) && (u.away.get(keyOf(q)).trial || ups.some((x) => x !== u && could(x, q) && !q.tried?.has(x) && !isAway(x, keyOf(q)) && room(x, q)));
   /** could it be asked now, but for its budget */
   const usable = (u, q) => could(u, q) && cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && !rests(u, q);
   const allowed = (u, q) => cfg.now() >= u.downUntil && cfg.now() >= u.pauseUntil && (!u.labels || u.labels.has(q.label)) && (!u.methods || u.methods.has(q.method)) && (q.paidList ? shortLists(u) : !u.not.has(q.method)) && !rests(u, q) && !(q.method === "sendTransaction" && u !== ups[0] && !(cfg.sendFailover && !u.methods) && !u.methods?.has("sendTransaction")) && !q.tried?.has(u) && !(u.noGpaCtx && q.method === "getProgramAccounts" && q.params?.[1]?.withContext);

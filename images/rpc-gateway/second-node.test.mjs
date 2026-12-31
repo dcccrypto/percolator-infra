@@ -198,3 +198,8 @@ test("30 a resting node that hangs gets one call at a time, also when the free n
   await read(g, "getTransaction"); hang = true; await sleep(200);
   const all = Array.from({ length: 12 }, () => read(g, "getTransaction")); await sleep(1500); assert.ok(most <= 1, `${most} calls at once to a node that hangs`); await Promise.all(all);
 });
+
+test("31 the free node is out of quota and the first node fails twice in a row: the question still reaches the first node", async () => {
+  let n = 0; const { g } = mk((node) => (node !== "one" ? { status: 429, text: "max usage reached" } : ++n <= 2 ? R503 : ok("one")), REAL);
+  const { r, ms } = await inTime(read(g)); assert.equal(r.result, "one", r.error?.message); assert.ok(ms < 9000, `${ms} ms`);
+});
