@@ -61,13 +61,16 @@ def fills(n):
     if not server_up(n) or name_late(n, False) or on_aws and deaf(n):
         return False
     began = max(t["at"] for t in load()["tasks"].values() if t["k"] == "ab"[n - 1] and t["status"] == "RUNNING") if on_aws else (W / f"job-com.percolator.livetest-orders{n}").stat().st_mtime
-    return (time.time() - began) * RATE >= YOUNG
+    return (time.time() - began) * RATE >= (int((W / "young").read_text()) if (W / "young").exists() else YOUNG)
 
 
 def deaf(n):
-    """server n is on AWS and hears nobody: WORLD/deaf, all of them, or those whose image ends with the text in it"""
+    """server n is on AWS and hears nobody: WORLD/deaf, all of them, or the seat that it names, or those whose image ends with the digit in it"""
     f = W / "deaf"
-    return f.exists() and any(t["k"] == "ab"[n - 1] and t["status"] == "RUNNING" and w["tds"][t["td"]]["containerDefinitions"][0]["image"].endswith(f.read_text().strip()) for w in (load(),) for t in w["tasks"].values())
+    if not f.exists():
+        return False
+    who, k, w = f.read_text().strip(), "ab"[n - 1], load()
+    return who == k or who not in IDX and any(t["k"] == k and t["status"] == "RUNNING" and w["tds"][t["td"]]["containerDefinitions"][0]["image"].endswith(who) for t in w["tasks"].values())
 
 
 def silent(w, t):

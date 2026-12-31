@@ -58,7 +58,10 @@ class Ways(E.Move):
         """the step, and first whatever its last line names"""
         for _ in range(8):
             now = (*step, "anyway") if step in above else step
+            if now != step:
+                (self.w / "watch-away").unlink()  # it is told to go though the others do not work
             code, out = self.step(*now)
+            (self.w / "watch-away").write_text("")
             last = out.strip().splitlines()[-1]
             print(f"  {'  ' * len(above)}{' '.join(x[:24] for x in now)} -> {code} {last[:110] if code else ''}", flush=True)
             if code == 0:
@@ -96,6 +99,10 @@ def deaf(t):
     (t.w / "deaf").write_text("2")
 
 
+def deaf_b(t):
+    (t.w / "deaf").write_text("b")
+
+
 def file_of(*places):
     """the Mac's server with the new file does not serve, from now on"""
     return lambda t: (t.w / "bad-files").write_text("".join(f"{n} {STOCK}\n" for n in places))
@@ -107,12 +114,13 @@ def ended(n):
 
 
 FAULTS = {"": (), "silent_a": (robots("a"),), "silent_b": (robots("b"),), "silent_ab": (robots("ab"),), "late": (late,), "deaf": (deaf,), "file_1": (file_of(0),), "file_2": (file_of(1),), "file_3": (file_of(2),),
-          "ended_1": (ended(0),), "silent_b_file_1": (robots("b"), file_of(0)), "silent_a_deaf": (robots("a"), deaf), "silent_ab_deaf": (robots("ab"), deaf), "deaf_file_1": (deaf, file_of(0))}
+          "ended_1": (ended(0),), "silent_b_file_1": (robots("b"), file_of(0)), "silent_a_deaf": (robots("a"), deaf), "silent_ab_deaf": (robots("ab"), deaf), "deaf_file_1": (deaf, file_of(0)),
+          "silent_a_deafb": (robots("a"), deaf_b)}  # each seat has one that works and one that does not: every step is refused for the other
 
 
 def possible(steps, fault):
     here = {n for n, s in ((0, 3), (1, 5), (2, 4)) if steps >= s and not (n == 1 and steps >= 7 or n == 2 and steps >= 8)}  # which of the Mac's servers runs the new file
-    return (("silent" not in fault or steps >= 6) and ("deaf" not in fault or steps >= 7) and (fault != "late" or steps < 8)
+    return (("silent" not in fault or steps >= 6) and ("deaf" not in fault or steps >= 7) and ("deafb" not in fault or steps == 8) and (fault != "late" or steps < 8)
             and all(int(x) - 1 in here for x, y in zip(fault.split("_")[1:], fault.split("_")) if y == "file"))
 
 
@@ -121,6 +129,9 @@ def back_from(steps, fault):
         self.forward(steps)
         for x in FAULTS[fault]:
             x(self)
+        if fault == "silent_a_deafb":  # the same step ends it: the server of seat b is on the Mac then
+            self.walk(("robot-back", "a"))
+            (self.w / "deaf").unlink()
         print(f"  -- after {steps} steps, sick: {fault or 'nothing'}")
         self.home()
     return f

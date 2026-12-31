@@ -362,6 +362,7 @@ class Move(unittest.TestCase):
         self.assertEqual([self.seat(k)["image"] for k in "ab"], [IMG + third] * 2)
 
     def test_the_macs_servers_restart_one_after_the_other(self):
+        """and the next one only when the one before takes orders again"""
         self.env["FAKE_SLOW_END"] = "1"
         self.robots_away("a", "b")
         for args in (("servers-live", "a"), ("servers-live", "b"), ("servers-back", "b"), ("servers-back", "a")):  # step() looks into "broken"
@@ -466,6 +467,113 @@ class Move(unittest.TestCase):
         (self.w / "name-late").unlink()
         code, out = self.step("servers-back", "a")
         self.assertEqual((code, self.servers()), (0, (["mac"] * 3, [2, 2, 2])), out)
+
+    # ---- a step asks first: what works goes only while both others work, and the last line says which step comes first ------------------------------
+    def sick(self, name, text=""):
+        (self.w / name).write_text(text)
+
+    def lctl(self, *a):
+        subprocess.run([sys.executable, str(HERE / "standin_ecs.py"), "launchctl", *a], env=self.env, check=True)
+
+    def all_out(self):
+        """both seats sign prices and orders, and the stand-in watches who is taken away"""
+        self.robots_away("a", "b")
+        for k in "ab":
+            code, out = self.step("servers-live", k)
+            self.assertEqual(code, 0, out)
+        self.sick("watch-away")
+
+    def first(self, step, then):
+        """refused, nothing changed, and that is the step which comes first (None: none of this tool)"""
+        n, m = self.calls(), (self.w / "mac").read_text()
+        code, out = self.step(*step)
+        self.assertEqual((code, self.calls(), (self.w / "mac").read_text()), (2, n, m), out)
+        last = out.strip().splitlines()[-1]
+        self.assertEqual(last[6:].split() if last.startswith("NEXT: ") else None, then and list(then), out)
+
+    def test_a_sick_server_on_aws_is_named_and_goes_first(self):
+        self.all_out()
+        self.sick("deaf", "a")
+        self.first(("servers-back", "b"), ("servers-back", "a"))
+        self.first(("robot-back", "b"), ("servers-back", "a"))
+        self.first(("mac-server", "1"), ("servers-back", "a"))
+        code, out = self.step("servers-back", "a")
+        self.assertEqual((code, self.servers()), (0, (["mac", "mac", "aws"], [2, 2, 2])), out)
+
+    def test_a_sick_server_on_the_mac_is_named_and_goes_first(self):
+        self.all_out()
+        self.lctl("bootout", "gui/1/com.percolator.livetest-orders0")
+        for step in (("servers-back", "b"), ("servers-back", "a"), ("robot-back", "a")):
+            self.first(step, ("mac-server", "1"))
+        for step in (("mac-server", "1"), ("servers-back", "b")):
+            code, out = self.step(*step)
+            self.assertEqual(code, 0, out)
+
+    def test_a_silent_robot_is_named_and_goes_first(self):
+        self.all_out()
+        self.sick("silent", "b")
+        self.first(("servers-back", "a"), ("robot-back", "b"))
+        self.first(("robot-back", "a"), ("robot-back", "b"))
+        code, out = self.step("robot-back", "b")
+        self.assertEqual((code, self.mac(2)), (0, True), out)
+        self.lctl("bootout", "gui/1/com.percolator.pushfeed2-p0")
+        self.first(("servers-back", "a"), None)
+        (self.w / "watch-away").unlink()
+        code, out = self.step("servers-back", "a", "anyway")
+        self.assertEqual(code, 0, out)
+
+    def test_robot_back_is_done_when_the_seats_server_takes_orders(self):
+        self.all_out()
+        self.sick("young", "14")
+        code, out = self.step("robot-back", "a")
+        self.assertEqual((code, standin.fills(1)), (0, True), out)
+        code, out = self.step("robot-live", "a")
+        self.assertEqual((code, standin.fills(1)), (0, True), out)
+
+    def test_the_seats_server_goes_on_when_the_macs_robot_does_not_come(self):
+        self.all_out()
+        self.sick("refuse-com.percolator.pushfeed2-p1", "999")
+        code, out = self.step("robot-back", "a")
+        self.assertEqual((code, self.seat("a")["LIVE"], self.seat("a")["ORDERS"], self.seat("a")["desired"]), (3, "off", "live", 1), out)
+
+    def test_a_new_image_begins_with_the_robot_that_posts_nothing(self):
+        self.robots_away("a", "b")
+        self.sick("watch-away")
+        self.sick("silent", "b")
+        Web.robot = "a88337c9" + "0" * 32
+        code, out = self.step("robot-image", OLD)
+        self.assertEqual((code, [self.seat(k)["image"] for k in "ab"]), (0, [IMG + OLD] * 2), out)
+
+    def test_the_servers_of_the_image_before_sign_too(self):
+        self.robots_away("a")
+        Web.labels = {"2": {"perc.orders.sha": "db2877d567a07184696929c1bbbd5250199a4718"}}
+        code, out = self.step("servers-live", "a")
+        self.assertEqual((code, self.servers()), (0, (["mac", "aws", "mac"], [2, 2, 2])), out)
+
+    def test_another_file_for_the_macs_servers(self):
+        self.robots_away("a")
+        self.assertEqual(self.step("servers-live", "a")[0], 0)
+        self.sick("watch-away")
+        lt = self.w / "home/leanmig/lanes/live-test-1225"
+        name, runs = lambda n: (lt / f"svc/run/orders-bundle.{n}").read_text().strip(), lambda n: (self.w / f"runs-{n}").read_text().strip()
+        code, out = self.step("mac-server", "1", STOCK)
+        self.assertEqual((code, runs(0), standin.fills(0)), (0, STOCK, True), out)
+        code, out = self.step("mac-server", "2", STOCK)
+        self.assertEqual((code, name(1), self.mac(1, "livetest-orders")), (0, STOCK, False), "AWS has its key: only the name")
+        self.sick("bad-files", f"2 {STOCK}\n")
+        code, out = self.step("mac-server", "3", STOCK)
+        self.assertEqual((code, name(2), runs(2), self.servers()[1]), (3, SLIM, SLIM, [2, 2, 2]), out)
+        self.assertIn("again and takes orders", out)
+        for bad in (("4",), ("1", "orders-server-34.mjs"), ("1", STOCK, "x"), ()):
+            self.first(("mac-server", *bad), None)
+        (lt / "frozen/orders" / SLIM).write_text("other bytes")
+        self.first(("mac-server", "1", SLIM), None)
+
+    def test_look_says_when_a_name_does_not_lead_there(self):
+        self.sick("dns-1", "nowhere")
+        self.assertEqual(self.step("look")[1].count("NOT BY ITS PUBLIC NAME"), 0)
+        self.sick("name-late", "1000000")
+        self.assertIn("order server 1: trades, BUT NOT BY ITS PUBLIC NAME", self.step("look")[1])
 
     def server_cuts(self, part, name, *before):
         """as cut_everywhere, for the servers; part 0 of 2 takes the even places"""
