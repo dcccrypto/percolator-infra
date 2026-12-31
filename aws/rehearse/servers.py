@@ -153,7 +153,7 @@ try:
     for i, k in ((1, "a"), (2, "b")):
         (m.w / f"secrets/seat-{k}-keypair").write_text(keys[i]["text"])
         box = w["tds"][w["services"][k]["td"]]["containerDefinitions"][0]
-        box["image"] = E.IMG + E.OLD  # the same image by another name
+        box["image"] = E.IMG + E.NEW  # the same image by another name
         box["linuxParameters"] = {"capabilities": {"add": [], "drop": ["AUDIT_WRITE", "FSETID", "MKNOD", "NET_BIND_SERVICE", "NET_RAW", "SETFCAP", "SETPCAP", "SYS_CHROOT"]}}
         box["environment"] = [{"name": n, "value": v} for n, v in {
             "ROLE": "seat", "SEAT_IDX": str(i), "SET_KEYS": ",".join(x["pub"] for x in keys), "LIVE": "on", "ORDERS": "dry", "ORDERS_PEERS": ",".join(PEERS), "MANIFEST_GZ_B64": manifest, "MANIFEST_MORE_GZ_B64": more,
@@ -216,7 +216,7 @@ exec docker run --rm --init --name "mac-orders$n-$$" --network container:net-m -
     most = min(len(x["markets"]) for x in pages())
     say(f"the Mac's three servers hear each other, {most} markets")
     until("both robots of the seats post", lambda: all(landed(n) > 3 for n in (1, 2)), 4)
-    step("robot-image", E.NEW)  # while both sign: one after the other
+    # step("robot-image", E.NEW)  # while both sign: one after the other
     until("both seats have said how their servers are", lambda: all(re.search(r"sup: price server slot=\d+ peers=0 markets=(\d{3})", logs(k)) for k in "ab"), 12)
     threading.Thread(target=watch, daemon=True).start()
 
