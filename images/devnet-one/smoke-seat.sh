@@ -59,7 +59,7 @@ field() { status | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",(
 
 # the same list as linuxParameters.capabilities.drop in aws/devnet/main.tf
 DROP=(); for c in AUDIT_WRITE FSETID MKNOD NET_BIND_SERVICE NET_RAW SETFCAP SETPCAP SYS_CHROOT; do DROP+=(--cap-drop "$c"); done
-run() { docker rm -f "$NAME" > /dev/null 2>&1 || true; docker run -d --name "$NAME" --network host --read-only "${DROP[@]}" --env-file "$T/$1" --tmpfs /data:mode=0755 --tmpfs /run/sup:mode=0755 --tmpfs /tmp:mode=0755 --tmpfs /keep:mode=0700,uid=10006,gid=10006 --tmpfs /copy:mode=0700,uid=10006,gid=10006 "$IMG" > /dev/null; } # /keep, /copy: as the access points of seats.tf make them
+run() { docker rm -f "$NAME" > /dev/null 2>&1 || true; docker run -d --name "$NAME" --network host --add-host devnet.helius-rpc.com:127.0.0.1 --read-only "${DROP[@]}" --env-file "$T/$1" --tmpfs /data:mode=0755 --tmpfs /run/sup:mode=0755 --tmpfs /tmp:mode=0755 --tmpfs /keep:mode=0700,uid=10006,gid=10006 --tmpfs /copy:mode=0700,uid=10006,gid=10006 "$IMG" > /dev/null; } # /keep, /copy: as the access points of seats.tf make them
 up() { # the named processes run
   for _ in $(seq 1 90); do
     sleep 2

@@ -37,13 +37,33 @@ def running(pid):
     return bool(r) and not r.startswith("Z")
 
 
-def mac_runs(n):
-    f = W / f"job-com.percolator.pushfeed2-p{n}"
+def mac_runs(n, what="pushfeed2-p"):
+    f = W / f"job-com.percolator.{what}{n}"
     return f.exists() and running(int(f.read_text()))
 
 
-def aws_signs(w, k):
-    return any(t["k"] == k and t["status"] != "STOPPED" and env(w, t["td"]).get("LIVE") == "on" for t in w["tasks"].values())
+def aws_signs(w, k, name="LIVE", value="on"):
+    return any(t["k"] == k and t["status"] != "STOPPED" and env(w, t["td"]).get(name) == value for t in w["tasks"].values())
+
+
+# ---- the order servers' status pages: /mac/<port> and /public/<n>, and where the names point (Cloudflare's part, files dns-<n>) -------------------
+def server_up(n):
+    """is there a server behind the public name of server n (0, 1, 2)"""
+    f = W / f"dns-{n + 1}"
+    if f.exists() and f.read_text().startswith("aws"):
+        w, k = load(), "ab"[n - 1]
+        return any(t["k"] == k and t["status"] == "RUNNING" and env(w, t["td"]).get("ORDERS") == "live" for t in w["tasks"].values())
+    return mac_runs(n, "livetest-orders")
+
+
+def server_page(n, public):
+    f = W / f"home/leanmig/lanes/live-test-1225/svc/run/orders-extra.{n}.json"
+    if public and not server_up(n) or not public and not mac_runs(n, "livetest-orders"):
+        return None
+    on_aws = public and (W / f"dns-{n + 1}").exists() and (W / f"dns-{n + 1}").read_text().startswith("aws")
+    by_name = on_aws or f.exists() and json.loads(f.read_text()).get("peers")
+    peers = 0 if on_aws and (W / "deaf").exists() else sum(server_up(i) if by_name else mac_runs(i, "livetest-orders") for i in range(3) if i != n)
+    return {"idx": n, "peers": peers, "ws": "paid", "slot": str(int(time.time() * 3)), "markets": [{"priceAgeMs": 900}] * 3}
 
 
 # ---- ECS: every call moves time on by one look ---------------------------------------------------------------------------------------------------
@@ -51,7 +71,7 @@ def container(w, tid):
     t = w["tasks"][tid]
     box = w["tds"][t["td"]]["containerDefinitions"][0]
     f = W / f"env-{tid}"
-    secret = {e["name"]: (W / "secrets" / e["valueFrom"].rsplit("/", 1)[1]).read_text().strip() for e in box.get("secrets") or []}
+    secret = {e["name"]: (W / "secrets" / e["valueFrom"].rsplit("/", 1)[1]).read_text().strip() for e in box.get("secrets") or [] if e["name"] != "TUNNEL_TOKEN"}  # no tunnel here: the rehearsal leads the public names itself
     f.write_text("".join(f"{k}={v}\n" for k, v in {**env(w, t["td"]), **secret}.items()))
     drop = [x for c in ((box.get("linuxParameters") or {}).get("capabilities") or {}).get("drop", []) for x in ("--cap-drop", c)]
     disk = [x for d in ("keep", "copy") for x in ("-v", f"{W}/disk-{t['k']}-{d}:/{d}")]
@@ -87,7 +107,8 @@ def turn(w):
         left = [t for t in w["tasks"].values() if t["k"] == k and t["status"] != "STOPPED"]
         if s["desired"] and not left:  # maximumPercent 100: a new task only when none is left
             live = env(w, s["td"]).get("LIVE") == "on"
-            if live and os.environ.get("FAKE_BAD_LIVE"):  # a task that does not start: the breaker goes back to the last definition that settled
+            orders = env(w, s["td"]).get("ORDERS") == "live"
+            if w["tds"][s["td"]]["cpu"] == "512" and os.environ.get("FAKE_BAD_SIZE") or live and os.environ.get("FAKE_BAD_LIVE") or orders and os.environ.get("FAKE_BAD_ORDERS"):  # a task that does not start: the breaker goes back to the last definition that settled
                 s["failed"] = s.get("failed", 0) + 1
                 if s["failed"] >= 2:
                     s["td"], s["failed"] = s["good"], 0
@@ -97,6 +118,8 @@ def turn(w):
                 broken(f"a start without the right to read {unread}")
             if live and k in IDX and mac_runs(IDX[k]):
                 broken(f"seat {k} starts to sign while the Mac's robot {IDX[k]} runs")
+            if orders and k in IDX and mac_runs(IDX[k], "livetest-orders"):
+                broken(f"seat {k} starts to sign orders while the Mac's order server {IDX[k] + 1} runs")
             tid = f"t{len(w['tasks']):03d}{k}"
             w["tasks"][tid] = {"k": k, "td": s["td"], "status": "RUNNING", "at": time.time(), "looks": 0}
             s["state"] = "IN_PROGRESS"
@@ -129,7 +152,7 @@ def log_of(w, tid, since):
     held = HELD[:2] if os.environ.get("FAKE_FEWER") else HELD
     good = 3 if os.environ.get("FAKE_YOUNG") else 14
     row = lambda x: f"sup: robot idx={n} mode={'live' if live else 'dryrun'} age=4 places={len(held)} good={good} lastcheck=good landed={x if live and not os.environ.get('FAKE_NO_LAND') else 0} failedtx=0 sol=1.274 held={','.join(sorted(h[:6] for h in held))}"
-    out = [f"[pushfeed] 2026-12-31T00:00:00Z PFP START pusher=x keyIdx={n} k=2 nLive=3 markets=A mode={'live' if live else 'dryrun'}", row(9 * t["said"]), row(9 * t["said"] + 5), "sup: price server slot=9 peers=0 markets=3 fresh=3 websocket=paid"]
+    out = [f"[pushfeed] 2026-12-31T00:00:00Z PFP START pusher=x keyIdx={n} k=2 nLive=3 markets=A mode={'live' if live else 'dryrun'}", row(9 * t["said"]), row(9 * t["said"] + 5), f"sup: price server slot=9 peers=0 markets={1 if os.environ.get('FAKE_BLIND_SERVER') else 3} fresh={1 if os.environ.get('FAKE_BLIND_SERVER') else 3} websocket=paid"]
     return out + (["[pushfeed] PFP LAND sig=abc slot=9 market=A"] if live and not os.environ.get("FAKE_NO_LAND") else [])
 
 
@@ -159,7 +182,7 @@ def aws(a):
             old = [x for x in w["tds"].values() if x["family"] == td["family"]]
             for key in ("taskDefinitionArn", "revision", "status", "requiresAttributes", "compatibilities", "registeredAt", "registeredBy"):
                 assert key not in td, f"ECS refuses {key}"
-            assert {k: v for k, v in td.items() if k != "containerDefinitions"} == {k: v for k, v in old[-1].items() if k in td and k != "containerDefinitions"}, "something else changed"
+            assert {k: v for k, v in td.items() if k not in ("containerDefinitions", "cpu")} == {k: v for k, v in old[-1].items() if k in td and k not in ("containerDefinitions", "cpu")}, "something else changed"
             had, has = ({e["name"]: e["valueFrom"] for e in x["containerDefinitions"][0].get("secrets") or []} for x in (old[-1], td))
             assert {n: v for n, v in has.items() if n != "HELPER_KEYPAIR"} == {n: v for n, v in had.items() if n != "HELPER_KEYPAIR"}, "the secrets changed"
             arn = f"arn:aws:ecs:eu-west-2:0:task-definition/{td['family']}:{len(old) + 1}"
@@ -216,6 +239,11 @@ def launchctl(a):
         job.unlink()
         if not os.environ.get("FAKE_ROBOT_STAYS"):
             os.kill(pid, signal.SIGTERM)
+    elif what == "kickstart":
+        if not job.exists():
+            return 113
+        os.kill(int(job.read_text()), signal.SIGTERM)
+        begin(name, job)
     elif what == "bootstrap":
         if off.exists():
             return 119  # "Service is disabled"
@@ -225,14 +253,19 @@ def launchctl(a):
         if no.exists() and int(no.read_text()) > 0:  # "5: Input/output error": the old job is not quite gone
             no.write_text(str(int(no.read_text()) - 1))
             return 5
-        m = re.search(r"pushfeed2-p(\d)$", name)
-        if m:
-            k = next((k for k, i in IDX.items() if i == int(m[1])), None)
-            if k and aws_signs(load(), k):
-                broken(f"the Mac's robot {m[1]} starts while seat {k} can sign")
-        p = subprocess.Popen([sys.executable, __file__, "robot", m[1] if m else name, str(W / "home/leanmig/svc/lean-devnet2/push/run")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        job.write_text(str(p.pid))
+        begin(name, job)
     return 0
+
+
+def begin(name, job):
+    m, o = re.search(r"pushfeed2-p(\d)$", name), re.search(r"livetest-orders(\d)$", name)
+    if m or o:
+        k = next((k for k, i in IDX.items() if i == int((m or o)[1])), None)
+        if k and aws_signs(load(), k, *(("LIVE", "on") if m else ("ORDERS", "live"))):
+            broken(f"the Mac's {name} starts while seat {k} can sign")
+    own = os.environ.get("STANDIN_MAC_SERVER") if o else None  # a real server for the Mac's side
+    p = subprocess.Popen([own, o[1]] if own else [sys.executable, __file__, "robot", m[1] if m else name, str(W / "home/leanmig/svc/lean-devnet2/push/run")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    job.write_text(str(p.pid))
 
 
 def robot(n, d):

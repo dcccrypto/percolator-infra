@@ -7,6 +7,8 @@
     { "name": "price key 0", "pubkey": "ErU5mjgtzsYMKA9bcAgmDZrSak6G2wqtLghDTcyZS4Wt", "minSol": 0.3 },
     { "name": "price key 1", "pubkey": "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", "minSol": 0.3 },
     { "name": "price key 2", "pubkey": "F3Hi7takka81FwyDXwdWEko7ohobfGZrr5h2Vnu7JjyC", "minSol": 0.3 },
-    { "name": "AWS keeper", "pubkey": "BcHFvpdhvtvnnXhfaEJzbpoDeVfkqX3kighUbXk5uHaA", "minSol": 3 }
+    { "name": "AWS keeper", "pubkey": "BcHFvpdhvtvnnXhfaEJzbpoDeVfkqX3kighUbXk5uHaA", "minSol": 3 },
+    { "name": "AWS helper", "pubkey": "CgnbFAdC9JtS2w14uypH9BJ4hSAzv3K1CcHWeDLgLH7k", "minSol": 1 },
+    { "name": "feed admin (new tokens)", "pubkey": "CybhmHCCfYaevK86jkNZx7mYaZLWAdZ67VRxSoo2U5E5", "minSol": 1 }
   ]
 }
