@@ -79,7 +79,7 @@ jobs:
         run: mkdir -p ctx && cp images/rpc-gateway/* images/obs/obs.mjs ctx/ && docker build --build-arg "GIT_SHA=${{ github.sha }}" -t gw:ci ctx
       - name: the image is really ${{ matrix.arch }}
         run: a=$(docker image inspect gw:ci -f '{{.Architecture}}'); echo "image architecture $a, host $(uname -m)"; [ "$a" = "${{ matrix.arch }}" ]
-      - name: the gateway files are the ones the devnet Mac runs (sha256 lines in the Dockerfile header)
+      - name: the gateway files are the ones whose hashes the Dockerfile names (sha256 lines in the Dockerfile header)
         run: |
           n=0
           while read -r want file; do
