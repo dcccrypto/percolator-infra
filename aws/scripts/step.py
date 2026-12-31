@@ -342,7 +342,7 @@ def build(name, args, tf):
         new, rules, checks = first_feeds(tf), {}, []
         for k in seats_of(tf):
             new = seat_set(new, k, "image", f'"{image}"')
-            rules.update(seat_rules(k, image=image, env={"PFP_FIRST_FEEDS": None}))
+            rules.update(seat_rules(k, image=image, env={"PFP_FIRST_FEEDS": None, "MANIFEST_MORE_GZ_B64": None}))
             if running(k):
                 checks.append((k, [start_line(k), r"sup: price server slot=\d+"], {"image": image}))
         if not rules:
@@ -819,7 +819,7 @@ def back(root):
             rules, checks = {}, []
             for k in seats_of(prev):
                 image = (seat_get(prev, k, "image") or f'"{top}"').strip('"')
-                rules.update(seat_rules(k, image=image, env={"PFP_FIRST_FEEDS": None}))
+                rules.update(seat_rules(k, image=image, env={"PFP_FIRST_FEEDS": None, "MANIFEST_MORE_GZ_B64": None}))
                 if run_get(prev, k) == "true":
                     checks.append((k, [start_line(k)], {"image": image}))
         else:  # the manifest

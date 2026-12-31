@@ -104,7 +104,7 @@ MUTANTS = [
     ("a seat signs by default", V, "live        = optional(bool, false)", "live        = optional(bool, true)"),
     ("a price server joins the others by default", V, "orders_live = optional(bool, false)", "orders_live = optional(bool, true)"),
     ("a seat runs by default", V, "run         = optional(bool, false)", "run         = optional(bool, true)"),
-    ("the robot's setting opens the price server", Q, 'ORDERS            = s.orders_live ? "live" : "dry"', 'ORDERS            = s.live ? "live" : "dry"'),
+    ("the robot's setting opens the price server", Q, 'ORDERS          = s.orders_live ? "live" : "dry"', 'ORDERS          = s.live ? "live" : "dry"'),
     ("a seat may take a Mac, admin, keeper or other seat's key", Q, "!contains(local.seat_deny[each.key], each.value.pubkey)", "true"),
     ("a key that is not at the seat's place", Q, "each.value.pubkey == var.set_pubkeys[each.value.idx]", "each.value.pubkey != null"),
     ("a moved key need not be a price key", Q, "!each.value.moved_key || contains(var.movable_pubkeys, each.value.pubkey)", "!each.value.moved_key || each.value.pubkey != null"),

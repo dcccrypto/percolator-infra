@@ -1,0 +1,256 @@
+#!/usr/bin/env python3
+"""Stand-ins for the rehearsals of ecs.py: `aws` (ECS with task definitions, services that settle, a circuit breaker that goes back to the last good
+definition, tasks that take a moment to stop; and the tasks' logs) and `launchctl` with robots that are real processes writing real health files.
+Whoever starts to sign looks whether the other side still can: that goes into WORLD/broken, and a test that finds the file has failed.
+WORLD = a directory. With STANDIN_DOCKER=1 a task is a container of the image that its definition names, in the network
+of the container net-<seat> (aws/rehearse, on a GitHub runner); STANDIN_IMAGES = {digest: a local image}.
+usage: standin_ecs.py aws ... | launchctl ... | robot N HEALTH"""
+import fcntl, json, os, pathlib, re, signal, subprocess, sys, time
+
+W = pathlib.Path(os.environ["WORLD"])
+DOCKER = os.environ.get("STANDIN_DOCKER") == "1"
+IDX = {"a": 1, "b": 2}
+MAIN = "e"  # the last letter of percolator-devnet-one
+HELD = ["tokenA11", "tokenB22", "tokenC33"]
+
+
+def load():
+    return json.loads((W / "ecs.json").read_text())
+
+
+def save(w):
+    (W / "ecs.json.new").write_text(json.dumps(w, indent=1))
+    os.replace(W / "ecs.json.new", W / "ecs.json")
+
+
+def broken(text):
+    with open(W / "broken", "a") as f:
+        f.write(text + "\n")
+
+
+def env(w, arn):
+    return {e["name"]: e["value"] for e in w["tds"][arn]["containerDefinitions"][0]["environment"]}
+
+
+def running(pid):
+    r = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(r) and not r.startswith("Z")
+
+
+def mac_runs(n):
+    f = W / f"job-com.percolator.pushfeed2-p{n}"
+    return f.exists() and running(int(f.read_text()))
+
+
+def aws_signs(w, k):
+    return any(t["k"] == k and t["status"] != "STOPPED" and env(w, t["td"]).get("LIVE") == "on" for t in w["tasks"].values())
+
+
+# ---- ECS: every call moves time on by one look ---------------------------------------------------------------------------------------------------
+def container(w, tid):
+    t = w["tasks"][tid]
+    box = w["tds"][t["td"]]["containerDefinitions"][0]
+    f = W / f"env-{tid}"
+    secret = {e["name"]: (W / "secrets" / e["valueFrom"].rsplit("/", 1)[1]).read_text().strip() for e in box.get("secrets") or []}
+    f.write_text("".join(f"{k}={v}\n" for k, v in {**env(w, t["td"]), **secret}.items()))
+    drop = [x for c in ((box.get("linuxParameters") or {}).get("capabilities") or {}).get("drop", []) for x in ("--cap-drop", c)]
+    disk = [x for d in ("keep", "copy") for x in ("-v", f"{W}/disk-{t['k']}-{d}:/{d}")]
+    td = w["tds"][t["td"]]
+    size = ["--cpus", str(int(td["cpu"]) / 1024), "--memory", f"{td['memory']}m", "--memory-swap", f"{td['memory']}m"]
+    r = subprocess.run(["docker", "run", "-d", "--name", tid, "--network", f"container:net-{t['k']}", "--read-only", *drop, *size, "--env-file", str(f), "--tmpfs", "/data:mode=0755", "--tmpfs", "/run/sup:mode=0755", "--tmpfs", "/tmp:mode=0755", *disk,
+                        json.loads(os.environ.get("STANDIN_IMAGES", "{}")).get(box["image"].rsplit("@", 1)[1], box["image"])], capture_output=True, text=True)
+    f.unlink()
+    if r.returncode:
+        broken(f"docker run {tid}: {r.stderr[-300:]}")
+
+
+def stopped(tid, going):
+    """docker stop runs beside us; it is over when the container is no longer up"""
+    if not DOCKER:
+        return going >= 2
+    r = subprocess.run(["docker", "inspect", "-f", "{{.State.Running}}", tid], capture_output=True, text=True).stdout.strip()
+    return r != "true"
+
+
+def turn(w):
+    for k, s in w["services"].items():
+        mine = {i: t for i, t in w["tasks"].items() if t["k"] == k and t["status"] != "STOPPED"}
+        for i, t in mine.items():
+            if t["status"] == "RUNNING" and (t["td"] != s["td"] or s["desired"] == 0):
+                t["status"], t["going"] = "STOPPING", 0
+                if DOCKER:
+                    subprocess.Popen(["docker", "stop", "-t", "60", i], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            elif t["status"] == "STOPPING":
+                t["going"] += 1
+                if stopped(i, t["going"]):
+                    t["status"] = "STOPPED"
+        left = [t for t in w["tasks"].values() if t["k"] == k and t["status"] != "STOPPED"]
+        if s["desired"] and not left:  # maximumPercent 100: a new task only when none is left
+            live = env(w, s["td"]).get("LIVE") == "on"
+            if live and os.environ.get("FAKE_BAD_LIVE"):  # a task that does not start: the breaker goes back to the last definition that settled
+                s["failed"] = s.get("failed", 0) + 1
+                if s["failed"] >= 2:
+                    s["td"], s["failed"] = s["good"], 0
+                continue
+            unread = [e["valueFrom"] for e in w["tds"][s["td"]]["containerDefinitions"][0].get("secrets") or [] if k == MAIN and e["valueFrom"] not in w["policy"]["Statement"][0]["Resource"]]
+            if unread:  # ECS can not start a task whose key its role may not read
+                broken(f"a start without the right to read {unread}")
+            if live and k in IDX and mac_runs(IDX[k]):
+                broken(f"seat {k} starts to sign while the Mac's robot {IDX[k]} runs")
+            tid = f"t{len(w['tasks']):03d}{k}"
+            w["tasks"][tid] = {"k": k, "td": s["td"], "status": "RUNNING", "at": time.time(), "looks": 0}
+            s["state"] = "IN_PROGRESS"
+            if DOCKER:
+                container(w, tid)
+        elif not s["desired"] and not left:
+            s["state"], s["good"] = "COMPLETED", s["td"]
+        else:
+            for t in left:
+                t["looks"] = t.get("looks", 0) + 1
+                if t["status"] == "RUNNING" and t["td"] == s["td"] and t["looks"] >= 2:
+                    s["state"], s["good"] = "COMPLETED", s["td"]
+
+
+def log_of(w, tid, since):
+    if DOCKER:
+        r = subprocess.run(["docker", "logs", *(["--since", str(since)] if since else []), tid], capture_output=True, text=True)
+        return (r.stdout + r.stderr).splitlines()
+    t = w["tasks"][tid]
+    if t["k"] == MAIN:
+        e = env(w, t["td"])
+        out = [f'{{"keeper":"saver","mode":"{"live" if e["LIVE"] == "on" else "dry"}"}}', '{"keeper":"outsider","code":0}', "lean indexer on http://127.0.0.1:8791"]
+        if e.get("HELPER") == "on":
+            sees = 0 if os.environ.get("FAKE_BLIND") else 6
+            out.append(f'{{"keeper":"helper","mode":"{"live" if e["HELPER_LIVE"] == "on" and e["LIVE"] == "on" else "dry"}","markets":{sees}}}')
+        return out
+    e, n = env(w, t["td"]), IDX[t["k"]]
+    live = e["LIVE"] == "on"
+    t["said"] = t.get("said", 0) + 1
+    held = HELD[:2] if os.environ.get("FAKE_FEWER") else HELD
+    good = 3 if os.environ.get("FAKE_YOUNG") else 14
+    row = lambda x: f"sup: robot idx={n} mode={'live' if live else 'dryrun'} age=4 places={len(held)} good={good} lastcheck=good landed={x if live and not os.environ.get('FAKE_NO_LAND') else 0} failedtx=0 sol=1.274 held={','.join(sorted(h[:6] for h in held))}"
+    out = [f"[pushfeed] 2026-12-31T00:00:00Z PFP START pusher=x keyIdx={n} k=2 nLive=3 markets=A mode={'live' if live else 'dryrun'}", row(9 * t["said"]), row(9 * t["said"] + 5), "sup: price server slot=9 peers=0 markets=3 fresh=3 websocket=paid"]
+    return out + (["[pushfeed] PFP LAND sig=abc slot=9 market=A"] if live and not os.environ.get("FAKE_NO_LAND") else [])
+
+
+def aws(a):
+    opt = lambda n, d=None: a[a.index(n) + 1] if n in a else d
+    if a[:2] == ["configure", "export-credentials"]:
+        print(json.dumps({"Version": 1, "AccessKeyId": "x", "SecretAccessKey": "x", "SessionToken": "x"}))
+        return 0
+    with open(W / "lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        w = load()
+        if a[0] == "ecs" and a[1].startswith(("update", "register")):
+            with open(W / "calls", "a") as f:
+                f.write(" ".join(x for x in a[1:] if not x.startswith("file:")) + "\n")
+        else:
+            turn(w)
+        out = None
+        if a[:2] == ["ecs", "describe-services"]:
+            s = w["services"][opt("--services")[-1]]
+            n = sum(t["k"] == opt("--services")[-1] and t["status"] == "RUNNING" for t in w["tasks"].values())
+            out = {"services": [{"status": "ACTIVE", "taskDefinition": s["td"], "desiredCount": s["desired"], "runningCount": n, "deploymentConfiguration": {"maximumPercent": int(os.environ.get("FAKE_MOST", "100")), "minimumHealthyPercent": 0},
+                                 "deployments": [{"status": "PRIMARY", "taskDefinition": s["td"], "desiredCount": s["desired"], "runningCount": n, "rolloutState": s["state"]}]}]}
+        elif a[:2] == ["ecs", "describe-task-definition"]:
+            out = {"taskDefinition": w["tds"][opt("--task-definition")]}
+        elif a[:2] == ["ecs", "register-task-definition"]:
+            td = json.loads(pathlib.Path(opt("--cli-input-json").removeprefix("file://")).read_text())
+            old = [x for x in w["tds"].values() if x["family"] == td["family"]]
+            for key in ("taskDefinitionArn", "revision", "status", "requiresAttributes", "compatibilities", "registeredAt", "registeredBy"):
+                assert key not in td, f"ECS refuses {key}"
+            assert {k: v for k, v in td.items() if k != "containerDefinitions"} == {k: v for k, v in old[-1].items() if k in td and k != "containerDefinitions"}, "something else changed"
+            had, has = ({e["name"]: e["valueFrom"] for e in x["containerDefinitions"][0].get("secrets") or []} for x in (old[-1], td))
+            assert {n: v for n, v in has.items() if n != "HELPER_KEYPAIR"} == {n: v for n, v in had.items() if n != "HELPER_KEYPAIR"}, "the secrets changed"
+            arn = f"arn:aws:ecs:eu-west-2:0:task-definition/{td['family']}:{len(old) + 1}"
+            w["tds"][arn] = {**td, "taskDefinitionArn": arn, "revision": len(old) + 1, "status": "ACTIVE", "registeredAt": 1, "compatibilities": ["EC2", "FARGATE"], "requiresAttributes": []}
+            out = {"taskDefinition": w["tds"][arn]}
+        elif a[:2] == ["ecs", "update-service"]:
+            s = w["services"][opt("--service")[-1]]
+            s["td"], s["desired"], s["state"] = opt("--task-definition", s["td"]), int(opt("--desired-count", s["desired"])), "IN_PROGRESS"
+            out = {"service": {}}
+        elif a[:2] == ["ecs", "list-tasks"]:
+            want = (lambda t: t["status"] == "RUNNING") if opt("--desired-status") == "RUNNING" else (lambda t: t["status"] != "RUNNING")
+            out = {"taskArns": [f"arn:task/{i}" for i, t in w["tasks"].items() if t["k"] == opt("--family")[-1] and want(t)][-20:]}
+        elif a[:2] == ["ecs", "describe-tasks"]:
+            ids = [x.rsplit("/", 1)[1] for x in a[a.index("--tasks") + 1:] if x.startswith("arn:task/")]
+            out = {"tasks": [{"taskArn": f"arn:task/{i}", "taskDefinitionArn": w["tasks"][i]["td"], "lastStatus": w["tasks"][i]["status"]} for i in ids]}
+        elif a[:2] == ["ssm", "describe-parameters"]:
+            name = opt("--parameter-filters").split("Values=")[1]
+            out = [name] if name in w["parameters"] else []
+        elif a[:2] == ["iam", "get-role-policy"]:
+            out = {"PolicyDocument": w["policy"]}
+        elif a[:2] == ["iam", "put-role-policy"]:
+            assert (opt("--role-name"), opt("--policy-name")) == ("percolator-devnet-one-exec", "own-parameters-and-logs")
+            w["policy"] = json.loads(opt("--policy-document"))
+            out = ""
+        elif a[:2] == ["logs", "filter-log-events"]:
+            since = opt("--start-time")
+            out = log_of(w, opt("--log-stream-names").rsplit("/", 1)[1], int(since) // 1000 if since else None)
+        else:
+            sys.exit(f"stand-in: {' '.join(a[:2])} is not known")
+        save(w)
+        print(json.dumps(out))
+    return 0
+
+
+# ---- the Mac -------------------------------------------------------------------------------------------------------------------------------------
+def launchctl(a):
+    what, target = a[0], a[-1]
+    name = target.rsplit("/", 1)[-1].removesuffix(".plist")
+    with open(W / "mac", "a") as f:
+        f.write(f"{what} {name}\n") if what != "print" else None
+    off, job = W / f"off-{name}", W / f"job-{name}"
+    if what == "disable":
+        off.write_text("")
+    elif what == "enable":
+        off.unlink(missing_ok=True)
+    elif what == "print":
+        if not job.exists():
+            return 113
+        print(f"{name} = {{\n\tstate = running\n\tpid = {job.read_text()}\n}}")
+    elif what == "bootout":
+        if not job.exists():
+            return 3
+        pid = int(job.read_text())
+        job.unlink()
+        if not os.environ.get("FAKE_ROBOT_STAYS"):
+            os.kill(pid, signal.SIGTERM)
+    elif what == "bootstrap":
+        if off.exists():
+            return 119  # "Service is disabled"
+        if job.exists():
+            return 37
+        m = re.search(r"pushfeed2-p(\d)$", name)
+        if m:
+            k = next((k for k, i in IDX.items() if i == int(m[1])), None)
+            if k and aws_signs(load(), k):
+                broken(f"the Mac's robot {m[1]} starts while seat {k} can sign")
+        p = subprocess.Popen([sys.executable, __file__, "robot", m[1] if m else name, str(W / "home/leanmig/svc/lean-devnet2/push/run")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        job.write_text(str(p.pid))
+    return 0
+
+
+def robot(n, d):
+    """what a robot of the Mac shows of itself; for the feed only the process"""
+    landed = 0
+    while True:
+        landed += 1
+        if n.isdigit():
+            f = pathlib.Path(d) / f"health-p{n}.json"
+            f.with_suffix(f".{os.getpid()}").write_text(json.dumps({"dryRun": False, "txLanded": landed, "payerLamports": 1_200_000_000, "tokens": {"served": json.loads((W / "held.json").read_text()) if (W / "held.json").exists() else HELD}}))
+            os.replace(f.with_suffix(f".{os.getpid()}"), f)
+        time.sleep(0.05)
+
+
+if __name__ == "__main__":
+    kind, rest = sys.argv[1], sys.argv[2:]
+    if kind == "robot":
+        robot(*rest)
+    code = aws(rest) if kind == "aws" else launchctl(rest)
+    if os.environ.get("FAKE_CUT") and (kind == "launchctl" and rest[0] != "print" or rest[:1] == ["ecs"] and rest[1].startswith(("update", "register"))):
+        n = int((W / "cut").read_text()) - 1  # the caller is killed right after its n-th change, and never sees the answer
+        (W / "cut").write_text(str(n))
+        if n == 0:
+            os.kill(os.getppid(), signal.SIGKILL)
+    sys.exit(code)

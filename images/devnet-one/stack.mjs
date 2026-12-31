@@ -18,6 +18,10 @@ const MAINNET_GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 /** the options of the Mac's keyed upstream, for one that names none: without a rate the gateway gives it 1 request a second; and Helius devnet leaves
  *  accounts out of getProgramAccounts with no error, so lists are not simply asked of it (the gateway's gpaComplete puts them together) */
 const KEYED = { rate: "60", notmethods: "getProgramAccounts" };
+/** a price seat asks it for lists too: from AWS the free node refuses them (429), and gpaComplete gives none out before the free node has given one once
+ *  (the outsider of 29 Dec saw nothing for hours). Its two readers of lists, the robot and the orders feed, take what a list shows and never what it
+ *  leaves out: a market is proven by one sight of its record, and a place is lost only after eleven checks in a row without its market */
+const KEYED_SEAT = { rate: "60" };
 
 // ---- public keys ---------------------------------------------------------------------------------------------------------------------------
 const B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -64,7 +68,8 @@ export function refusal(keyText, { expected, deny, admin, others = [] }) {
 
 // ---- the keyed RPC --------------------------------------------------------------------------------------------------------------------------
 const entries = (urls) => urls.split(/[\s,]+/).filter(Boolean);
-export const withOptions = (urls) => entries(urls).map((e) => Object.entries(KEYED).reduce((out, [k, v]) => (out.includes(`;${k}=`) ? out : `${out};${k}=${v}`), e)).join(",");
+const asksLists = (e) => e.replace(/;notmethods=([^;]*)/, (_, m) => { const rest = m.split("+").filter((x) => x !== "getProgramAccounts"); return rest.length ? `;notmethods=${rest.join("+")}` : ""; });
+export const withOptions = (urls, seat = false) => entries(urls).map((x) => (seat ? asksLists(x) : x)).map((e) => Object.entries(seat ? KEYED_SEAT : KEYED).reduce((out, [k, v]) => (out.includes(`;${k}=`) ? out : `${out};${k}=${v}`), e)).join(",");
 /** the websocket of each keyed endpoint, in the order given: the same url with ws(s) for http(s), as Helius and Alchemy serve it */
 export const wsAll = (urls) => entries(urls).map((e) => e.split(";")[0].replace(/^http/, "ws"));
 export const wsOf = (urls) => wsAll(urls)[0];
@@ -137,6 +142,14 @@ export function watchRobot({ healthFile, live, born = Date.now() }) {
     if (h.payerLow) out.push("process=pushfeed the price key is low on SOL");
     return out;
   };
+}
+
+/** The robot's health file in one log line: whether it signs, who has a place with it, and whether it knows the markets by now. Whoever takes a robot off the
+ *  Mac compares `held` (the first letters of each feed) with the Mac's own file first: a robot that serves fewer would leave a token with one price of three. */
+export function robotLine(h, now = Date.now()) {
+  if (!h) return "sup: robot has written no health yet";
+  const held = h.tokens?.served ?? [], c = h.tokens?.checks ?? {};
+  return `sup: robot idx=${h.keyIdx ?? "none"} mode=${h.dryRun === false ? "live" : "dryrun"} age=${Math.round((now - Date.parse(h.at)) / 1000)} places=${held.length} good=${c.good ?? 0} lastcheck=${c.at > (c.failed ?? 0) ? "good" : "failed"} landed=${h.txLanded ?? 0} failedtx=${h.txFailed ?? 0} sol=${((h.payerLamports ?? 0) / 1e9).toFixed(3)} held=${held.map((f) => String(f).slice(0, 6)).sort().join(",")}`;
 }
 
 /** The price server's own answer in one log line: what an operator can see of a seat whose public name does not point at it yet. */
@@ -231,7 +244,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   const redacted = (url) => secrets.push(url, ...url.split(/[/?&=]/).filter((x) => x.length >= 16));
   let keyed = {};
   if (rpcUrls) {
-    keyed = { GW_UPSTREAM_FILE: secret("gateway", "rpc.urls", withOptions(rpcUrls)), GW_WS_URL_FILE: secret("gateway", "rpc.ws", wsAll(rpcUrls).join("\n")), GW_KEYED_FIRST: "1" };
+    keyed = { GW_UPSTREAM_FILE: secret("gateway", "rpc.urls", withOptions(rpcUrls, seat)), GW_WS_URL_FILE: secret("gateway", "rpc.ws", wsAll(rpcUrls).join("\n")), GW_KEYED_FIRST: "1" };
     for (const e of entries(rpcUrls)) redacted(e.split(";")[0]);
     for (const u of wsAll(rpcUrls)) redacted(u);
   }
@@ -421,6 +434,11 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
 
   function buildSeat() {
     for (const n of ["push_feed", "feed_relay", "risk_controller", "percolator"]) if (!manifest.programs?.[n]) throw new Error(`the manifest names no ${n} program`);
+    // both exchanges of the stack: the robot and the feed count only the markets that these files prove (keeper#654, #655). With one of them the other's
+    // markets would lose their places, so the second is a setting that has to be given; "none" says that there is no other
+    const more = need("MANIFEST_MORE_GZ_B64") === "none" ? null : unz("MANIFEST_MORE_GZ_B64"), theirs = more && JSON.parse(more);
+    if (theirs) for (const n of ["push_feed", "feed_relay", "risk_controller", "percolator", "launcher"]) if (theirs.programs?.[n]?.id !== manifest.programs?.[n]?.id) throw new Error(`the two manifests are not of one stack (${n})`);
+    const manifests = [manifestFile, ...(more ? [file(join(cfgDir, "stack-manifest.earlier.public.json"), more, 0o444)] : [])].join(",");
     const idx = Number(need("SEAT_IDX")), keys = need("SET_KEYS").split(",").map((x) => x.trim()), orders = env.ORDERS?.trim() || "dry";
     if (idx !== 1 && idx !== 2) throw new Error("SEAT_IDX is 1 or 2: the Mac keeps 0");
     if (keys.length !== 3 || new Set(keys).size !== 3) throw new Error("SET_KEYS names the three keys of the price set, in the set's order");
@@ -455,7 +473,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
       env: {
         ...base, PFP_TICK_MS: "10000", PFP_USER_FEEDS_MS: "3000", PFP_LAND_WAIT_MS: "5000", PFP_LOW_BALANCE_SOL: "0.3", ...free("PFP_"),
         PFP_TICK_PHASE_MS: phase, PFP_PROGRAM_ID: manifest.programs.push_feed.id, PFP_SET: manifest.singletons?.pushSet ?? "", PFP_CORE_PROGRAM: manifest.programs.percolator.id,
-        PFP_RELAY_PROGRAM: manifest.programs.feed_relay.id, PFP_PROVIDERS: robotProviders, PFP_USER_FEEDS_STATE: feedsState, PFP_LUT_FILE: join(robotDir, "lut.json"),
+        PFP_RELAY_PROGRAM: manifest.programs.feed_relay.id, PFP_MANIFEST: manifests, PFP_PROVIDERS: robotProviders, PFP_USER_FEEDS_STATE: feedsState, PFP_LUT_FILE: join(keep, "lut.json") /* or every start of a signing seat makes and pays another table */,
         PFP_HEALTH_FILE: health, PFP_KEYPAIR: f.keyFile, PFP_RPC_URL: gw("pushfeed"), PFP_EXPECT_GENESIS: manifest.genesisHash,
         ...(copy ? { PFP_USER_FEEDS_COPY: join(copy, "user-feeds.json") } : {}),
       },
@@ -465,7 +483,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
     const markets = join(robotDir, "markets.json");
     specs.push({
       name: "feed", uid: UID.pushfeed, cmd: [node, "--import", "tsx/esm", "src/lean-orders-feed.ts"], cwd: join(app, "price"), after: ["shim"], stopPhase: 1,
-      env: { ...base, ...free("OF_"), OF_RPC_URL: `http://127.0.0.1:${shimPort}`, OF_PROVIDERS: feedProviders, OF_MANIFEST: manifestFile, OF_FEEDS: feedsState, OF_MARKETS: markets, OF_PORT: feedPort },
+      env: { ...base, ...free("OF_"), OF_RPC_URL: `http://127.0.0.1:${shimPort}`, OF_PROVIDERS: feedProviders, OF_MANIFEST: manifests, OF_FEEDS: feedsState, OF_MARKETS: markets, OF_PORT: feedPort },
       ready: httpOk(`http://127.0.0.1:${feedPort}/`), alive: httpOk(`http://127.0.0.1:${feedPort}/`), graceMs: 180_000, everyMs: 15_000, failures: 4,
     });
 
@@ -489,6 +507,7 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
 
     const robot = watchRobot({ healthFile: health, live: live.length > 0 }), server = watchServer({ live: orders === "live" });
     let polls = 0;
+    setInterval(() => console.log(robotLine(readJson(health))), 60_000).unref();
     setInterval(() => { void fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(8_000) }).then((r) => r.json()).catch(() => null).then((h) => { server.see(h); if (polls++ % 10 === 1) console.log(serverLine(h)); }); }, 30_000).unref();
     return { specs, secrets, skipped, notes: (now) => [...robot(now), ...server.notes(now)] };
   }
