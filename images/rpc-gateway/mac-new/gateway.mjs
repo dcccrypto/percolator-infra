@@ -117,8 +117,8 @@ export function makeGateway(opts = {}) {
   const refillLabels = () => { const t = cfg.now(); for (const b of lbk.values()) { b.n = Math.min(b.cap, b.n + Math.max(0, (t - b.last) / 1000) * b.rate); b.last = t; } };
   const refill = (u) => {
     const t = cfg.now(), dt = Math.max(0, (t - u.last) / 1000); u.last = t;
-    const f = cfg.now() < u.slowUntil ? cfg.slowFactor : 1;
-    u.n = Math.min(u.burst, u.n + dt * u.rate * f);
+    const slow = cfg.now() < u.slowUntil, f = slow ? cfg.slowFactor : 1; // slowed: no burst either
+    u.n = Math.min(slow ? 1 : u.burst, u.n + dt * u.rate * f);
     for (const b of u.perM.values()) b.n = Math.min(b.cap, b.n + dt * b.rate * f);
   };
   const bucket = (u, m) => { let b = u.perM.get(m); if (!b) { const rate = Math.min(u.rate, m === PAID_LIST ? cfg.gpaPaidRate : cfg.methodRateOverride[m] ?? cfg.methodRate); b = { n: Math.max(1, Math.min(rate, cfg.burstCap)), cap: Math.max(1, Math.min(rate * 2, cfg.burstCap + 2)), rate }; u.perM.set(m, b); } return b; };

@@ -50,9 +50,9 @@ test("free node slow: the list waits about 3 s for it, and its later answer stil
 });
 
 test("free node paused for longer than the wait: the list does not wait for it", async () => {
-  const x = two(5, { gpaComplete: { refWaitMs: 1000 } }); await x.list();
+  const x = two(5, { gpaComplete: { refWaitMs: 400 } }); await x.list();
   x.free.mode = "429"; x.clock.skew += 180_000; await timed(x.list()); // refused: the free node is paused for 1.1 s or more
-  const { r, ms } = await timed(x.list("other", [PROG, { encoding: "base64", commitment: "confirmed" }])); assert.equal(N(r), 5); assert.ok(ms < 700, `${ms} ms`);
+  const { r, ms } = await timed(x.list("other", [PROG, { encoding: "base64", commitment: "confirmed" }])); assert.equal(N(r), 5); assert.ok(ms < 300, `${ms} ms`);
 });
 
 test("many ask for one list with an old reference: the free node is asked once", async () => {
@@ -98,7 +98,7 @@ const questions = async (g, tag, n = 4) => { const t0 = Date.now(); await Promis
 
 test("after a refusal the free node is asked at a smaller rate for some minutes, then at its full rate again", async () => {
   let n = 0; const clock = { skew: 0 };
-  const g = makeGateway({ upstreams: ["http://free/;rate=10"], burst: 1, methodRate: 100, maxInflight: 24, slowFactor: 0.2, log: () => {}, now: () => Date.now() + clock.skew, request: async () => (++n === 1 ? { status: 429, text: "slow down" } : say({ result: 1 })) });
+  const g = makeGateway({ upstreams: ["http://free/;rate=10"], methodRate: 100, maxInflight: 24, slowFactor: 0.2, log: () => {}, now: () => Date.now() + clock.skew, request: async () => (++n === 1 ? { status: 429, text: "slow down" } : say({ result: 1 })) });
   await g.submit("bot", "getBalance", ["first"]);
   const slow = await questions(g, "a"); assert.ok(slow >= 1200, `${slow} ms for 4 questions at 2 a second`);
   clock.skew += 301_000; await sleep(200); const full = await questions(g, "b"); assert.ok(full < 900, `${full} ms for 4 questions at 10 a second`);
@@ -106,7 +106,7 @@ test("after a refusal the free node is asked at a smaller rate for some minutes,
 
 const withKeyed = (extra, o, handler) => {
   const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "gw-")), "up"); fs.writeFileSync(f, `http://keyed/;${extra}\n`);
-  return makeGateway({ upstreams: ["http://free/;rate=20"], upstreamFile: f, keyedFirst: true, burst: 1, methodRate: 100, maxInflight: 24, WebSocketImpl: null, log: () => {}, request: handler, ...o });
+  return makeGateway({ upstreams: ["http://free/;rate=20"], upstreamFile: f, keyedFirst: true, burstCap: 1, methodRate: 100, maxInflight: 24, WebSocketImpl: null, log: () => {}, request: handler, ...o });
 };
 
 test("a refusal from a keyed node does not slow it for minutes", async () => {
