@@ -141,6 +141,7 @@ export function makeGateway(opts = {}) {
   const keyOf = (q) => (q.paidList ? PAID_LIST : q.method);
   const isAway = (u, m) => { const a = u.away.get(m); return !!a && (cfg.now() < a.until || a.trial); };
   const blame = (u, m) => {
+    if (m === PAID_LIST) return; // lists do not rest (see rests): nothing to note, and nothing to say in the log
     const a = u.away.get(m) ?? { n: 0, ms: 0, until: 0, trial: false }; u.away.set(m, a); if (cfg.now() < a.until && a.ms && !a.tried) return; /* (calls that were under way when it was put away) */ a.tried = false;
     if (++a.n < cfg.awayAfter) return; a.ms = Math.min(cfg.awayMaxMs, a.ms ? a.ms * 2 : cfg.awayMs); a.until = cfg.now() + a.ms; a.trial = false; cfg.log(`upstream ${hostOf(u.url)} fails on ${m}: other nodes answer it for ${a.ms / 1000} s`);
   };
