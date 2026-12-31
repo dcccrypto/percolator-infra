@@ -741,6 +741,16 @@ class Move(unittest.TestCase):
         self.assertEqual((code, self.seat("e")["image"]), (3, IMG + NEW), out)
         self.assertNotIn("DONE", out)
 
+    def test_a_connection_lost_in_the_middle_is_told(self):
+        """AWS can not be reached once the update is asked for: nobody put the task of before back, and the step may not say so"""
+        text = self.with_database()
+        (self.w / "lost").write_text("2")
+        code, out = self.step("indexer-new", NEW, self.NEW_COPY, FAKE_LOST="1")
+        self.assertEqual((code, "is not known" in out, "as before again" in out), (3, True, False), out)
+        self.assertIn(f"{'2' * 12}, history {self.NEW_COPY}", self.step("look")[1])
+        code, out = self.step("indexer-back")
+        self.assertEqual((code, self.seat("e")["image"], self.database()), (0, IMG + OLD, text), out)
+
     def test_look_says_which_history_the_main_task_has(self):
         self.with_database()
         self.assertIn(f"main task: percolator-devnet-one:1, 1 of 1 running, {'1' * 12}, history {self.OLD_COPY}", self.step("look")[1])

@@ -317,8 +317,13 @@ if __name__ == "__main__":
     kind, rest = sys.argv[1], sys.argv[2:]
     if kind == "robot":
         robot(*rest)
+    change = kind == "launchctl" and rest[0] != "print" or rest[:1] == ["ecs"] and rest[1].startswith(("update", "register"))
+    if os.environ.get("FAKE_LOST") and kind == "aws" and (W / "lost").exists() and (W / "lost").read_text() == "0":
+        sys.exit("Could not connect to the endpoint URL")  # AWS is out of reach since the caller's n-th change; what was asked for goes on there
     code = aws(rest) if kind == "aws" else launchctl(rest)
-    if os.environ.get("FAKE_CUT") and (kind == "launchctl" and rest[0] != "print" or rest[:1] == ["ecs"] and rest[1].startswith(("update", "register"))):
+    if os.environ.get("FAKE_LOST") and kind == "aws" and change:
+        (W / "lost").write_text(str(int((W / "lost").read_text()) - 1))
+    if os.environ.get("FAKE_CUT") and change:
         n = int((W / "cut").read_text()) - 1  # the caller is killed right after its n-th change, and never sees the answer
         (W / "cut").write_text(str(n))
         if n == 0:
