@@ -707,6 +707,22 @@ class Move(unittest.TestCase):
                 ecs.mac_robot_step("0", str(pathlib.Path(t, "new")))
         self.assertEqual((tried, str(x.exception).splitlines()[-1]), (["new"], "NEXT: mac-robot 2"))
 
+    def test_already_means_that_the_seat_is_up_and_posts(self):
+        """robot-image was cut off right after its update of seat a, and the new robot posts nothing: the same step again may not pass over that seat"""
+        self.robots_away("a", "b")
+        (self.w / "cut").write_text("2")
+        self.assertEqual(self.step("robot-image", OLD, FAKE_CUT="1")[0], -signal.SIGKILL)
+        self.assertEqual(self.seat("a")["image"], IMG + OLD)
+        code, out = self.step("robot-image", OLD, FAKE_BAD_IMAGE=IMG + OLD)
+        self.assertEqual((code, self.seat("a")["image"], self.seat("b")["image"]), (3, IMG + NEW, IMG + NEW), out)
+
+    def test_the_new_image_again_with_a_silent_robot(self):
+        self.robots_away("a", "b")
+        self.sick("silent", "a")
+        for _ in range(2):
+            code, out = self.step("robot-image", NEW)
+            self.assertEqual((code, out.strip().splitlines()[-1]), (3, "NEXT: robot-back a"), out)
+
     def test_a_seat_that_is_down_is_named(self):
         """a step was cut off, or `stop`: what is refused for that says what brings the seat up"""
         self.robots_away("a")
@@ -1120,6 +1136,39 @@ class Move(unittest.TestCase):
         self.assertEqual((code, self.seat("e")["image"], self.database()), (3, IMG + OLD, text), out)
         code, out = self.step("indexer-back")
         self.assertEqual((code, self.seat("e")["image"], self.database()), (0, IMG + OLD, text), out)
+
+    def test_back_from_two_indexer_steps_onto_one_copy(self):
+        """another image with the same indexer went onto the new copy after the first: the way back is still the copy of before, however often it is typed"""
+        text = self.with_database()
+        third = "sha256:" + "3" * 64
+        for a in (("indexer-new", NEW, self.NEW_COPY), ("indexer-new", third, self.NEW_COPY)):
+            code, out = self.step(*a)
+            self.assertEqual((code, self.seat("e")["image"]), (0, IMG + a[1]), out)
+        for _ in range(2):
+            code, out = self.step("indexer-back")
+            self.assertEqual((code, self.seat("e")["image"], self.database()), (0, IMG + OLD, text), out)
+        self.assertEqual(self.step("indexer-new", NEW, self.NEW_COPY)[0], 0)
+        code, out = self.step("indexer-new", third, self.NEW_COPY, FAKE_BAD_IMAGE=IMG + third)
+        self.assertEqual((code, self.seat("e")["image"]), (3, IMG + NEW), out)
+        code, out = self.step("indexer-back")
+        self.assertEqual((code, self.seat("e")["image"], self.database()), (0, IMG + OLD, text), out)
+
+    def test_done_means_that_the_task_is_up(self):
+        """indexer-back was cut off after the update, and the old image does not start: ECS goes back to the new pair. The same step again may not say DONE before that is known"""
+        self.with_database()
+        self.assertEqual(self.step("indexer-new", NEW, self.NEW_COPY)[0], 0)
+        (self.w / "cut").write_text("2")
+        bad = {"FAKE_BAD_IMAGE": IMG + OLD}
+        self.assertEqual(self.step("indexer-back", FAKE_CUT="1", **bad)[0], -signal.SIGKILL)
+        code, out = self.step("indexer-back", **bad)
+        self.assertEqual((code, self.seat("e")["image"]), (3, IMG + NEW), out)
+        self.assertNotIn("DONE", out)
+
+    def test_look_says_which_history_the_main_task_has(self):
+        self.with_database()
+        self.assertIn(f"main task: percolator-devnet-one:1, 1 of 1 running, {'1' * 12}, history {self.OLD_COPY}", self.step("look")[1])
+        self.assertEqual(self.step("indexer-new", NEW, self.NEW_COPY)[0], 0)
+        self.assertIn(f"{'2' * 12}, history {self.NEW_COPY}", self.step("look")[1])
 
     def test_the_indexer_step_cut_off_after_each_change(self):
         """killed after the registration, then after the update of the service: indexer-back and the step itself both work from there"""

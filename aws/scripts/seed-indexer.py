@@ -8,7 +8,7 @@ The current copy is only read too. Prices are not on the chain, so the price his
 Refused: a name that already holds a copy, a filled file that lacks a trade of the current copy, another stack.
 Needs litestream 0.5.21 (SEED_LITESTREAM=path). Run it from the checkout that applies, just before the step.
 """
-import os, pathlib, re, shlex, sqlite3, subprocess, sys, tempfile
+import os, pathlib, re, shlex, sqlite3, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -65,6 +65,23 @@ def carry(new, old):
     return new.execute("SELECT count(*) FROM candles_1m").fetchone()[0] - before
 
 
+def there(f, name):
+    """what an earlier run left under the name: may the step go on with it?"""
+    db = sqlite3.connect(f)
+    try:
+        if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise ValueError("damaged")
+        meta = dict(db.execute("SELECT k, v FROM meta"))
+        if not meta.get("decoder") or not meta.get("backfilled"):
+            raise ValueError("not a full file of the new indexer")
+        n, last = db.execute("SELECT count(*) FROM trades").fetchone()[0], db.execute("SELECT max(t) FROM candles_1m").fetchone()[0]
+        return f"It is WHOLE: {n} trades, prices to {time.strftime('%d %b %H:%MZ', time.gmtime((last or 0) / 1000))}. If the last run of this script was cut off, it had done its work: go on with indexer-new {name}"
+    except (sqlite3.Error, ValueError) as x:
+        return f"It is NOT WHOLE ({x}): do not run indexer-new; that name has to be emptied by hand first"
+    finally:
+        db.close()
+
+
 def seed(root, name, filled):
     current = current_copy(root)
     if not step.COPY.fullmatch(name) or name == current:
@@ -76,8 +93,12 @@ def seed(root, name, filled):
     base = bucket_url()
     with tempfile.TemporaryDirectory(prefix="seed-indexer.") as tmp:
         tmp = pathlib.Path(tmp)
-        if restore(f"{base}/{name}", tmp / "there.sqlite"):
-            raise Refused(f"{name} already holds a copy; a copy is never written over (take another name)")
+        try:
+            taken = restore(f"{base}/{name}", tmp / "there.sqlite")
+        except Refused as x:
+            raise Refused(f"what {name} holds can not be read back: {x}\nIf that was no lost connection: do not run indexer-new; that name has to be emptied by hand first")
+        if taken:
+            raise Refused(f"{name} already holds a copy; a copy is never written over. {there(tmp / 'there.sqlite', name)}")
         if not restore(f"{base}/{current}", tmp / "old.sqlite"):
             raise Refused(f"no current copy at {current}")
         src = sqlite3.connect(filled.resolve().as_uri() + "?mode=ro", uri=True)

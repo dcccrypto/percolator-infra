@@ -138,7 +138,10 @@ def deploy(k, arn, count, minutes=12):
         if signing and pids(job(n)):
             raise Failed(f"seat {k} is NOT started: it would sign with the key of the Mac's {job(n)}, which is loaded.{next_step(back, k)}")
     S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--task-definition", arn, "--desired-count", str(count))
+    settles(k, arn, count, minutes)
 
+
+def settles(k, arn, count, minutes=12):
     def probe():
         s = service(k)
         if s["taskDefinition"] != arn:
@@ -518,6 +521,13 @@ def look():
             say(f"the Mac's robot {n}, running or kept: {folder_of(n).name}")
         except Refused as x:
             say(f"THE MAC'S ROBOT {n} CAN NOT START: {x}".replace("\nNEXT:", " First:"))
+    s = service(None)
+    td = definition(s["taskDefinition"])
+    try:
+        history = copy_of(td)[1]
+    except Refused:
+        history = "unknown"
+    say(f"main task: {short(s['taskDefinition'])}, {s['runningCount']} of {s['desiredCount']} running, {td['containerDefinitions'][0]['image'][-64:][:12]}, history {history}")
     if not S.is_in(FEED):
         say(FEED_OFF)
     say(f"the Mac's feed reads {'the list of robot 0' if feed_lists() else 'all three lists'}, {feed_state()} markets with a fresh price")
@@ -615,16 +625,17 @@ def robot_image(digest):
             raise (Failed if touched else Refused)(f"seat {k} is down.{next_step('servers-back' if e.get('LIVE') == 'on' else 'robot-back', k)}")
         arn = changed(td, image=S.IMAGE + digest, env={**new_hashes(td), "MANIFEST_MORE_GZ_B64": more})
         if arn == td["taskDefinitionArn"]:
+            settles(k, arn, 1)  # a step that was cut off may have asked for it only now
             say(f"seat {k} runs it already")
-            continue
-        try:  # also when only the address files differ: the seat starts anew
-            may_go(k)
-        except Refused as x:
-            raise (Failed if touched else Refused)(str(x))
-        remember(k, td["taskDefinitionArn"])
-        touched = True
-        deploy(k, arn, 1)
-        S.check(k, [S.start_line(k), rf"sup: robot idx={n} "], {"image": S.IMAGE + digest})
+        else:
+            try:  # also when only the address files differ: the seat starts anew
+                may_go(k)
+            except Refused as x:
+                raise (Failed if touched else Refused)(str(x))
+            remember(k, td["taskDefinitionArn"])
+            touched = True
+            deploy(k, arn, 1)
+            S.check(k, [S.start_line(k), rf"sup: robot idx={n} "], {"image": S.IMAGE + digest})
         if e.get("LIVE") == "on":  # or the next seat is refused, or two robots are away at once
             try:
                 S.wait_for(f"robot {n} posts again", lambda: posting(n), 5)
@@ -690,6 +701,8 @@ def robot_back(k, ask=True):
     finally:  # the seat's order server, whatever became of the Mac's robot: with the dry settings it can not sign a price
         if service(k)["desiredCount"] != 1 or service(k)["taskDefinition"] != dry:
             deploy(k, dry, 1)
+        else:
+            settles(k, dry, 1)
     if orders:
         server_again(k)
     say(f"DONE robot-back {k}: key {n} posts from the Mac, seat {k} is dry")
@@ -1014,6 +1027,7 @@ def seat_size(k, cpu):
     if td.get("memory") != "2048" or s["desiredCount"] != 1:
         raise Refused(f"seat {k} is down, or has not 2048 MB")
     if td["cpu"] == cpu:
+        settles(k, td["taskDefinitionArn"], 1)
         return say(f"seat {k} has {cpu} already")
     may_go(k)
 
@@ -1054,6 +1068,7 @@ def main_task():
 def main_deploy(td, need, **what):
     arn = changed(td, **what)
     if arn == td["taskDefinitionArn"]:
+        settles(None, arn, 1)  # a step that was cut off may have asked for it only now
         return say("the main task is so already")
     remember("main", td["taskDefinitionArn"])
     try:
@@ -1061,8 +1076,11 @@ def main_deploy(td, need, **what):
         S.check(None, S.INDEXER_UP + need, {"image": what.get("image") or td["containerDefinitions"][0]["image"], "env": {n: v for n, v in (what.get("env") or {}).items() if v is not None}})
     except Failed as e:
         say(f"NOT GOOD: {e}\nback to {short(td['taskDefinitionArn'])}")
-        deploy(None, td["taskDefinitionArn"], 1)
-        S.check(None, S.INDEXER_UP, {})
+        try:
+            deploy(None, td["taskDefinitionArn"], 1)
+            S.check(None, S.INDEXER_UP, {})
+        except Failed as y:
+            raise Failed(f"{y}\nThe main task was to go back to {short(td['taskDefinitionArn'])}, and whether it did is not known. `look` says what it runs; then this step again, or its way back")
         raise Failed("the main task runs as before again")
 
 
@@ -1179,6 +1197,7 @@ def indexer_new(digest, copy):
     td = main_task()
     now = copy_of(td)[1]
     if (td["containerDefinitions"][0]["image"], now) == (S.IMAGE + digest, copy):
+        settles(None, td["taskDefinitionArn"], 1)
         return say("the main task is so already")
     S.seeded(copy)  # on an empty name the indexer would start with no history
     main_deploy(td, [], image=S.IMAGE + digest, env={**new_hashes(td), "LITESTREAM_GZ_B64": with_copy(td, copy)})
@@ -1191,7 +1210,13 @@ def indexer_back():
     rows = [r for r in map(json.loads, f.read_text().splitlines() if f.exists() else []) if r["step"][:1] == ["indexer-new"]]
     if not rows:
         raise Refused("this checkout has no record of an indexer-new")
-    before, td = definition(rows[-1]["before"]), main_task()
+    td = main_task()
+    now = copy_of(td)[1]
+    # the step that brought the copy in use, not a later one that only put another image on it
+    before = next((b for r in reversed(rows) if r["step"][2:3] == [now] and copy_of(b := definition(r["before"]))[1] != now), None)
+    if not before:
+        settles(None, td["taskDefinitionArn"], 1)
+        return say(f"DONE indexer-back: the main task is on {now}, which no indexer-new of this checkout brought: it is back already")
     then = copy_of(before)[1]
     main_deploy(td, [], image=before["containerDefinitions"][0]["image"], env={"LITESTREAM_GZ_B64": with_copy(td, then)})
     say(f"DONE indexer-back: {then}, with the image of before. It reads on from where it stopped. Now devnet.tfvars by a pull request: image and indexer_copy")
