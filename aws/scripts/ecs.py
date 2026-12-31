@@ -14,6 +14,7 @@ which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). 
   ecs.py seat-size a|b 256|512  that seat's share of a CPU (1024 = one); it starts anew while the others work
   ecs.py stop | start           the emergency stop of both seats, and back as they were. The Mac's own: live-test-1225/scripts/stop-all.sh
   ecs.py main-image sha256:..   the main task (saver, outsider, indexer, limit store) to that image; its indexer has to be the one of today
+                                robot-image and main-image take along the program hashes of this checkout's address files
   ecs.py helper-allow           the main task's start role may read the parameter helper-keypair (one line more in its one policy, nothing else)
   ecs.py helper-on PUBKEY       a helper beside the Mac's, DRY, with its own new key (parameter helper-keypair)
   ecs.py helper-live            that helper signs
@@ -33,6 +34,7 @@ from step import Failed, Refused, SEAT_IDX, say
 
 ROOT = S.ROOT
 MORE = "hosts/manifest/devnet2/stack-manifest.earlier.public.json"
+FILES = {"MANIFEST_GZ_B64": "hosts/manifest/devnet2/stack-manifest.public.json", "MANIFEST_MORE_GZ_B64": MORE}  # setting: the address file that it carries, packed
 RUN = S.HOME / "leanmig/svc/lean-devnet2/push/run"          # the Mac robots' files
 AGENTS = S.HOME / "Library/LaunchAgents"
 FEED, FEED_URL = "com.percolator.livetest-feed", os.environ.get("ECS_FEED", "http://127.0.0.1:24860/")
@@ -89,6 +91,28 @@ def changed(td, image=None, env=None, secrets=None, cpu=None):
         json.dump(new, f)
         f.flush()
         return S.ecs("register-task-definition", "--cli-input-json", f"file://{f.name}")["taskDefinition"]["taskDefinitionArn"]
+
+
+def only_hashes(a, b):
+    """do two address files differ in nothing but what the program files are (their hash and length)?"""
+    def rest(x):
+        x = json.loads(x)
+        return {**x, "programs": {n: {i: v for i, v in p.items() if i not in ("sha256", "len")} for n, p in x["programs"].items()}}
+    try:
+        return a != b and rest(a) == rest(b)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def new_hashes(td):
+    """the address files of this checkout for a task that starts anyway: after a program update their hashes are others. Another address is no matter of this step"""
+    out = {}
+    for n, f in FILES.items():
+        if env_of(td).get(n):
+            text = (ROOT / f).read_bytes()
+            if only_hashes(gzip.decompress(base64.b64decode(env_of(td)[n])), text):
+                out[n] = base64.b64encode(gzip.compress(text, 9, mtime=0)).decode()
+    return out
 
 
 def deploy(k, arn, count, minutes=12):
@@ -384,6 +408,9 @@ def file_check():
             if n == "setting KEEPER_KEYS" and a and b and set(a.split(",")) <= set(b.split(",")):
                 say(f"{S.family(k)}: the file lets the outsider watch {len(set(b.split(',')) - set(a.split(',')))} keys more; that waits for the apply")  # S.with_waiting
                 continue
+            if n.removeprefix("setting ") in FILES and isinstance(a, bytes) and isinstance(b, bytes) and only_hashes(a, b):
+                say(f"{S.family(k)}: the file names other hashes of programs ({n.removeprefix('setting ')}); nothing that runs reads them, and its next image brings them")
+                continue
             off.append(f"{S.family(k)}, {n}: runs {show(a)}, the file says {show(b)}")
     want = {v for n, v in file[None].items() if n.startswith("secret ")}
     if set(may) != want:
@@ -415,7 +442,7 @@ def robot_image(digest):
                 others_post(n)
             except Refused as x:
                 raise (Failed if touched else Refused)(str(x))
-        arn = changed(td, image=S.IMAGE + digest, env={"MANIFEST_MORE_GZ_B64": more})
+        arn = changed(td, image=S.IMAGE + digest, env={**new_hashes(td), "MANIFEST_MORE_GZ_B64": more})
         if arn == td["taskDefinitionArn"]:
             say(f"seat {k} runs it already")
             continue
@@ -767,7 +794,7 @@ def main_image(digest):
     old, new = (labels(x) for x in (td["containerDefinitions"][0]["image"].rsplit("@", 1)[1], digest))
     if not new.get("perc.indexer.sha") or new["perc.indexer.sha"] != old.get("perc.indexer.sha"):
         raise Refused("the image has another indexer: that needs its own copy of the database (RUNBOOK.md, indexer-new)")
-    main_deploy(td, [], image=S.IMAGE + digest)
+    main_deploy(td, [], image=S.IMAGE + digest, env=new_hashes(td))
     say("DONE main-image")
 
 

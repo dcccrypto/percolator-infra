@@ -6,6 +6,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 os.environ.setdefault("WORLD", "/nowhere")
 import standin_ecs as standin  # noqa: E402 - its status pages of the order servers
 IMG = "ghcr.io/dcccrypto/percolator-devnet-one@"
+FILES = [f"hosts/manifest/devnet2/stack-manifest.{x}public.json" for x in ("", "earlier.")]
 OLD, NEW = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 SAVER, MACS, DENIED, HELPER = "S" * 44, "M" * 44, "D" * 44, "H" * 44
 ROBOT = "19e953430d5f4c46f5bcab99daad39ab327c839b"
@@ -597,6 +598,41 @@ class Move(unittest.TestCase):
         code, out = self.step("file-check", **self.plan_of(more))
         self.assertEqual(code, 2, out)
         self.assertIn("seat-a, tasks: runs 0, the file says 1", out)
+
+    def test_new_program_hashes_come_with_the_next_image(self):
+        file = lambda sha, id="P": json.dumps({"programs": {"core": {"id": id, "sha256": sha, "len": len(sha)}}, "dex": "D"})
+        pack = lambda t: base64.b64encode(gzip.compress(t.encode())).decode()
+        first, second = "stack-manifest.public.json", "stack-manifest.earlier.public.json"
+        put = lambda name, text: (self.root / "hosts/manifest/devnet2" / name).write_text(text)
+        text = lambda k, n: gzip.decompress(base64.b64decode(self.seat(k)[n])).decode()
+        w = self.state()
+        for k in "eab":
+            box = w["tds"][w["services"][k]["td"]]["containerDefinitions"][0]
+            box["environment"] += [{"name": "MANIFEST_GZ_B64", "value": pack(file("old"))}] + ([] if k == "e" else [{"name": "MANIFEST_MORE_GZ_B64", "value": pack(file("old"))}])
+        (self.w / "ecs.json").write_text(json.dumps(w))
+
+        def says(new):
+            def change(k, td):
+                for e in td["containerDefinitions"][0]["environment"]:
+                    if e["name"].startswith("MANIFEST"):
+                        e["value"] = pack(new)
+            return change
+        # another hash waits, another address does not
+        code, out = self.step("file-check", **self.plan_of(says(file("newer"))))
+        self.assertEqual((code, out.count("the file names other hashes of programs")), (0, 5), out)
+        code, out = self.step("file-check", **self.plan_of(says(file("newer", "Q"))))
+        self.assertEqual(code, 2, out)
+        self.assertIn("setting MANIFEST_GZ_B64: runs another text", out)
+        put(first, file("newer"))
+        put(second, file("newer"))
+        for a in (("main-image", NEW), ("robot-image", NEW)):
+            code, out = self.step(*a)
+            self.assertEqual(code, 0, out)
+        self.assertEqual([text("e", "MANIFEST_GZ_B64")] + [text(k, n) for k in "ab" for n in ("MANIFEST_GZ_B64", "MANIFEST_MORE_GZ_B64")], [file("newer")] * 5)
+        # a file with another address is no matter of a new image
+        put(first, file("newest", "Q"))
+        self.assertEqual(self.step("main-image", "sha256:" + "3" * 63 + "2")[0], 0)
+        self.assertEqual(text("e", "MANIFEST_GZ_B64"), file("newer"))
 
     def test_the_main_image_keeps_its_indexer(self):
         Web.indexer = "9" * 40
