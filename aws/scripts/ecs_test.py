@@ -10,7 +10,7 @@ FILES = [f"hosts/manifest/devnet2/stack-manifest.{x}public.json" for x in ("", "
 OLD, NEW = "sha256:" + "1" * 64, "sha256:" + "2" * 64
 SAVER, MACS, DENIED, HELPER = "S" * 44, "M" * 44, "D" * 44, "H" * 44
 ROBOT = re.search(r"(?m)^  PRICE_SHA: ([0-9a-f]{40})$", (HERE.parents[1] / ".github/workflows/images.yml").read_text())[1]  # the Mac's robot is the image's (rehearse/robots.py takes both)
-SERVERS = "5e0440fcb3c17e64ac587ffe322c1e689f9df5eb"
+SERVERS = "f3bdb8cd6408c82b5cf234c5bcb917e257c33754"
 
 
 class Web(BaseHTTPRequestHandler):
