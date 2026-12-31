@@ -108,7 +108,7 @@ def turn(w):
         if s["desired"] and not left:  # maximumPercent 100: a new task only when none is left
             live = env(w, s["td"]).get("LIVE") == "on"
             orders = env(w, s["td"]).get("ORDERS") == "live"
-            if live and os.environ.get("FAKE_BAD_LIVE") or orders and os.environ.get("FAKE_BAD_ORDERS"):  # a task that does not start: the breaker goes back to the last definition that settled
+            if w["tds"][s["td"]]["cpu"] == "512" and os.environ.get("FAKE_BAD_SIZE") or live and os.environ.get("FAKE_BAD_LIVE") or orders and os.environ.get("FAKE_BAD_ORDERS"):  # a task that does not start: the breaker goes back to the last definition that settled
                 s["failed"] = s.get("failed", 0) + 1
                 if s["failed"] >= 2:
                     s["td"], s["failed"] = s["good"], 0
@@ -182,7 +182,7 @@ def aws(a):
             old = [x for x in w["tds"].values() if x["family"] == td["family"]]
             for key in ("taskDefinitionArn", "revision", "status", "requiresAttributes", "compatibilities", "registeredAt", "registeredBy"):
                 assert key not in td, f"ECS refuses {key}"
-            assert {k: v for k, v in td.items() if k != "containerDefinitions"} == {k: v for k, v in old[-1].items() if k in td and k != "containerDefinitions"}, "something else changed"
+            assert {k: v for k, v in td.items() if k not in ("containerDefinitions", "cpu")} == {k: v for k, v in old[-1].items() if k in td and k not in ("containerDefinitions", "cpu")}, "something else changed"
             had, has = ({e["name"]: e["valueFrom"] for e in x["containerDefinitions"][0].get("secrets") or []} for x in (old[-1], td))
             assert {n: v for n, v in has.items() if n != "HELPER_KEYPAIR"} == {n: v for n, v in had.items() if n != "HELPER_KEYPAIR"}, "the secrets changed"
             arn = f"arn:aws:ecs:eu-west-2:0:task-definition/{td['family']}:{len(old) + 1}"

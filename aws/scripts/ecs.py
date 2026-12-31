@@ -10,6 +10,7 @@ which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). 
   ecs.py robot-back a|b         the seat's robot stops signing, then the Mac's starts. Works from every state
   ecs.py servers-live a|b       the Mac's order server of that key ends, then the seat's server signs with it, and its public name points to AWS. By itself back on failure
   ecs.py servers-back a|b       the seat's server stops signing, then the Mac's starts and has its name again. The seat's robot goes on. Works from every state
+  ecs.py seat-size a|b 256|512  that seat's share of a CPU (1024 = one); it starts anew while the others work
   ecs.py stop | start           the emergency stop of both seats, and back as they were. The Mac's own: live-test-1225/scripts/stop-all.sh
   ecs.py main-image sha256:..   the main task (saver, outsider, indexer, limit store) to that image; its indexer has to be the one of today
   ecs.py helper-allow           the main task's start role may read the parameter helper-keypair (one line more in its one policy, nothing else)
@@ -72,15 +73,16 @@ def secrets_of(td):
     return {e["name"]: e["valueFrom"] for e in td["containerDefinitions"][0].get("secrets") or []}
 
 
-def changed(td, image=None, env=None, secrets=None):
-    """that definition with another image, other settings and other secrets (None = without it), registered. -> its arn (the same one when nothing differs)"""
+def changed(td, image=None, env=None, secrets=None, cpu=None):
+    """that definition with another image, another CPU share, other settings and other secrets (None = without it), registered. -> its arn (the same one when nothing differs)"""
     new = json.loads(json.dumps({x: td[x] for x in TAKES if td.get(x) not in (None, [], "")}))
     box = new["containerDefinitions"][0]
     box["image"] = image or box["image"]
     box["environment"] = [{"name": n, "value": v} for n, v in sorted({**env_of(td), **(env or {})}.items()) if v is not None]
     if secrets:
         box["secrets"] = [{"name": n, "valueFrom": v} for n, v in sorted({**secrets_of(td), **secrets}.items()) if v is not None]
-    if (box["image"], env_of(new), secrets_of(new)) == (td["containerDefinitions"][0]["image"], env_of(td), secrets_of(td)):
+    new["cpu"] = cpu or td["cpu"]
+    if (box["image"], env_of(new), secrets_of(new), new["cpu"]) == (td["containerDefinitions"][0]["image"], env_of(td), secrets_of(td), td["cpu"]):
         return td["taskDefinitionArn"]
     with tempfile.NamedTemporaryFile("w", suffix=".json") as f:  # addresses of secrets, never their values
         json.dump(new, f)
@@ -567,6 +569,39 @@ def servers_back(k):
     say(f"DONE servers-back {k}: order server {n + 1} is the Mac's, seat {k}'s is dry")
 
 
+def seat_size(k, cpu):
+    """256 (0.25 vCPU) or 512: what one order costs a seat is in aws/RUNBOOK-ecs.md. 512 costs about 7 USD a month more for each seat"""
+    if cpu not in ("256", "512"):
+        raise Refused("seat-size a|b 256|512")
+    n, s = SEAT_IDX[k], service(k)
+    td = definition(s["taskDefinition"])
+    e, arn = env_of(td), td["taskDefinitionArn"]
+    if td.get("memory") != "2048" or s["desiredCount"] != 1:
+        raise Refused(f"seat {k} is down, or has not 2048 MB")
+    if td["cpu"] == cpu:
+        return say(f"seat {k} has {cpu} already")
+    if e.get("LIVE") == "on":
+        others_post(n)
+    if e.get("ORDERS") == "live":
+        others_trade(n)
+
+    def works():
+        if e.get("LIVE") == "on":
+            S.wait_for(f"robot {n} posts again", lambda: posting(n), 5)
+        if e.get("ORDERS") == "live":
+            S.wait_for(f"order server {n + 1} trades again", lambda: trades(n, sees=2), 8)
+    remember(k, arn)
+    try:
+        deploy(k, changed(td, cpu=cpu), 1)
+        works()
+    except (Failed, KeyboardInterrupt) as x:
+        say(f"NOT GOOD: {x}\nthe size of before")
+        deploy(k, arn, 1)
+        works()
+        raise Failed(f"seat {k} has {td['cpu']} as before")
+    say(f"DONE seat-size {k} {cpu}. Way back: {sys.argv[0]} seat-size {k} {td['cpu']}")
+
+
 # ---- the main keeper: a second helper, in the main task (infra#69) ----------------------------------------------------------------------------
 HELPER = {"HELPER": "on", "HELPER_NODES": "https://api.devnet.solana.com", "HELPER_RPC_PER_MIN": "120"}
 ROLE, POLICY = f"{S.CLUSTER}-one-exec", "own-parameters-and-logs"
@@ -756,6 +791,10 @@ def main(argv):
             servers_live(args[0])
         elif name == "servers-back":
             servers_back(args[0])
+        elif name == "seat-size":
+            if len(args) != 2 or args[0] not in SEAT_IDX:
+                raise Refused("seat-size a|b 256|512")
+            seat_size(*args)
         else:
             raise Refused(f"unknown step {name}")
         return 0

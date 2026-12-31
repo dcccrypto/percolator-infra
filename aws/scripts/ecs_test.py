@@ -366,6 +366,24 @@ class Move(unittest.TestCase):
             self.assertEqual((code, self.servers(), self.seat("a")["ORDERS"], self.seat("a")["LIVE"]), (3, (["mac"] * 3, [2, 2, 2]), "dry", "on"), out)
             self.assertIn("trades again", out)
 
+    def test_the_size_of_a_seat_that_works(self):
+        size = lambda k: (lambda w: w["tds"][w["services"][k]["td"]]["cpu"])(json.loads((self.w / "ecs.json").read_text()))
+        self.robots_away("a", "b")
+        n = self.calls()
+        subprocess.run([sys.executable, str(HERE / "standin_ecs.py"), "launchctl", "bootout", "gui/1/com.percolator.pushfeed2-p0"], env=self.env, check=True)
+        self.assertEqual((self.step("seat-size", "a", "512")[0], self.calls()), (2, n), "robot 0 is away")
+        subprocess.run([sys.executable, str(HERE / "standin_ecs.py"), "launchctl", "bootstrap", "gui/1", str(self.agents / "com.percolator.pushfeed2-p0.plist")], env=self.env, check=True)
+        for k in "ab":
+            code, out = self.step("servers-live", k)
+            self.assertEqual(code, 0, out)
+        for bad in (("a", "1024"), ("c", "512"), ("a",)):
+            self.assertEqual(self.step("seat-size", *bad)[0], 2)
+        code, out = self.step("seat-size", "a", "512", FAKE_BAD_SIZE="1")
+        self.assertEqual((code, size("a")), (3, "256"), out)
+        for k, cpu in (("a", "512"), ("b", "512"), ("a", "256")):
+            code, out = self.step("seat-size", k, cpu)
+            self.assertEqual((code, size(k), self.servers(), self.seat(k)["LIVE"]), (0, cpu, (["mac", "aws", "aws"], [2, 2, 2]), "on"), out)
+
     def test_launchd_refuses_a_server_at_first(self):
         self.robots_away("a")
         self.assertEqual(self.step("servers-live", "a")[0], 0)
