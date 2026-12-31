@@ -13,8 +13,8 @@ env:
   # the one-container image (images/devnet-one)
   # launch keeper: percolator-oracle-keeper#599 head (the launch keeper of #595 is in it); the Mac's frozen copy is this commit byte for byte
   KEEPER_SHA: a169991f0d5e069d2d08157a483d7c428b0e85c6
-  # indexer: percolator-indexer#604 as merged (council PASS 8.0), on #603. Its own copy of the database: ecs.py indexer-new, not main-image
-  INDEXER_SHA: ec0d935fd9327f6fae490340e5d9c4a6b3586414
+  # indexer: percolator-indexer#604 and #605 as merged (council PASS 8.0 and 9.0), on #603. Its own copy of the database: ecs.py indexer-new, not main-image
+  INDEXER_SHA: d3fa4c61c9e112d191c15290c4939a60757f8b33
   # saver, helper and outsider (KEEPER=saver): percolator-oracle-keeper rw/longtail-keeper with #672, #673, #668, #675, #677, #685, #687, #690.
   # Also in that commit: #678 (the poster of wishes, a process of its own; this image starts none), #689 and #693 (full keeper only), #691 (words)
   SAVER_SHA: 13ea607a140a3c04cc40e54374e7f53a079aaa20
