@@ -304,6 +304,15 @@ exec docker run --rm --init --name "mac-orders$n-$$" --network container:net-m -
         until("old and new hear each other", lambda: mine() == [("mac", 0, 2), ("aws", 1, 2), ("aws", 2, 2)], 3)
         say(f"the image of before beside the Mac's new server: {mine()}; moments with fewer than two servers that take orders: {few}")
         assert not few, few
+
+        # and from there the first steps of a release: the signing servers of the image before come to the Mac's new file
+        for k, n in (("b", 2), ("a", 1)):
+            t = time.time()
+            step("servers-back", k)
+            table.append((f"order server {n + 1} of the image before back to the Mac", f"{time.time() - t:.0f} s"))
+        until("all three on the Mac", lambda: mine() == [("mac", n, 2) for n in range(3)], 3)
+        say(f"moments with fewer than two servers that take orders: {few}")
+        assert not few, few
     step("look")
     assert not (m.w / "broken").exists()
     for k in "ab":
