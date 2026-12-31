@@ -352,6 +352,8 @@ def robot_image(digest):
         touched = True
         deploy(k, arn, 1)
         S.check(k, [S.start_line(k), rf"sup: robot idx={n} "], {"image": S.IMAGE + digest})
+        if e.get("LIVE") == "on":  # or the next seat is refused, or two robots are away at once
+            S.wait_for(f"robot {n} posts again", lambda: posting(n), 5)
     say(f"DONE robot-image: robot {held.get('perc.price.sha', '?')[:8]}. In 15 minutes: {sys.argv[0]} robot-check a")
 
 
