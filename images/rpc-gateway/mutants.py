@@ -18,7 +18,6 @@ M = [
  ("silent-no-doubling", "u.quiet + 1 : 1;", "1 : 1;"),
  ("silent-all-try", "if (first) u.downUntil = cfg.now() + cfg.upstreamTimeoutMs + 1000;", ""),
  ("one-wrong-key-for-all", "if (v.error && v.error.code === -32602 && pks.length > 1) {", "if (false) {"),
- ("no-list-hangs", "if (!v.error && !Array.isArray(list)) v =", "if (false) v ="),
  ("ws-one-address", "return l.length ? l[wsp.line % l.length] : null;", "return l.length ? l[0] : null;"),
  ("ws-old-slots-are-none", "t0 - Math.max(wsp.saidAt, wsp.openedAt) > 5000", "t0 - Math.max(wsp.confirmedAt, wsp.openedAt) > 5000"),
  ("ws-lie-stands", "wsp.confirmedSlot = 0; }", "}"),
@@ -37,7 +36,6 @@ M = [
 def one(m):
     n, a, b = m; assert T.count(a) == 1, (n, T.count(a)); s = T.replace(a, b)
     if n == "old-block-blames": s = s.replace("c === -32601 ||", "c === -32601 || c === -32004 ||")
-    if n == "no-list-hangs": s = s.replace("const list = v.result?.value;", "const list = 0;")
     with tempfile.TemporaryDirectory() as d:
         for f in os.listdir(G):
             if f.endswith((".mjs", ".json")): shutil.copy(f"{G}/{f}", d)

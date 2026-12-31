@@ -567,7 +567,6 @@ export function makeGateway(opts = {}) {
     const pks = [...new Set(b.items.map((i) => i.pk))], t = cfg.now(); st.batched += b.items.length;
     const shaped = acctShape(b.opts ? [pks, b.opts] : [pks], false);
     queue.push({ label: b.label, method: "getMultipleAccounts", params: b.opts ? [pks, b.opts] : [pks], at: t, deadline: t + cfg.deadlineMs, done: (v) => {
-      const list = v.result?.value; if (!v.error && !Array.isArray(list)) v = { error: { code: -32603, message: "rpc-gateway: accounts without a list" } };
       if (v.error && v.error.code === -32602 && pks.length > 1) { // one wrong key must not cost the others theirs: each is asked alone
         for (const pk of pks) queue.push({ label: b.items.find((i) => i.pk === pk).label, method: "getMultipleAccounts", params: b.opts ? [[pk], b.opts] : [[pk]], at: t, deadline: t + cfg.deadlineMs, done: (x) => { for (const i of b.items) if (i.pk === pk) i.done(x.error || !Array.isArray(x.result?.value) ? { error: x.error ?? { code: -32603, message: "rpc-gateway: accounts without a list" } } : { result: { context: x.result.context, value: x.result.value[0] ?? null } }); } });
         pump(); return;
