@@ -774,6 +774,76 @@ class Move(unittest.TestCase):
         n = self.calls()
         self.assertEqual((self.step("main-image", NEW)[0], self.calls()), (2, n))
 
+    # ---- another indexer: image and copy of the database, together --------------------------------------------------------------------------------
+    NEW_COPY = "lean-" + "1" * 8 + ".sqlite"  # NEW holds indexer 1111...
+    OLD_COPY = "lean-aaaaaaaa.sqlite"
+
+    def with_database(self, copies=(NEW_COPY,)):
+        """the main task has settings of its database copy, and the bucket holds `copies` beside it"""
+        text = f'"dbs":\n- "path": "/data/indexer/lean.sqlite"\n  "replica":\n    "bucket": "percolator-devnet-indexer-0"\n    "path": "{self.OLD_COPY}"\n    "type": "s3"\n'
+        w = self.state()
+        w["tds"][w["services"]["e"]["td"]]["containerDefinitions"][0]["environment"].append({"name": "LITESTREAM_GZ_B64", "value": base64.b64encode(gzip.compress(text.encode())).decode()})
+        w["copies"] = list(copies)
+        (self.w / "ecs.json").write_text(json.dumps(w))
+        return text
+
+    def database(self):
+        return gzip.decompress(base64.b64decode(self.seat("e")["LITESTREAM_GZ_B64"])).decode()
+
+    def test_a_new_indexer_gets_its_own_copy_and_back(self):
+        text, before = self.with_database(), self.seat("e")
+        code, out = self.step("indexer-new", NEW, self.NEW_COPY)
+        self.assertEqual((code, self.seat("e")["image"], self.database()), (0, IMG + NEW, text.replace(self.OLD_COPY, self.NEW_COPY)), out)
+        self.assertEqual({n: v for n, v in self.seat("e").items() if n not in ("image", "LITESTREAM_GZ_B64")}, {n: v for n, v in before.items() if n not in ("image", "LITESTREAM_GZ_B64")})
+        self.assertEqual((self.seat("a")["image"], self.seat("b")["image"]), (IMG + OLD, IMG + OLD))
+        n = self.calls()
+        self.assertEqual((self.step("indexer-new", NEW, self.NEW_COPY)[0], self.calls()), (0, n))
+        # what was set since stays through the way back
+        for a in (("helper-allow",), ("helper-on", HELPER)):
+            code, out = self.step(*a)
+            self.assertEqual(code, 0, out)
+        code, out = self.step("indexer-back")
+        self.assertEqual((code, self.seat("e")["image"], self.database(), self.seat("e")["HELPER"]), (0, IMG + OLD, text, "on"), out)
+        n = self.calls()
+        self.assertEqual((self.step("indexer-back")[0], self.calls()), (0, n))
+        code, out = self.step("indexer-new", NEW, self.NEW_COPY)
+        self.assertEqual((code, self.seat("e")["image"]), (0, IMG + NEW), out)
+
+    def test_a_new_indexer_is_refused_and_nothing_changed(self):
+        text = self.with_database(copies=())
+        for args, why in ((("indexer-new", NEW, self.NEW_COPY), "there is no copy"), (("indexer-new", NEW, "lean-22222222.sqlite"), "is of another"),
+                          (("indexer-new", "sha256:12", self.NEW_COPY), "indexer-new sha256"), (("indexer-new", NEW), "indexer-new sha256"), (("indexer-back",), "no record")):
+            code, out = self.step(*args)
+            self.assertEqual((code, self.calls(), self.database()), (2, [], text), out)
+            self.assertIn(why, out)
+
+    def test_a_task_without_one_copy_is_refused(self):
+        code, out = self.step("indexer-new", NEW, self.NEW_COPY)  # no settings of a database copy at all
+        self.assertEqual((code, self.calls()), (2, []), out)
+        self.assertIn("no readable settings", out)
+
+    def test_a_new_indexer_that_does_not_come_up_goes_back(self):
+        text = self.with_database()
+        code, out = self.step("indexer-new", NEW, self.NEW_COPY, FAKE_BAD_IMAGE=IMG + NEW)
+        self.assertEqual((code, self.seat("e")["image"], self.database()), (3, IMG + OLD, text), out)
+        code, out = self.step("indexer-back")
+        self.assertEqual((code, self.seat("e")["image"], self.database()), (0, IMG + OLD, text), out)
+
+    def test_the_indexer_step_cut_off_after_each_change(self):
+        """killed after the registration, then after the update of the service: indexer-back and the step itself both work from there"""
+        text = self.with_database()
+        new = text.replace(self.OLD_COPY, self.NEW_COPY)
+        for n, back in ((1, 2), (2, 0)):  # cut after the registration the running task was never touched: there is nothing to undo, and it says so
+            (self.w / "cut").write_text(str(n))
+            code, out = self.step("indexer-new", NEW, self.NEW_COPY, FAKE_CUT="1")
+            self.assertEqual(code, -signal.SIGKILL, out)
+            code, out = self.step("indexer-back")
+            self.assertEqual((code, self.seat("e")["image"], self.database()), (back, IMG + OLD, text), out)
+            code, out = self.step("indexer-new", NEW, self.NEW_COPY)
+            self.assertEqual((code, self.seat("e")["image"], self.database()), (0, IMG + NEW, new), out)
+            code, out = self.step("indexer-back")
+            self.assertEqual((code, self.database()), (0, text), out)
+
 
 if __name__ == "__main__":
     unittest.main()
