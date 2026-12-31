@@ -9,6 +9,7 @@ on:
       environment: { description: "devnet | mainnet", required: true, type: choice, options: [devnet, mainnet] }
       keeper_sha: { description: "percolator-oracle-keeper full git SHA (image tag)", required: true, type: string }
       indexer_sha: { description: "percolator-indexer full git SHA (image tag)", required: true, type: string }
+      monitor_sha: { description: "percolator-lean full git SHA of the monitor image (images.yml LEAN_SHA)", required: true, type: string }
 concurrency: { group: "deploy-${{ inputs.environment }}", cancel-in-progress: false }
 permissions: { contents: read, packages: read }
 jobs:
@@ -19,11 +20,13 @@ jobs:
     steps:
       - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
       - name: images exist for these SHAs
-        env: { KSHA: "${{ inputs.keeper_sha }}", ISHA: "${{ inputs.indexer_sha }}", GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        env: { KSHA: "${{ inputs.keeper_sha }}", ISHA: "${{ inputs.indexer_sha }}", MSHA: "${{ inputs.monitor_sha }}", GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
+          for s in "$KSHA" "$ISHA" "$MSHA"; do [[ $s =~ ^[0-9a-f]{40}$ ]] || { echo "image tags must be full git SHAs"; exit 2; }; done
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker manifest inspect "ghcr.io/dcccrypto/percolator-lean-keeper:$KSHA" > /dev/null
           docker manifest inspect "ghcr.io/dcccrypto/percolator-lean-indexer:$ISHA" > /dev/null
+          docker manifest inspect "ghcr.io/dcccrypto/percolator-lean-monitor:$MSHA" > /dev/null
       - name: join the tailnet (ephemeral node, tag:ci)
         uses: tailscale/github-action@84a3f23bb4d843bcf4da6cf824ec1be473daf4de # v3.2.3
         with: { oauth-client-id: "${{ secrets.TS_OAUTH_CLIENT_ID }}", oauth-secret: "${{ secrets.TS_OAUTH_SECRET }}", tags: "tag:ci" }
@@ -40,4 +43,9 @@ jobs:
           LEASE_SECRET: ${{ secrets.LEASE_SECRET }}
           LITESTREAM_PEER_KEY: ${{ secrets.LITESTREAM_PEER_KEY }}
           CF_TUNNEL_TOKEN: ${{ secrets.CF_TUNNEL_TOKEN }}
-        run: scripts/deploy-all.sh "${{ inputs.environment }}" "${{ inputs.keeper_sha }}" "${{ inputs.indexer_sha }}" | tee -a "$GITHUB_STEP_SUMMARY"
+          ALERT_WEBHOOK_URL: ${{ secrets.ALERT_WEBHOOK_URL }}
+          DENV: ${{ inputs.environment }}
+          KSHA: ${{ inputs.keeper_sha }}
+          ISHA: ${{ inputs.indexer_sha }}
+          MSHA: ${{ inputs.monitor_sha }}
+        run: set -o pipefail; scripts/deploy-all.sh "$DENV" "$KSHA" "$ISHA" "$MSHA" | tee -a "$GITHUB_STEP_SUMMARY"

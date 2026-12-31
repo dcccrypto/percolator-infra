@@ -6,8 +6,8 @@ Every procedure below is one command. "EXERCISED" lines link the evidence of the
 
 ## 1. Deploy
 GitHub -> Actions -> deploy -> environment, keeper SHA, indexer SHA (full SHAs of merged commits; CI published `ghcr.io/dcccrypto/percolator-lean-{keeper,indexer}:<sha>`).
-CLI: `gh workflow run deploy -R dcccrypto/percolator-infra -f environment=devnet -f keeper_sha=<sha> -f indexer_sha=<sha>`.
-What it does: checks the images exist, joins the tailnet, then `scripts/deploy-all.sh`: standby hosts first, the current keeper leader last; each host gets the files, the secrets (stdin -> `percolator-put-secret`), a new `release.env`, a line in `releases.log`, `compose pull && up -d`, and must answer `/health` on 8080, 8081 and 8791 within 300 s.
+CLI: `gh workflow run deploy -R dcccrypto/percolator-infra -f environment=devnet -f keeper_sha=<sha> -f indexer_sha=<sha> -f monitor_sha=<percolator-lean sha>`. The monitor needs Environment secret `ALERT_WEBHOOK_URL`.
+What it does: checks the images exist, joins the tailnet, then `scripts/deploy-all.sh`: standby hosts first, the current keeper leader last; each host gets the files, the secrets (stdin -> `percolator-put-secret`), a new `release.env`, a line in `releases.log`, `compose pull && up -d`, and must answer `/health` on 8080, 8081, 8791 and 8090 (monitor) within 300 s.
 Expect: a keeper takeover during the leader's restart (about 90-110 s with no keeper signatures; pushers keep pushing).
 mainnet: the `mainnet` GitHub Environment requires Khubair's approval.
 

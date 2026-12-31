@@ -7,15 +7,16 @@
 # Options (defaults = production behaviour):
 #   DEPLOY_SKIP_PULL=1       do not `compose pull` (images were loaded locally)
 #   DEPLOY_HEALTH_SECS=300   how long the new release has to get healthy before this host rolls back (also the wait after a rollback)
-#   HEALTH_PORTS="8080 8081 8791"   ports that must answer /health
+#   HEALTH_PORTS="8080 8081 8791"   ports that must answer /health (default adds the monitor 8090 when MONITOR_SHA is set)
 #   MONITOR_SHA=<40 hex>     image tag of the monitor service (compose requires it); written to release.env when set
 #   DEPLOY_OVERRIDE_DIR=dir  files of this dir (compose.override.yml, ...) are copied to /opt/percolator; compose then uses compose.override.yml too
 set -euo pipefail
 HOST=${1:?}; PEER=${2:?}; ENV=${3:?}; KSHA=${4:?}; ISHA=${5:?}
 [[ $ENV =~ ^(devnet|mainnet)$ ]] || { echo "bad env"; exit 2; }
 [[ $KSHA =~ ^[0-9a-f]{40}$ && $ISHA =~ ^[0-9a-f]{40}$ ]] || { echo "image tags must be full git SHAs"; exit 2; }
+[[ -z ${MONITOR_SHA:-} || $MONITOR_SHA =~ ^[0-9a-f]{40}$ ]] || { echo "MONITOR_SHA must be a full git SHA"; exit 2; }
 HERE=$(cd "$(dirname "$0")/.." && pwd)
-SKIP_PULL=${DEPLOY_SKIP_PULL:-0}; HEALTH_SECS=${DEPLOY_HEALTH_SECS:-300}; PORTS=${HEALTH_PORTS:-8080 8081 8791}
+SKIP_PULL=${DEPLOY_SKIP_PULL:-0}; HEALTH_SECS=${DEPLOY_HEALTH_SECS:-300}; PORTS=${HEALTH_PORTS:-8080 8081 8791${MONITOR_SHA:+ 8090}}
 [[ $HEALTH_SECS =~ ^[0-9]+$ && $PORTS =~ ^[0-9]+( [0-9]+)*$ ]] || { echo "bad DEPLOY_HEALTH_SECS / HEALTH_PORTS"; exit 2; }
 OVERRIDE_DIR=${DEPLOY_OVERRIDE_DIR:-}
 if [ "$HOST" = local ]; then
@@ -30,7 +31,7 @@ put() { # put SERVICE NAME VAR
   local v="${!3:-}"; [ -z "$v" ] && return 0
   printf '%s' "$v" | rsh sudo /usr/local/sbin/percolator-put-secret "$1" "$2" && say "secret $1/$2 updated"
 }
-say "deploy $ENV keeper=$KSHA indexer=$ISHA"
+say "deploy $ENV keeper=$KSHA indexer=$ISHA monitor=${MONITOR_SHA:-unchanged}"
 rsh "mkdir -p /opt/percolator/env /opt/percolator/manifest"
 copy "$HERE/hosts/compose.yml" "$HERE/hosts/litestream.yml" /opt/percolator/
 copy "$HERE/hosts/env/$ENV.env" /opt/percolator/env/
@@ -39,6 +40,7 @@ if [ -n "$OVERRIDE_DIR" ]; then copy "$OVERRIDE_DIR"/* /opt/percolator/; fi
 put keeper keeper-keypair.json KEEPER_KEYPAIR_JSON; put keeper rpc-primary.url RPC_PRIMARY_URL; put keeper lease.secret LEASE_SECRET; put keeper rpc-fallback.url RPC_FALLBACK_URL
 put pusher pusher-keypair.json PUSHER_KEYPAIR_JSON; put pusher rpc-primary.url RPC_PRIMARY_URL; put pusher hermes.key HERMES_KEY
 put indexer rpc-primary.url RPC_PRIMARY_URL
+put monitor rpc-primary.url RPC_PRIMARY_URL; put monitor alert-webhook.url ALERT_WEBHOOK_URL
 put litestream peer_ed25519 LITESTREAM_PEER_KEY
 put cloudflared cf-tunnel.token CF_TUNNEL_TOKEN
 # release bookkeeping: release.env is what compose reads; releases.log is the history rollback uses
