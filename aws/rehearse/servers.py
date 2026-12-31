@@ -138,7 +138,11 @@ try:
     names = subprocess.Popen(["node", "-e", NAMES, str(m.w)], stdout=log, stderr=log)
     gz = "import base64,gzip,sys;print(base64.b64encode(gzip.compress(open(sys.argv[1],'rb').read(),9,mtime=0)).decode())"
     manifest, more = (sh(sys.executable, "-c", gz, str(ROOT / f"hosts/manifest/devnet2/stack-manifest.{x}public.json")).strip() for x in ("", "earlier."))
-    first = re.search(r'PFP_FIRST_FEEDS = "([^"]+)"', (ROOT / "aws/devnet/devnet.tfvars").read_text())[1]
+    tfvars = (ROOT / "aws/devnet/devnet.tfvars").read_text()
+    first = re.search(r'PFP_FIRST_FEEDS = "([^"]+)"', tfvars)[1]
+    runs = re.search(r'\ba = \{.*?image = "([^"]+@sha256:[0-9a-f]{64})"', tfvars)[1]  # what the seats run today: the move begins on it
+    if not KILL:
+        sh("docker", "pull", "-q", runs)
     nodes = json.dumps([{"url": f"http://127.0.0.1:{p}/"} for p in (18901, 18902, 18903)])
     (m.w / "secrets").mkdir()
     earlier = "hosts/manifest/devnet2/stack-manifest.earlier.public.json"  # robot-image takes it from its checkout
@@ -154,7 +158,7 @@ try:
     for i, k in ((1, "a"), (2, "b")):
         (m.w / f"secrets/seat-{k}-keypair").write_text(keys[i]["text"])
         box = w["tds"][w["services"][k]["td"]]["containerDefinitions"][0]
-        box["image"] = E.IMG + (E.NEW if KILL else E.OLD)  # the same image by another name
+        box["image"] = E.IMG + (E.NEW if KILL else E.OLD)  # robot-image takes them from the one to the other
         box["linuxParameters"] = {"capabilities": {"add": [], "drop": ["AUDIT_WRITE", "FSETID", "MKNOD", "NET_BIND_SERVICE", "NET_RAW", "SETFCAP", "SETPCAP", "SYS_CHROOT"]}}
         box["environment"] = [{"name": n, "value": v} for n, v in {
             "ROLE": "seat", "SEAT_IDX": str(i), "SET_KEYS": ",".join(x["pub"] for x in keys), "LIVE": "on", "ORDERS": "dry", "ORDERS_PEERS": ",".join(PEERS), "MANIFEST_GZ_B64": manifest, "MANIFEST_MORE_GZ_B64": more,
@@ -170,7 +174,7 @@ try:
     (m.w / "secrets/rpc").write_text("http://127.0.0.1:18898/?api-key=rehearsal-0123456789")
     (m.w / "secrets/ws").write_text("rehearsal-ws-0123456789")
     (m.w / "ecs.json").write_text(json.dumps(w))
-    m.env |= {"STANDIN_DOCKER": "1", "STANDIN_IMAGES": json.dumps({E.OLD: IMAGE, E.NEW: IMAGE}), "STANDIN_MAC_SERVER": str(m.w / "mac-server.sh"), "STEP_WAIT": "1",
+    m.env |= {"STANDIN_DOCKER": "1", "STANDIN_IMAGES": json.dumps({E.OLD: runs, E.NEW: IMAGE}), "STANDIN_MAC_SERVER": str(m.w / "mac-server.sh"), "STEP_WAIT": "1",
               "STEP_PUBLIC": "http://127.0.0.1:1900{n}/", "STEP_MAC": "http://127.0.0.1:{port}/", "ECS_PEERS": ",".join(PEERS)}
     has = json.loads(sh("docker", "image", "inspect", IMAGE))[0]["Config"]["Labels"]
     E.Web.robot, E.Web.servers = has["perc.price.sha"], has["perc.orders.sha"]
@@ -218,7 +222,13 @@ exec docker run --rm --init --name "mac-orders$n-$$" --network container:net-m -
     say(f"the Mac's three servers hear each other, {most} markets")
     until("both robots of the seats post", lambda: all(landed(n) > 3 for n in (1, 2)), 4)
     if not KILL:
+        kept = lambda: ([sh("sudo", "cat", f"{m.w}/disk-{k}-keep/lut.json") for k in "ab"], [set(json.loads(sh("sudo", "cat", f"{m.w}/disk-{k}-keep/user-feeds.json"))["served"]) for k in "ab"])
+        had = kept()
         step("robot-image", E.NEW)  # while both sign: one after the other
+        has = kept()
+        say(f"from {runs[-64:][:8]} to the new image: places {[len(x) for x in had[1]]}, now {[len(x) for x in has[1]]}")
+        assert has[0] == had[0], "a new image made another lookup table"
+        assert all(a <= b for a, b in zip(had[1], has[1])), "a new image lost a place"
     until("both seats have said how their servers are", lambda: all(re.search(r"sup: price server slot=\d+ peers=0 markets=(\d{3})", logs(k)) for k in "ab"), 12)
     threading.Thread(target=watch, daemon=True).start()
 
