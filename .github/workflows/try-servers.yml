@@ -1,0 +1,21 @@
+# throwaway branch only: the servers' rehearsal alone, with the image an earlier run built (nothing of the image differs)
+name: try-servers
+on: { push: { branches: [aws/try-servers] } }
+permissions: { contents: read, actions: read }
+concurrency: { group: try-servers, cancel-in-progress: true }
+jobs:
+  try:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    env: { GH_TOKEN: "${{ github.token }}", LITESVM_AT: "" }
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { persist-credentials: false }
+      - run: |
+          gh run download 52894359558 -R "$GITHUB_REPOSITORY" -n image-one-arm64 -D images-in
+          gunzip -c images-in/one-arm64.tar.gz | docker load && rm -r images-in
+          mkdir "$RUNNER_TEMP/svm" && (cd "$RUNNER_TEMP/svm" && npm init -y > /dev/null && npm i --ignore-scripts --no-audit --no-fund litesvm@1.6.6 > /dev/null)
+          LITESVM_AT="$RUNNER_TEMP/svm/x.js" python3 aws/rehearse/servers.py one:ci "$RUNNER_TEMP/rehearsal"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: rehearsal-servers, path: "${{ runner.temp }}/rehearsal", retention-days: 14 }
