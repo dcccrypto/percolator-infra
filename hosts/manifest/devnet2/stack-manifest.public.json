@@ -72,8 +72,8 @@
  "programs": {
   "percolator": {
    "id": "4Az46WvF3DG3pDQjrGQtZcrxMPyrhdUd4BcJGjmwSjKa",
-   "sha256": "baf7946f841d16ef6936db719108dbecc234e80d14ac3ab33e925c353682decf",
-   "len": 244752,
+   "sha256": "905cf26507644ffd24f839e3cec3c146711e820343cd65a7ed5d6fd9949727ea",
+   "len": 244824,
    "role": "core",
    "programData": "3kE3QU38Q4oA6LG3z9gUSvRUpcEU4HdHHYhd9SuTQoQi",
    "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
@@ -99,8 +99,8 @@
   },
   "insurance_module": {
    "id": "FwTt7tJtuLGCjj3wP5ZooQod6kSHsdfJzWQensPKk4Ku",
-   "sha256": "9c4d01fa3585b64f334c6bffa59105fbedf78e4e9278c44e01e4fc8e405a7cdb",
-   "len": 46640,
+   "sha256": "16eca38d2aa3af631403843891e19db3b5f96661ac42001b67f7ced58bd59898",
+   "len": 46864,
    "role": "core",
    "programData": "CqdPtuGNo1dZtzpTmV4G1Kd5kPbbejZjf4tZs3Ay7kgS",
    "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
@@ -117,8 +117,8 @@
   },
   "feed_relay": {
    "id": "4jFuWmjNRanhsMtB1bPUDXR6xJ51WfRpTd2EoV8su76f",
-   "sha256": "7047de28854eb390df9fabfb159d362a3fcba330fef5c8fd0661b941f5c1575b",
-   "len": 73864,
+   "sha256": "8b6cb2c02913fd48fefdf185f7e3dc80c78809932727e9933ee385f241f48041",
+   "len": 74592,
    "role": "companion",
    "programData": "3D9K1Cy6RmPMuobPLwMxFmYUJroHoGWTr3dWiwHEpoLD",
    "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
@@ -126,8 +126,8 @@
   },
   "launcher": {
    "id": "AcJrdUVAEEvxg7StF7LvyWf6ALH2wY7kKf7vkxR2T5Rt",
-   "sha256": "3d3419e8ba7348eacf6fcf26c1e99099c0001286199b1504e39457d6d3e18410",
-   "len": 72328,
+   "sha256": "956022973dd228cf3abb12bb027bcf227620f69845074b46bf332d1c2b1c7730",
+   "len": 72208,
    "role": "companion",
    "programData": "7ZJJExEQg2VS4BTNByMGAgFc5rwqaytVUURLt6j5Qv8Y",
    "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
@@ -135,8 +135,8 @@
   },
   "risk_controller": {
    "id": "GGdBYP2u4xiA9Ukf2GyEY4x9j5uuxn47fJR6FKxhcx4z",
-   "sha256": "6974447d6d1604093e1a0affbfd5f495feacbe3f9422afcf7dc57ef842978d1b",
-   "len": 188152,
+   "sha256": "b2caba494a366e7289ee564d79badfa54f8b27e20ef02e067e0157900a4d8414",
+   "len": 193416,
    "role": "companion",
    "programData": "EerJakwBtABio6Bd31pVMQKq7YG2x6FwHkxEPjp9jxKD",
    "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
