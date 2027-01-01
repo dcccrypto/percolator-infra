@@ -18,6 +18,7 @@ from xml.sax.saxutils import escape
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 SETTINGS = ROOT / "aws/devnet/config/litestream.yml.tftpl"
 BUCKET, COPY = "rehearsal", "lean-00000000.sqlite"
+MINUTE = 60  # what the bill allows: two level-0 uploads a minute. Not read from the settings: a file that lost its monitor-interval has to fail here
 BEFORE = """snapshot:
   interval: 24h
   retention: 168h
@@ -259,7 +260,7 @@ def main(argv):
             snapshots, largest = COUNT["PUT L9"], COUNT["bytes L0"]
         lasted = time.time() - began
         print(json.dumps({"seconds": round(lasted), "monitor": every, "sync": sync, "requests": used, "snapshots": snapshots, "largest L0 bytes": largest, "database bytes": db.stat().st_size}))
-        check(1 <= used.get("PUT L0", 0) <= 2 * lasted / every + 2, f"{used.get('PUT L0', 0)} level-0 uploads in {lasted:.0f} s, two each {every} s at most")
+        check(1 <= used.get("PUT L0", 0) <= 2 * lasted / MINUTE + 2, f"{used.get('PUT L0', 0)} level-0 uploads in {lasted:.0f} s, two each {MINUTE} s at most")
         check(used.get("LIST", 0) <= 8, f"{used.get('LIST', 0)} listings in {lasted:.0f} s")
         check(snapshots == 1, f"{snapshots} full snapshot(s): the first one, and no other")
         # ---- 2. the task dies at once

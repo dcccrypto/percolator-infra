@@ -721,9 +721,13 @@ class Move(unittest.TestCase):
         code, out = self.step("file-check", **self.plan_of(says(self.settings(self.OLD_COPY))))
         self.assertEqual(code, 0, out)
         self.assertIn("other settings for the same database copy", out)
-        code, out = self.step("file-check", **self.plan_of(says(self.settings(self.NEW_COPY))))
-        self.assertEqual(code, 2, out)
-        self.assertIn("setting LITESTREAM_GZ_B64: runs another text", out)
+        # another copy, bucket, database or kind of replica is no matter of timing
+        for old, new in ((self.OLD_COPY, self.NEW_COPY), ("indexer-0", "indexer-1"), ("/data/indexer/lean.sqlite", "/data/lean.sqlite"), ("type: s3", "type: file")):
+            text = self.settings(self.OLD_COPY).replace(old, new)
+            self.assertNotEqual(text, self.settings(self.OLD_COPY))
+            code, out = self.step("file-check", **self.plan_of(says(text)))
+            self.assertEqual(code, 2, out)
+            self.assertIn("setting LITESTREAM_GZ_B64: runs another text", out)
 
     def with_database(self, copies=(NEW_COPY,), text=None):
         """the main task has settings of its database copy (this checkout's, or `text`), and the bucket holds `copies` beside it"""

@@ -433,7 +433,7 @@ def file_check():
             if n.removeprefix("setting ") in FILES and isinstance(a, bytes) and isinstance(b, bytes) and only_hashes(a, b):
                 say(f"{S.family(k)}: the file names other hashes of programs ({n.removeprefix('setting ')}); nothing that runs reads them, and its next image brings them")
                 continue
-            if n == "setting LITESTREAM_GZ_B64" and a and b and COPY_IN.findall(a.decode()) == COPY_IN.findall(b.decode()):
+            if n == "setting LITESTREAM_GZ_B64" and a and b and where_of(a.decode()) == where_of(b.decode()):
                 say(f"{S.family(k)}: the file has other settings for the same database copy; the next main-image or indexer-new brings them")
                 continue
             off.append(f"{S.family(k)}, {n}: runs {show(a)}, the file says {show(b)}")
@@ -861,6 +861,12 @@ def copy_of(td):
 
 
 COPY_SETTINGS = "aws/devnet/config/litestream.yml.tftpl"  # main.tf fills the same file
+# the lines that say WHICH database is copied WHERE, in tofu's quoted text and in the file's plain one
+WHERE = re.compile(r'(?m)^[ -]*"?(path|bucket|region|type)"?: "?([^"\n]*)"?$')
+
+
+def where_of(text):
+    return sorted(WHERE.findall(text))
 
 
 def copy_settings(td, copy):

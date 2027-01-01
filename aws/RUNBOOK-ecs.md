@@ -44,7 +44,7 @@ When it says that another checkout did a step: run it there. To go further back,
 ## The database copy's settings (`devnet/config/litestream.yml.tftpl`)
 `main.tf` and `ecs.py` fill this one file. `main-image` and `indexer-new` put this checkout's text into the main task, in the same new definition as the image. Until one of them ran, `file-check` says that the file has other settings for the same database copy.
 
-Way back: change the file in the checkout (or take the commit back) and run `ecs.py main-image` with the digest that runs (about 5 minutes without the main task's indexer and limit store). `indexer-back` keeps the settings.
+Way back: change the values in the file (for those of before: no `monitor-interval`, no `levels`, no `l0-retention-check-interval`) and run `ecs.py main-image` with the digest that runs (about 5 minutes without the main task's indexer and limit store). Do not take the commit back for this: `ecs.py` would no longer carry the file, and would say that the task is so already. `indexer-back` keeps the settings.
 
 ## When EC2 answers again
 tofu's state is from before these steps. `devnet.tfvars` says what runs since 31 Dec, and `hold.tf` refuses every plan and apply, and every step of `step.py`, until somebody gives the word `ecs-1231`. An apply of older settings would make both seats dry while the Mac's copies are off: no prices, no fills.
