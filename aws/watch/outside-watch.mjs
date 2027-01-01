@@ -1,5 +1,5 @@
-// The test exchange as anybody sees it, asked from outside (GitHub's machines): says when something is wrong even when the Mac AND AWS are silent.
-// No secret: public names, public addresses, a public node. Exit 1 = something is wrong (GitHub mails a failed scheduled run).
+// The test exchange as anybody sees it, asked from outside: says what is wrong. Run by hand (the scheduled look is a Cloudflare worker, kept outside this
+// repository). No secret: public names, public addresses, a public node. Exit 1 = something is wrong.
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { judgeQuiet, lastSeen, parseKeepers } from "../../images/devnet-one/quiet.mjs";
