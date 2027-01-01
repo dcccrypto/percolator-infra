@@ -3,6 +3,7 @@ import base64, gzip, json, os, pathlib, plistlib, random, re, shutil, signal, su
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
+SETTINGS = HERE.parent / "devnet/config/litestream.yml.tftpl"
 os.environ.setdefault("WORLD", "/nowhere")
 import standin_ecs as standin  # noqa: E402 - its status pages of the order servers
 IMG = "ghcr.io/dcccrypto/percolator-devnet-one@"
@@ -70,6 +71,8 @@ class Move(unittest.TestCase):
             (self.root / d).mkdir(parents=True)
         for f in ("step.py", "ecs.py"):
             shutil.copy(HERE / f, self.root / "aws/scripts" / f)
+        (self.root / "aws/devnet/config").mkdir()
+        shutil.copy(SETTINGS, self.root / "aws/devnet/config")
         (self.root / "hosts/manifest/devnet2/stack-manifest.earlier.public.json").write_text('{"dex":"first"}')
         home = self.w / "home"
         self.agents, self.run_dir = home / "Library/LaunchAgents", home / "leanmig/svc/lean-devnet2/push/run"
@@ -663,9 +666,68 @@ class Move(unittest.TestCase):
     NEW_COPY = "lean-" + "1" * 8 + ".sqlite"  # NEW holds indexer 1111...
     OLD_COPY = "lean-aaaaaaaa.sqlite"
 
-    def with_database(self, copies=(NEW_COPY,)):
-        """the main task has settings of its database copy, and the bucket holds `copies` beside it"""
-        text = f'"dbs":\n- "path": "/data/indexer/lean.sqlite"\n  "replica":\n    "bucket": "percolator-devnet-indexer-0"\n    "path": "{self.OLD_COPY}"\n    "type": "s3"\n'
+    def settings(self, copy):
+        """the settings file of the checkout, filled as main.tf fills it"""
+        return (self.root / "aws/devnet/config/litestream.yml.tftpl").read_text().replace("${bucket}", "percolator-devnet-indexer-0").replace("${copy}", copy)
+
+    # what runs since 31 Dec: tofu's text of before this file, with no word of the monitor or of levels
+    BEFORE = '''"dbs":
+- "path": "/data/indexer/lean.sqlite"
+  "replica":
+    "bucket": "percolator-devnet-indexer-0"
+    "path": "lean-aaaaaaaa.sqlite"
+    "region": "eu-west-2"
+    "sync-interval": "10s"
+    "type": "s3"
+"snapshot":
+  "interval": "24h"
+  "retention": "168h"
+'''
+
+    def test_an_image_step_brings_the_settings_of_the_database_copy(self):
+        self.with_database(text=self.BEFORE)
+        before = self.seat("e")
+        code, out = self.step("main-image", NEW)
+        self.assertEqual((code, self.database()), (0, self.settings(self.OLD_COPY)), out)
+        self.assertRegex(self.database(), r"(?m)^    monitor-interval: 60s$")
+        self.assertEqual({n: v for n, v in self.seat("e").items() if n not in ("image", "LITESTREAM_GZ_B64")}, {n: v for n, v in before.items() if n not in ("image", "LITESTREAM_GZ_B64")})
+        n = self.calls()
+        self.assertEqual((self.step("main-image", NEW)[0], self.calls()), (0, n))
+        # the way back of a setting alone: the file changed in the checkout, the same image again
+        f = self.root / "aws/devnet/config/litestream.yml.tftpl"
+        f.write_text(f.read_text().replace("monitor-interval: 60s", "monitor-interval: 10s"))
+        code, out = self.step("main-image", NEW)
+        self.assertEqual((code, self.database(), self.seat("e")["image"]), (0, self.settings(self.OLD_COPY), IMG + NEW), out)
+        self.assertIn("monitor-interval: 10s", self.database())
+
+    def test_a_new_indexer_brings_the_settings_and_the_way_back_keeps_them(self):
+        self.with_database(text=self.BEFORE)
+        code, out = self.step("indexer-new", NEW, self.NEW_COPY)
+        self.assertEqual((code, self.database()), (0, self.settings(self.NEW_COPY)), out)
+        code, out = self.step("indexer-back")
+        self.assertEqual((code, self.database(), self.seat("e")["image"]), (0, self.settings(self.OLD_COPY), IMG + OLD), out)
+
+    def test_other_settings_of_the_same_copy_wait_and_another_copy_does_not(self):
+        self.prepared()
+        self.with_database(text=self.BEFORE)
+
+        def says(text):
+            def change(k, td):
+                if k == "e":
+                    for e in td["containerDefinitions"][0]["environment"]:
+                        if e["name"] == "LITESTREAM_GZ_B64":
+                            e["value"] = base64.b64encode(gzip.compress(text.encode())).decode()
+            return change
+        code, out = self.step("file-check", **self.plan_of(says(self.settings(self.OLD_COPY))))
+        self.assertEqual(code, 0, out)
+        self.assertIn("other settings for the same database copy", out)
+        code, out = self.step("file-check", **self.plan_of(says(self.settings(self.NEW_COPY))))
+        self.assertEqual(code, 2, out)
+        self.assertIn("setting LITESTREAM_GZ_B64: runs another text", out)
+
+    def with_database(self, copies=(NEW_COPY,), text=None):
+        """the main task has settings of its database copy (this checkout's, or `text`), and the bucket holds `copies` beside it"""
+        text = text or self.settings(self.OLD_COPY)
         w = self.state()
         w["tds"][w["services"]["e"]["td"]]["containerDefinitions"][0]["environment"].append({"name": "LITESTREAM_GZ_B64", "value": base64.b64encode(gzip.compress(text.encode())).decode()})
         w["copies"] = list(copies)

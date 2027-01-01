@@ -9,7 +9,7 @@ One Fargate task (ARM, 0.5 vCPU, 2 GB) with **one container**, `images/devnet-on
 | keeper | launch keeper (finds markets on chain; no portfolio, no money of ours, no journal) | it ends, or its health file is 3 min old (5 min grace) | first |
 | restore | database from S3 before anything writes | until it succeeds once | - |
 | indexer | lean indexer, fast orders | it ends, stops answering, or has had no finished pass for 30 min. Never while in its first pass, reading history or catching up | second |
-| litestream | copies the database to S3 (10 s behind, 7 days) | it ends | third |
+| litestream | copies the database to S3 (a file a minute, about 70 s behind at most; 7 days). A stop uploads the rest first | it ends | third |
 | tunnel | cloudflared, only with a token | it ends | first |
 | pusher | Pyth BTC, SOL, ETH: **off** (`pyth_pusher`) | it ends, or its health file is 10 min old | first |
 | pushfeed | long-tail pusher: **off** (`longtail_pushers`) | it ends | first |
@@ -49,11 +49,28 @@ Both use their own key, share no state, and send only permissionless instruction
 | Fargate ARM 0.5 vCPU at 0.03725 an hour | 13.60 |
 | Fargate ARM 2 GB at 0.00409 per GB-hour | 5.97 |
 | 1 public IPv4 at 0.005 an hour | 3.65 |
-| S3: 1 GB and one upload every 10 s all month (upper bound, **assumed**) | 0 to 1.42 |
+| S3: the database copy, about 3,200 uploads and 900 listings a day (**estimate**, below), and 1 GB | about 0.70 |
 | Parameter Store, KMS, logs, alarms, e-mail, budget, data out (free tiers) | 0.00 |
 | **Total** | **23.22 to 24.64** (with 4 GB about 29 to 31) |
 
 Prices: AWS public price list for eu-west-2 published 10 Dec 2026. The budget alert stays at 60 USD.
+
+## The database copy (`devnet/config/litestream.yml.tftpl`)
+Litestream's database monitor makes one file each `monitor-interval`, and one more after a checkpoint. Every file is one upload. `sync-interval` only waits before it sends them, so it does not change their number. Each compaction level adds its own files and listings.
+
+Requests a day at 0.0053 USD per 1,000 (PUT and LIST), for a database that changes all the time. The first row is what the account was billed for 31 Dec; the others are **estimates** from the code of 0.5.21 and from `rehearse/dbcopy.py`.
+
+| monitor-interval, compaction levels | uploads | listings | USD a day | newest writes a killed task can lose |
+|---|---:|---:|---:|---|
+| 1 s (default), 30 s / 5 m / 1 h | 36,854 | 8,746 | 0.24 | about 11 s |
+| 10 s, 30 s / 5 m / 1 h | 13,300 | 8,700 | 0.12 | about 20 s |
+| 60 s, 30 s / 5 m / 1 h | 4,600 | 5,500 | 0.054 | about 70 s |
+| 120 s, 30 s / 5 m / 1 h | 2,500 | 3,200 | 0.030 | about 130 s |
+| **60 s, 5 m / 1 h / 6 h (set)** | **3,200** | **900** | **0.022** | about 70 s |
+
+A killed task's successor reads trades and events again from the chain, from where the restored file stops. Price samples (the minute candles) come from live account reads: the minutes without a task, and what the copy had not yet got, stay empty. Funding sums are not lost (the chain's accumulators are sums). A task that is stopped (every deploy) uploads the rest first.
+
+Kept: a snapshot a day for 7 days (`snapshot.retention`), and what the copy deletes stays 7 days more as old versions. A copy that an `indexer-new` left behind is not touched by any of that: nothing removes it.
 
 ## What only a real start can prove
 1. The task starts on Fargate ARM: image pull, Parameter Store values arriving, the roles, the dropped capabilities.

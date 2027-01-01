@@ -72,6 +72,15 @@ run "running" {
     condition     = aws_s3_bucket_lifecycle_configuration.indexer.rule[0].expiration[0].expired_object_delete_marker == true
     error_message = "delete markers are removed, or listings slow down"
   }
+  # the database copy: the settings file, filled with this account's bucket and the copy's name (aws/rehearse/dbcopy.py shows what the settings do)
+  assert {
+    condition     = strcontains(local.litestream_config, "monitor-interval: 60s") && strcontains(local.litestream_config, "bucket: percolator-devnet-indexer-000000000000\n") && strcontains(local.litestream_config, "path: ${var.indexer_copy}\n")
+    error_message = "the database copy makes a file a minute, to this account's bucket and the named copy"
+  }
+  assert {
+    condition     = one([for e in jsondecode(aws_ecs_task_definition.stack.container_definitions)[0].environment : e.value if e.name == "LITESTREAM_GZ_B64"]) == base64gzip(local.litestream_config)
+    error_message = "the task gets those settings"
+  }
   # the health check judges the supervisor only
   assert {
     condition = alltrue([for c in jsondecode(aws_ecs_task_definition.stack.container_definitions) :

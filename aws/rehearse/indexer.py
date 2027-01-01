@@ -137,6 +137,12 @@ try:
     tool.write_text(f'#!/bin/sh\n[ "$1" = version ] && {{ echo 0.5.21; exit 0; }}\nexec "{m.w}/litestream" "$@"\n')
     tool.chmod(0o755)
     (m.root / "aws/devnet").mkdir(parents=True, exist_ok=True)
+    # the step writes the checkout's settings: here as they are, but for the bucket, which is the folder
+    local, n = re.subn(r"(?m)^      type: s3\n      bucket: \$\{bucket\}\n      path: \$\{copy\}\n      region: eu-west-2\n", "      type: file\n      path: /copy/${copy}\n",
+                       (ROOT / "aws/devnet/config/litestream.yml.tftpl").read_text())
+    assert n == 1, "the replica of the settings file is not the S3 one"
+    (m.root / "aws/devnet/config").mkdir(parents=True, exist_ok=True)
+    (m.root / "aws/devnet/config/litestream.yml.tftpl").write_text(local)
     (m.root / "aws/devnet/devnet.tfvars").write_text(f'indexer_copy = "{OLD_COPY}"\n')
     shutil.copy(ROOT / "aws/scripts/seed-indexer.py", m.root / "aws/scripts/seed-indexer.py")
     say(sh(sys.executable, str(m.root / "aws/scripts/seed-indexer.py"), NEW_COPY, str(m.w / "filled.sqlite"),

@@ -1,0 +1,21 @@
+# The indexer's database copy (Litestream 0.5.21). tofu (main.tf) and ecs.py (main-image, indexer-new) fill this one file, so both make the same text.
+# monitor-interval sets the number of uploads: the database monitor makes one file each time, and every file is uploaded by itself.
+# sync-interval only waits before it uploads them. A stopped task uploads the rest first; a task that dies at once loses at most about the two together.
+# Three compaction levels, as a copy from before has three: its files are still compacted and retained.
+snapshot:
+  interval: 24h
+  retention: 168h
+levels:
+  - interval: 5m
+  - interval: 1h
+  - interval: 6h
+l0-retention-check-interval: 5m
+dbs:
+  - path: /data/indexer/lean.sqlite
+    monitor-interval: 60s
+    replica:
+      type: s3
+      bucket: ${bucket}
+      path: ${copy}
+      region: eu-west-2
+      sync-interval: 10s
