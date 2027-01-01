@@ -187,7 +187,7 @@ variable "mac_pubkeys" {
   ]
   validation {
     condition     = length(var.mac_pubkeys) > 0
-    error_message = "name the Mac's keys: without them nothing stops one from being used twice"
+    error_message = "name the Mac's keys"
   }
 }
 # the admin and the guardian of the PushFeed price set (PushRoot on chain): held on the Mac, never on a seat
@@ -263,7 +263,7 @@ variable "snap_url" {
 }
 # the three providers of the tokens' pools (keeper#610), as JSON, for the robot and for the orders feed. A keyed entry names its key by
 # "key": "POOL_KEY_<n>" (the parameter seat-<k>-pool-key-<n>); the key itself is never in a setting. Calls a second are PER TASK (own address).
-# Places 1 and 3 are both Helius, so place 3 says "sameOperator": Helius is trusted, and with Helius away there is no price.
+# Places 1 and 3 are one operator's, so place 3 says "sameOperator".
 variable "robot_providers" {
   type    = string
   default = <<-JSON

@@ -21,8 +21,9 @@ which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). 
   ecs.py helper-back            no helper on AWS, from every state
                                 main-image and each helper step start the main task anew: about 5 minutes without its indexer and limit store
 
-One key never signs in two places: a key moves only when the side that had it is seen stopped. ECS starts a seat's new task after the old one is gone
-(maximumPercent 100). A task that fails to start is replaced by the last good one, so the settings that a seat falls back to are the dry ones.
+One key signs in one place: a key moves only when the side that had it is seen stopped. ECS starts a seat's new task after the old one is gone
+(maximumPercent 100). The settings that a seat falls back to are the dry ones.
+When something fails: percolator-ops (private), runbooks/infra/RUNBOOK-failures.md.
 What was changed by ECS is not in tofu's state: aws/RUNBOOK-ecs.md, "When EC2 answers again".
 Exit: 0 done. 2 refused, nothing changed. 3 something was changed and a check failed: the text says how it stands.
 """
@@ -60,7 +61,7 @@ def service(k):
         raise Failed(f"ECS shows no service {S.family(k)}")
     most = (found[0].get("deploymentConfiguration") or {}).get("maximumPercent")
     if most != 100:
-        raise Refused(f"{S.family(k)} may run {most} % of its tasks: two with one key could run side by side")
+        raise Refused(f"{S.family(k)} may run {most} % of its tasks, not 100")
     return found[0]
 
 
@@ -120,7 +121,7 @@ def deploy(k, arn, count, minutes=12):
     n, e = SEAT_IDX.get(k), env_of(definition(arn)) if count and k in SEAT_IDX else {}
     for job, signing in ((label, e.get("LIVE") == "on"), (server, e.get("ORDERS") == "live")):
         if signing and pids(job(n)):
-            raise Failed(f"seat {k} is NOT started: it would sign with the key of the Mac's {job(n)}, which is loaded")
+            raise Failed(f"seat {k} is NOT started: the Mac's {job(n)} is loaded")
     S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--task-definition", arn, "--desired-count", str(count))
 
     def probe():
@@ -201,7 +202,7 @@ def others_post(n):
         if i != n:
             ok, seen = posting(i)
             if not ok:
-                raise Refused(f"robot {i} does not post ({seen}): with robot {n} away there would be one price of three, and no market has a price")
+                raise Refused(f"robot {i} does not post ({seen}): first bring it back, then take robot {n} away")
 
 
 def mac_away(n):
@@ -275,7 +276,7 @@ def feed_state():
         return 0
 
 
-FEED_OFF = f"THE MAC'S FEED IS OFF: no order is filled. Again `feed one` (or `feed all`), or by hand: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/{FEED}.plist"
+FEED_OFF = f"THE MAC'S FEED IS OFF: start it now. Again `feed one` (or `feed all`), or by hand: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/{FEED}.plist"
 
 
 def feed_set(lists):
@@ -296,7 +297,7 @@ def feed_set(lists):
 
 
 def feed(which):
-    """a robot that left the Mac writes its list no more; a feed that asks for two of three lists would then never serve a new token"""
+    """a robot that left the Mac writes its list no more; the Mac's feed then has to read the list of robot 0 alone"""
     if which not in ("one", "all"):
         raise Refused("feed one, or feed all")
     want, was = (str(RUN / "user-feeds-0.json") if which == "one" else None), feed_lists()
@@ -450,7 +451,7 @@ def robot_image(digest):
         touched = True
         deploy(k, arn, 1)
         S.check(k, [S.start_line(k), rf"sup: robot idx={n} "], {"image": S.IMAGE + digest})
-        if e.get("LIVE") == "on":  # or the next seat is refused, or two robots are away at once
+        if e.get("LIVE") == "on":  # the next seat waits for this one
             S.wait_for(f"robot {n} posts again", lambda: posting(n), 5)
     say(f"DONE robot-image: robot {held.get('perc.price.sha', '?')[:8]}. In 15 minutes: {sys.argv[0]} robot-check a")
 
@@ -467,7 +468,7 @@ def robot_live(k):
             return say(f"seat {k}'s robot signs already: {seen}")
         raise Refused(f"seat {k} is set to sign ({seen}; the Mac's robot {'RUNS' if pids(label(n)) else 'is off'}): robot-back {k} first")
     if feed_lists() != str(RUN / "user-feeds-0.json"):
-        raise Refused("the Mac's feed still wants two of three lists: `feed one` first, or new tokens reach no order server")
+        raise Refused("the Mac's feed still wants two of three lists: `feed one` first")
     same_robot(k)
     ready(k)
     others_post(n)
@@ -490,16 +491,16 @@ def robot_back(k):
     n = SEAT_IDX[k]
     s = service(k)
     td = definition(s["taskDefinition"])
-    dry = changed(td, env={"LIVE": "off"})  # also for a seat that is down after `stop`: its settings may still be the signing ones
+    dry = changed(td, env={"LIVE": "off"})  # also for a seat that is down after `stop`
     if signs(k, "LIVE", "on"):
-        # stopped first. Then the dry settings while it is stopped: they are what ECS goes back to if a start fails
+        # stopped first. Then the dry settings while it is stopped
         S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--desired-count", "0")
         S.wait_stopped(k)
         deploy(k, dry, 0)
         if signs(k, "LIVE", "on"):
             raise Failed(f"seat {k} can still sign: the Mac's robot {n} is NOT started")
     elif dry != td["taskDefinitionArn"]:
-        deploy(k, dry, 0)  # before the Mac's robot starts: no hand and no `start` can bring the signing settings up beside it
+        deploy(k, dry, 0)  # the dry settings first, then the Mac's robot
     mac_again(n)
     if service(k)["desiredCount"] != 1 or service(k)["taskDefinition"] != dry:
         deploy(k, dry, 1)
@@ -564,7 +565,7 @@ def others_trade(n):
         if i != n:
             ok, seen = trades(i)
             if not ok:
-                raise Refused(f"order server {i + 1} does not trade ({seen}): with server {n + 1} away nothing would be filled")
+                raise Refused(f"order server {i + 1} does not trade ({seen}): first bring it back, then take server {n + 1} away")
 
 
 def mac_servers(moved):
@@ -631,7 +632,7 @@ def servers_back(k):
     if signs(k, "ORDERS", "live"):
         S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--desired-count", "0")
         S.wait_stopped(k)
-        deploy(k, dry, 0)  # what ECS goes back to if a start fails
+        deploy(k, dry, 0)  # the dry settings while it is stopped
         if signs(k, "ORDERS", "live"):
             raise Failed(f"seat {k} can still sign orders: the Mac's order server {n + 1} is NOT started")
         again = True
@@ -644,7 +645,7 @@ def servers_back(k):
     finally:  # the robot again, whatever became of the server; the last lines wait for it
         if again:
             S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--desired-count", "1")
-    # the next lines restart the Mac's other servers, one at a time: until this one trades by its public name, only one name of three would fill orders then (31 Dec: twice for about 15 s)
+    # the next lines restart the Mac's other servers, one at a time: first this one has to trade by its public name
     S.wait_for(f"devnet-price-{n + 1} trades on the Mac", lambda: trades(n, least=max(1, 0.95 * markets_of(n)), by_name=True), 10)
     moved = S.signing_on_aws()
     mac_servers(moved)
@@ -812,16 +813,16 @@ def stop():
 def start():
     for k, n in SEAT_IDX.items():  # all looked at before the first one starts
         if env_of(definition(service(k)["taskDefinition"])).get("LIVE") == "on" and pids(label(n)):
-            raise Refused(f"the Mac's robot {n} runs, and seat {k} would sign with the same key: robot-back {k}")
+            raise Refused(f"the Mac's robot {n} runs: first robot-back {k}")
         if env_of(definition(service(k)["taskDefinition"])).get("ORDERS") == "live" and pids(server(n)):
-            raise Refused(f"the Mac's order server {n + 1} runs, and seat {k} would sign with the same key: servers-back {k}")
+            raise Refused(f"the Mac's order server {n + 1} runs: first servers-back {k}")
     for k in SEAT_IDX:
         deploy(k, service(k)["taskDefinition"], 1)
     say("DONE start: both seats as they were")
 
 
 def remember(k, arn):
-    """the definitions of before, for a hand: `aws ecs update-service --task-definition` takes any of them"""
+    """the definitions of before are kept here"""
     f = ROOT / "aws/devnet/.ecs-journal.jsonl"
     with open(f, "a") as out:
         out.write(json.dumps({"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "seat": k, "before": arn, "step": sys.argv[1:]}) + "\n")
