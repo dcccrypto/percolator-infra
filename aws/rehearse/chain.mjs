@@ -89,7 +89,8 @@ async function accounts(ks) {
     for (const k of lacks()) wanted.add(k);
     await (round ??= fetchWanted().finally(() => { round = null; }));
   }
-  return ks.map((k, i) => mine[i] ?? known.get(k).v);
+  // an account of the price program that the copy does not hold is one made on devnet while this runs (a new feed): it is taken into the copy, or every post that names it would be refused here
+  return ks.map((k, i) => { if (mine[i]) return mine[i]; const v = known.get(k).v; if (v?.owner === PF) put(k, v); return v; });
 }
 const ctx = (value) => ({ context: { slot: slot(), apiVersion: "4.5.2" }, value });
 async function answer(method, p = []) {
