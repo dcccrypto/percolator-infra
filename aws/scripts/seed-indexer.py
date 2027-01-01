@@ -76,7 +76,7 @@ def carry(new, old):
 
 
 def there(f, name, record):
-    """what an earlier run left under the name: may the step go on with it? Only if it is, row for row, what that run sent"""
+    """what an earlier run left under the name: may the step go on with it? Only if it is sound, and every table has as many rows as that run sent"""
     db = sqlite3.connect(f)
     try:
         if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -88,7 +88,7 @@ def there(f, name, record):
         if got != want:
             raise ValueError(f"it holds {got['rows'].get('trades')} trades, {want['rows'].get('trades')} were sent, or another table differs; in order only if the main task has run on it since: ecs.py look")
         last = db.execute("SELECT max(t) FROM candles_1m").fetchone()[0]
-        return f"It is WHOLE: {got['rows']['trades']} trades, as they were sent, prices to {time.strftime('%d %b %H:%MZ', time.gmtime((last or 0) / 1000))}. The last run of this script was cut off after its work: go on with indexer-new {name}"
+        return f"It is WHOLE: {got['rows']['trades']} trades, every table with as many rows as were sent, prices to {time.strftime('%d %b %H:%MZ', time.gmtime((last or 0) / 1000))}. An earlier run of this script had done its work: go on with indexer-new {name}"
     except (sqlite3.Error, ValueError) as x:
         return f"It is NOT WHOLE, or not known to be ({x}): do not run indexer-new; that name is used up"
     finally:
@@ -104,9 +104,9 @@ def seed(root, name, filled):
     if litestream("version").strip() != VERSION:
         raise Refused(f"litestream {VERSION} is needed")
     record = sent(root, name)
-    bad = json.loads(record.read_text())["refused"] if record.exists() else None
-    if bad:
-        raise Refused(f"{name} was refused at {bad}. It stays refused: do not run indexer-new with it, take another name")
+    before = json.loads(record.read_text())["refused"] if record.exists() else None
+    if before:
+        raise Refused(f"{name} was refused at {before}. It stays refused: do not run indexer-new with it, take another name")
     base = bucket_url()
     with tempfile.TemporaryDirectory(prefix="seed-indexer.") as tmp:
         tmp = pathlib.Path(tmp)

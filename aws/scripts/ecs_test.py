@@ -129,10 +129,18 @@ class Move(unittest.TestCase):
                 pass
         shutil.rmtree(self.w, ignore_errors=True)
 
+    def made(self):
+        """every change so far of what runs: a service's update, a job of the Mac"""
+        f = self.w / "mac"
+        return [x for x in self.calls() if x.startswith("update")], f.read_text() if f.exists() else ""
+
     def step(self, *args, **extra):
+        before = self.made()
         r = subprocess.run([sys.executable, str(self.root / "aws/scripts/ecs.py"), *args], env={**self.env, **extra}, capture_output=True, text=True, timeout=self.limit)
         broken = self.w / "broken"
         self.assertFalse(broken.exists(), (broken.read_text() if broken.exists() else "") + r.stdout + r.stderr)
+        if r.returncode == 2:
+            self.assertEqual(before, self.made(), "exit 2 says that nothing was changed\n" + r.stdout + r.stderr)
         return r.returncode, r.stdout + r.stderr
 
     def seat(self, k):
