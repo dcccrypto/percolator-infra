@@ -997,6 +997,18 @@ class Move(unittest.TestCase):
                 self.doCleanups()
                 self.setUp()
 
+    def test_a_step_typed_again_waits_for_the_health_check(self):
+        """cut off after the update; the new task runs and has written its lines, and ECS takes it back a little later: no DONE before ECS calls it good"""
+        for args in (("indexer-new", NEW, self.NEW_COPY), ("main-image", NEW)):
+            with self.subTest(args[0]):
+                self.with_database()
+                sick = {"FAKE_SICK_IMAGE": IMG + NEW}
+                self.cut(2, *args, **sick)
+                code, out = self.step(*args, **sick)
+                self.assertEqual((code, self.seat("e")["image"], "DONE" in out), (3, IMG + OLD, False), out)
+                self.doCleanups()
+                self.setUp()
+
     def test_a_step_typed_again_looks_at_the_log_too(self):
         """ECS calls the task good, and it does not do what the DONE says"""
         self.prepared()
