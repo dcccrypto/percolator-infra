@@ -878,6 +878,22 @@ class Move(unittest.TestCase):
             code, out = self.step(*step)
             self.assertEqual(code, 0, out)
 
+    def test_a_seat_whose_log_has_stopped_does_not_count(self):
+        """ECS shows seat b's task as running, and the last line of its robot is 4 minutes old"""
+        self.all_out()
+        self.sick("hushed", "b 240")
+        code, out = self.step("look")
+        self.assertEqual((code, "key 2: DOES NOT POST" in out, out.count(": posts. ")), (0, True, 2), out)
+        for step in (("servers-back", "a"), ("robot-back", "a"), ("seat-size", "a", "512")):
+            self.first(step, ("robot-back", "b"))
+
+    def test_a_seat_whose_log_is_late_is_asked_about_all_the_same(self):
+        """the seat that goes: that its log is late does not prove that its robot posts nothing, so the others have to work"""
+        self.all_out()
+        self.sick("hushed", "a 240")
+        self.lctl("bootout", "gui/1/com.percolator.pushfeed2-p0")
+        self.first(("servers-back", "a"), ("mac-robot", "0"))
+
     def test_a_robot_that_stops_landing_before_robot_live(self):
         self.robots_away("a")
         self.sick("watch-away")

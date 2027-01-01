@@ -86,13 +86,20 @@ def silent(w, t):
     return f.exists() and t["k"] in f.read_text() and w["tds"][t["td"]]["containerDefinitions"][0]["image"].endswith("2")
 
 
+def hushed(k):
+    """the log of seat k stopped so many seconds ago, and so did its robot, though ECS shows the task as running (WORLD/hushed: "k seconds"). None: it goes on"""
+    f = W / "hushed"
+    said = f.read_text().split() if f.exists() else []
+    return int(said[1]) if said[:1] == [k] else None
+
+
 def mute(n):
     """the Mac's robot n runs and writes its file, and none of its posts lands any more (WORLD/mute-<n>)"""
     return (W / f"mute-{n}").exists()
 
 
 def posts(w, n):
-    return mac_runs(n) and not mute(n) or any(IDX.get(t["k"]) == n and t["status"] == "RUNNING" and env(w, t["td"]).get("LIVE") == "on" and not silent(w, t) for t in w["tasks"].values())
+    return mac_runs(n) and not mute(n) or any(IDX.get(t["k"]) == n and t["status"] == "RUNNING" and env(w, t["td"]).get("LIVE") == "on" and not silent(w, t) and hushed(t["k"]) is None for t in w["tasks"].values())
 
 
 def away(w, k):
@@ -241,6 +248,8 @@ def log_of(w, tid, since):
             out.append(f'{{"keeper":"helper","mode":"{"live" if e["HELPER_LIVE"] == "on" and e["LIVE"] == "on" else "dry"}","markets":{sees}}}')
         return out
     e, n = env(w, t["td"]), IDX[t["k"]]
+    if since and hushed(t["k"]) is not None and since > time.time() - hushed(t["k"]):
+        return []
     live = e["LIVE"] == "on"
     t["said"] = t.get("said", 0) + 1
     held = HELD[:2] if os.environ.get("FAKE_FEWER") else HELD

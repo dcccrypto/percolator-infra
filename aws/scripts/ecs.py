@@ -190,10 +190,10 @@ def lines(k, minutes=6):
 
 
 # ---- the robots, on either side ------------------------------------------------------------------------------------------------------------
-def aws_robot(k):
+def aws_robot(k, minutes=6):
     """the last two lines a minute that the seat says of its robot (stack.mjs, robotLine)"""
     out = []
-    for l in lines(k) or []:
+    for l in lines(k, minutes) or []:
         m = re.search(r"sup: robot (idx=.*)$", l.strip())
         if m:
             r = dict(x.split("=", 1) for x in m[1].split(" ") if "=" in x)
@@ -217,12 +217,12 @@ LANDS = float(os.environ.get("ECS_LANDS", "60"))  # seconds in which a robot of 
 LANDED = {}  # key: its count of landed posts, since when it stands so, when it was last read, and whether it was seen to grow to this
 
 
-def posting(n):
-    """does the robot of key n post, wherever it is? Two counts of its landed posts with time between: on AWS the last two lines of its log, on the Mac this look and the ones
+def posting(n, minutes=3):
+    """does the robot of key n post, wherever it is? Two counts of its landed posts with time between: on AWS the last two lines of its log, one a minute and none older than `minutes`, on the Mac this look and the ones
     before it. So a robot of the Mac is never good at the first look: `posts` waits for the next. -> (yes, what is seen)"""
     k = next((s for s, i in SEAT_IDX.items() if i == n), None)
     if k and signs(k, "LIVE", "on"):
-        r = aws_robot(k)
+        r = aws_robot(k, minutes)
         ok = len(r) == 2 and r[1]["mode"] == "live" and r[1]["age"] < 60 and r[1]["landed"] > r[0]["landed"]
         return ok, f"AWS seat {k}: " + (f"{r[-1]['mode']}, {r[-1]['landed']} posts landed, {r[-1]['places']} places" if r else "says nothing of its robot yet")
     r, now = mac_robot(n), time.time()
@@ -305,7 +305,7 @@ def works(probe):
 def may_go(k, ask=True):
     """seat k is about to start anew. Refused if what works on it would leave fewer than two of its kind. -> did its robot post, did its order server trade"""
     n = SEAT_IDX[k]
-    robot = signs(k, "LIVE", "on") and works(lambda: posting(n))  # on AWS, so each look has two counts
+    robot = signs(k, "LIVE", "on") and works(lambda: posting(n, 6))  # on AWS, so each look has two counts. A log that is only late does not make it one that may go unasked
     orders = signs(k, "ORDERS", "live") and works(lambda: trades(n))
     if ask:
         others(n, robot, orders)
