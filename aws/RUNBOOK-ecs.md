@@ -11,7 +11,7 @@ For a time in which the account's EC2 calls fail (30 Dec 2026, AuthFailure in eu
 
 ## Rules that the steps keep
 - A price key signs in one place. It moves only when the side that had it is seen stopped; ECS starts a seat's new task after the old one is gone (`maximumPercent` 100, looked at in every step).
-- A task that does not start is replaced by the last definition that settled. So the settings a seat falls back to are the dry ones: `robot-back` puts them in while no task runs.
+- The settings a seat falls back to are the dry ones: `robot-back` puts them in while no task runs.
 - `robot-back` works from every state, also after `stop`.
 - Exit 0 done, 2 refused and nothing changed, 3 something changed and a check failed: read the text, then `ecs.py look`.
 - Each change writes the definition of before to `aws/devnet/.ecs-journal.jsonl` (git-ignored, no secrets).
@@ -42,17 +42,54 @@ Way back: `ecs.py indexer-back`, from the checkout that did the step (it reads t
 When it says that another checkout did a step: run it there. To go further back, `indexer-new` with that older image and its own copy `lean-<8 hex>.sqlite`. By hand: each line of `aws/devnet/.ecs-journal.jsonl` names in `before` the main task's definition before that step, image and copy together; `aws ecs update-service --cluster percolator-devnet --service percolator-devnet-one --task-definition <that one>` starts it, without what was set since.
 
 ## When EC2 answers again
-tofu's state is from before these steps. `devnet.tfvars` says what runs since 31 Dec, and `hold.tf` refuses every plan and apply, and every step of `step.py`, until somebody gives the word `ecs-1231`. An apply of older settings would make both seats dry while the Mac's copies are off: no prices, no fills.
+tofu's state is from before these steps. `devnet.tfvars` says what runs since 31 Dec, and `hold.tf` refuses every plan and apply, and every step of `step.py`, until somebody gives the word `ecs-1231`. Never apply settings older than what runs (`percolator-ops` (private), `runbooks/infra/RUNBOOK-failures.md`).
 1. `ecs.py file-check`: is `devnet.tfvars` what runs? It changes nothing and needs no EC2. If it says no: correct the file by PR first.
-2. In `aws/devnet`, on main: `tofu plan -var-file=devnet.tfvars -var plan_read=ecs-1231 -out=read.tfplan`. It fails as long as EC2 does not answer.
+2. A full plan, **to read only** (no `-out`, so there is nothing of it to apply). From the repo root, on main:
+   `tofu -chdir=aws/devnet plan -var-file=devnet.tfvars -var plan_read=ecs-1231`. It fails as long as EC2 does not answer.
 3. Read it all. Expected:
    - three task definitions replaced by ones with the content that already runs, and their three services updated;
    - `helper_ready` created;
-   - what waited: the words of the seats' log filters and `KEEPER_KEYS` of the main task, if `file-check` named it.
+   - what waited: the words of the seats' log filters and `KEEPER_KEYS` of the main task, if `file-check` named it;
+   - `aws_iam_role_policy.exec` only if it adds nothing but `helper-keypair` (`helper-allow` put that line there by hand).
 
    Anything of the network, the disks, the keys or a bucket: do not apply. `LIVE`, `ORDERS`, `HELPER_LIVE`, an image or a cpu that differs from `ecs.py look`: do not apply.
-4. `tofu apply read.tfplan`, that saved plan and no other. Seat a starts anew, then seat b: each key is away for some minutes and the other two work, so key 0 on the Mac has to work. The main task is away for about 5 minutes.
+4. Apply it in three parts, **one seat at a time**: A, B, C below, each a saved plan with `-target`. Read each by the rules of step 3 and apply that saved plan and no other. Make the next plan only after the look of the part before. tofu warns that targeting is in effect: here that is meant. An apply returns when ECS calls the service steady, which does not say that the robot posts or that the server trades: `look` does.
+
+   From the repo root: `E=aws/scripts/ecs.py`
+
+   **A, seat a** (key 0 and key 2 carry on meanwhile). First `$E look`: all three keys `posts`, all three order servers `trades`.
+   ```
+   tofu -chdir=aws/devnet plan -var-file=devnet.tfvars -var plan_read=ecs-1231 -target=aws_ecs_service.seat_a -out=a.tfplan
+   tofu -chdir=aws/devnet apply a.tfplan
+   $E look
+   ```
+   The plan holds `aws_ecs_service.seat_a[0]` updated and the task definitions `seat["a"]` **and** `seat["b"]` replaced, no other service. (Seat b's definition is only registered here; its task goes on until its service is changed.)
+   Go on only when look says `key 1: posts` and `order server 2: trades` with `hears 2 of 2` (2 to 4 minutes; run it again). Not after 10 minutes: stop here, `RUNBOOK-failures.md`, "A seat".
+
+   **B, seat b.**
+   ```
+   tofu -chdir=aws/devnet plan -var-file=devnet.tfvars -var plan_read=ecs-1231 -target=aws_ecs_service.seat_b -out=b.tfplan
+   tofu -chdir=aws/devnet apply b.tfplan
+   $E look
+   ```
+   The plan holds `aws_ecs_service.seat_b[0]` updated and **nothing of seat a** (seat b depends on seat a, so `-target` takes a along; after A there is nothing left to do there). If it names `seat_a`: do not apply.
+   Go on only when look says `key 2: posts` and `order server 3: trades` with `hears 2 of 2`.
+
+   **C, the main task and the log filters.** It is away for about 5 minutes, so the Mac's saver and helper have to be at work:
+   ```
+   node aws/watch/keeper-ages.mjs
+   ```
+   It prints one line, for example `2027-01-01T12:28:11Z  saver mac 15 s  |  saver aws 7 s  |  helper mac 48 s`. Fresh: `saver mac` and `helper mac` both under 120 s, and no `QUIET` line. Exit 0 alone is not enough: read the two ages. `?` = could not be read, run it again. Older, or `never`: watch with `--every 30` until it has signed anew, and do not go on while it has not.
+   ```
+   tofu -chdir=aws/devnet plan -var-file=devnet.tfvars -var plan_read=ecs-1231 -target=aws_ecs_service.stack -target=aws_cloudwatch_log_metric_filter.seat -out=c.tfplan
+   tofu -chdir=aws/devnet apply c.tfplan
+   node aws/watch/keeper-ages.mjs
+   ```
+   The plan holds the task definition `stack` replaced, `aws_ecs_service.stack` updated, `helper_ready` created, the two seat log filters if their words waited, and `exec` as in step 3. No seat service. After it, `saver aws` signs again.
+
+   **Last, a full plan, which must show no change:** `tofu -chdir=aws/devnet plan -var-file=devnet.tfvars -var plan_read=ecs-1231`.
+   If something is left: read it by the rules of step 3. If it touches no seat, save it (`-out=rest.tfplan`), apply that, and plan again until there is no change. A seat goes as in A or B.
 5. `ecs.py look` and `ecs.py file-check`, then a PR with `held = ""` and without the hold's `refused_*` runs in `tests/stack.tftest.hcl`. After that `step.py` works again.
 
-Whoever changes something by `ecs.py` before that brings `devnet.tfvars` up to date by PR. The hold is in the code: a checkout older than it does not refuse, so apply only from main.
-Not tried: no plan against the real state has been possible since the first of these steps. An offline plan shows the three definitions as ecs.py made them.
+Whoever changes something by `ecs.py` before that brings `devnet.tfvars` up to date by PR. Apply only from main.
+Not tried: no plan against the real state has been possible since the first of these steps. An offline plan shows the three definitions as ecs.py made them. The targets of A, B and C were tried offline against a made-up state, not against the real one.

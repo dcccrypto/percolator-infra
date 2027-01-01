@@ -36,10 +36,10 @@ LEASE_TTL_MS 15000, LEASE_RENEW_MS 3000, LEASE_SLACK_BLOCKS 60 (integer 0..150),
 The arbiter's drain floor is more than 900 blocks ahead of the chain: a wrong lastValid reached it (a foreign or broken RPC). No host can lead under that lease name. Never shorten a drain.
 1. Confirm the old holder is dead: `lease-status.mjs` holder, then on that host `docker compose ps keeper`; stop it if it runs.
 2. Fix or remove the RPC endpoint that gave the wrong value (`RPC_PRIMARY_URL` / `RPC_FALLBACK_URL`; agent log line "implausible lastValidBlockHeight").
-3. Rename the lease on EVERY host at once: in `hosts/compose.yml` set `LEASE_NAME: ${PERC_ENV}/keeper-2` (a reviewed commit), then deploy. The new name starts at epoch 1 with floor 0, which is safe only because step 1 proved no old process signs.
+3. Rename the lease on EVERY host at once: in `hosts/compose.yml` set `LEASE_NAME: ${PERC_ENV}/keeper-2` (a reviewed commit), then deploy. Only after step 1.
 
 ## 6. Fall back to the Mac (documented fallback only)
-The launchd jobs `com.percolator.lean-{keeper,indexer,pusher,health}-devnet` stay installed but unloaded. To use them: stop the keeper service on every host first (`docker compose stop keeper`), wait 120 s (old signatures expire), then `launchctl load ~/Library/LaunchAgents/com.percolator.lean-keeper-devnet.plist`. Never run the Mac keeper and a hosted keeper at the same time: the Mac copy is not lease-gated.
+The launchd jobs `com.percolator.lean-{keeper,indexer,pusher,health}-devnet` stay installed but unloaded. To use them: stop the keeper service on every host first (`docker compose stop keeper`), wait 120 s (old signatures expire), then `launchctl load ~/Library/LaunchAgents/com.percolator.lean-keeper-devnet.plist`. Before that, read `percolator-ops` (private), `runbooks/infra/RUNBOOK-failures.md`, "host and lease path".
 
 ## Key custody (mainnet design, not built)
 Devnet: hot keys as GitHub Environment secrets -> 0400 files on the hosts (provider disk encryption). Mainnet: the keeper key never sits on a host. A signer service (Turnkey / AWS KMS Ed25519 / a small HSM-backed signer) signs only Lean keeper instruction shapes (crank, liquidate, settle) for our program ids, with per-minute caps, and refuses unless the request carries the current lease epoch and a lastValidBlockHeight <= the epoch's acked ceiling: the same fence as `lease-guard.ts`, enforced outside the keeper host. Upgrade authorities stay in a Squads multisig, never on a host.

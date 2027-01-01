@@ -24,8 +24,8 @@ helper        = true
 helper_pubkey = "CgnbFAdC9JtS2w14uypH9BJ4hSAzv3K1CcHWeDLgLH7k"
 helper_live   = true
 
-# price seats: robot, orders feed and price server each. Both robots and both servers SIGN since 31 Dec, and the Mac's with these keys are off:
-# with live = false or orders_live = false here nobody has the key, and with two of them away nothing is priced or filled
+# price seats: robot, orders feed and price server each. Both robots and both servers SIGN since 31 Dec, and the Mac's with these keys are off.
+# Before live or orders_live is changed here: percolator-ops (private), runbooks/infra/RUNBOOK-failures.md
 seat_cpu = 512 # 0.25 vCPU does not carry 8 orders a second (RUNBOOK-ecs.md)
 seats = {
   a = { pubkey = "5zKbWgq1dotkTrSeS6NBNEPWK5PMsnfmTHsGMoqtmtj2", moved_key = true, tunnel = true, run = true, live = true, orders_live = true, image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:c57e40bc473420119c590e2cfd1e5835c8d63b8a10081f16a65e41ef59ad8c0a" }

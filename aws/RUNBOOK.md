@@ -9,7 +9,7 @@ Nothing on the Mac is stopped or changed by the main task: the Mac's keeper keep
 - Cloudflare is done: tunnel `devnet-aws`, `devnet-indexer-aws.percolator.trade` -> `http://127.0.0.1:8791`.
 
 ## Switch on
-**1. Account.** Service Quotas: Fargate On-Demand vCPU in London at least 1. Delete or raise an older 10 USD budget alert (this stack makes its own at 75 USD).
+**1. Account.** Service Quotas: Fargate On-Demand vCPU in London at least 1.5 (three tasks of 0.5). Delete or raise an older 10 USD budget alert (this stack makes its own at 75 USD).
 ```
 A=<account id>
 (cd aws/bootstrap && tofu init && tofu apply -var account_id=$A)
@@ -70,17 +70,10 @@ Exit 0 done, 2 refused (nothing applied), 3 a check failed. **Way back of the la
 | `... keeper-live` | the saver signs | `"mode":"live"` | 10 min |
 | `... indexer-new sha256:<d> lean-<8 hex>.sqlite` | an image with a new indexer, on a new copy of its database (below) | the indexer listens, saver and outsider report | 15 min |
 | `... manifest` | the stack manifest of the switch, to the main task and both seats (all replaced) | robots and saver report | 15 min |
-| `... price-live a` (then `b`) | the seat's robot posts. The Mac's robot keeps running: the program takes either | a post lands | 10 min |
+| `... price-live a` (then `b`) | the seat's robot posts. First read `percolator-ops` (private), `runbooks/infra/RUNBOOK-failures.md` | a post lands | 10 min |
 | `... orders-live a` (then `b`) | the seat's price server takes over the Mac's: stops the Mac's server, applies, moves the DNS name | `peers=2`, then the public name answers; **then place one test order** | 15 to 20 min |
 
-**When both seats sign orders (`orders_live`), a change of the price server's version is not one command.** `seats-image` never restarts both seats at
-once: seat a is replaced, ECS settles, then seat b. Servers of different versions may sign nothing together while every page stays green (percolator-lean#104
-from ad7f195e does not sign with the ones before). So: first the Mac's server on the new version (the two old seats still fill), then `seats-image`.
-While seat a restarts, **no order opens or closes through the servers** (about 1 to 1.5 minutes: ECS on 28 Dec started a new task 31 to 33 s after the
-old one stopped, then the server reads its markets; a close on the chain works all the time); while b restarts, the Mac and a fill. The apply stops b
-about 45 s before ECS calls a steady, so it does not wait for a server that answers. If a seat does not come up, keep one rule: **the Mac's server runs
-the version of the AWS seat that is up and answering** (a not up: the Mac back to the old version at once; if the apply then brings b up on the new
-one: the Mac to the new one again). Way back after a good change: the Mac's server first, then `step.py back`.
+**When both seats sign orders (`orders_live`), a change of the price server's version is not one command.** Before one, read `percolator-ops` (private), `runbooks/infra/RUNBOOK-failures.md`, "aws/RUNBOOK.md".
 
 A merged change of the seats' alarm words or of `watch_pubkeys` (the keys the outsider watches) has no step of its own: the next step applies it with
 its own change (the main task may be replaced once). `plan` alone only refuses and names it.
@@ -112,9 +105,9 @@ After a `back`, the same step with the same name works again (no new seed): that
 | Stop signing | `run = false` first, then the three steps below | 2 min |
 | Site | app's indexer URL back to the Mac's, redeploy | 5 min |
 | Stop the cost | `run = false`, apply | 2 min |
-| Remove all | `run = false`; S3 console, **Empty** `percolator-devnet-indexer-<id>` (all versions); `tofu -chdir=aws/devnet destroy -var-file=devnet.tfvars`; delete the `/percolator-devnet/*` parameters | 15 min |
+| Remove all | `run = false`; take out the two `prevent_destroy` lines (`devnet/seats.tf`, `devnet/main.tf`: with them a destroy plan is refused); S3 console, **Empty** `percolator-devnet-indexer-<id>` (all versions); `tofu -chdir=aws/devnet destroy -var-file=devnet.tfvars`; delete the `/percolator-devnet/*` parameters | 15 min |
 
-**Stop signing, in this order.** A failed deployment rolls back to the last good one, which may be the one that signs, so `live = false` alone is not enough.
+**Stop signing, in this order.** All three steps.
 1. `run = false` (the main task), or `run = false` on the seat; apply. Nothing signs now.
 2. `live = false` (a seat: `live` / `orders_live = false`), still with `run = false`; apply.
 3. `run = true`; apply. See `"mode":"dry"` (saver), `keeper mode: DRY` (launch keeper), `mode=dryrun` (seat robot), `peers=0` (seat price server). Any live line: `run = false` again.
@@ -141,8 +134,7 @@ All of it runs from the one image. Everything starts DRY and goes live by one se
 | seat `orders_live = true` | that seat's price server joins the other two and signs fills | `run = false` first: **Stop signing** |
 | seat `tunnel = true` | its cloudflared runs (parameter `seat-<k>-tunnel-token`); the public name is pointed at it in Cloudflare | point the name back |
 
-A price and an order fill both need **2 of the 3 keys** of the price set. Seat a holds the set's key 1, seat b key 2, the Mac keeps key 0, so any two of the three homes are enough.
-With `moved_key = true` a seat takes over the Mac's key (no change on chain); that key is then in two places.
+Seat a holds the price set's key 1, seat b key 2, the Mac keeps key 0. With `moved_key = true` a seat takes over the Mac's key (no change on chain). First read `percolator-ops` (private), `runbooks/infra/RUNBOOK-failures.md`.
 
 ```
 image = "ghcr.io/dcccrypto/percolator-devnet-one@sha256:<digest>"
@@ -156,7 +148,7 @@ Parameters of a seat: `seat-<k>-keypair`, `-rpc-urls`, `-ws-key`, `-pool-key-1`,
 
 ## What a seat keeps (two small disks of its own)
 A new task starts with an empty disk, so each seat has two EFS file systems, `keep` and `copy`, that only its own task reaches. On them: the robot's list of who has a
-place (and its copies), and what the price server has already answered. No key. **Never take a seat out of `seats` to stop it** (that removes its disks): `run = false`.
+place (and its copies), and what the price server has already answered. No key. **Never take a seat out of `seats` to stop it** (that asks to delete its disks, and the plan is refused): `run = false`.
 
 **The list.** A robot that has no list and finds half the places or more taken does not start: exit 3, `PFP ALERT kind=no_list`, and the seat's ALERT e-mail
 ("it has no list of who has a place"). The other two homes go on. To give it one, in this order until one works:
@@ -174,10 +166,11 @@ GitHub mails a failed run to who last changed its schedule. It speaks when the M
 | Item | USD |
 |---|---:|
 | Main task: Fargate ARM 0.5 vCPU, 2 GB, 1 public IPv4 | 23.22 |
-| One seat: 0.25 vCPU, 2 GB, 1 public IPv4 | 16.42 |
-| Two seats | 32.84 |
+| One seat, the same size (`seat_cpu = 512`) | 23.22 |
+| Two seats | 46.44 |
 | Seats' disks (four, a few KB each) | under 0.10 |
-| Logs, S3, parameters, alarms (about) | 2 |
-| **All** | **about 58** |
+| S3: the database copy, requests and storage (billed for 31 Dec: about 0.26 a day) | about 8 |
+| Logs, parameters, alarms (free tiers) | 0.00 |
+| **All** | **about 78** |
 
-The budget alert is at 75 (`budget_usd`).
+The budget alert is at 75 (`budget_usd`), below this total.

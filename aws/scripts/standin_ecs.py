@@ -274,7 +274,7 @@ def launchctl(a):
             going.write_text(job.read_text())
             good = [i for i in range(3) if i != int(name[-1]) and server_up(i) and not name_late(i, False)]
             if len(good) < 2:
-                broken(f"{name} is restarted while of the others only {[i + 1 for i in good]} can be reached by name: nothing would be filled")
+                broken(f"{name} is restarted while of the others only {[i + 1 for i in good]} can be reached by name")
         os.kill(int(job.read_text()), signal.SIGTERM)
         begin(name, job)
     elif what == "bootstrap":

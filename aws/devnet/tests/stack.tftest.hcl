@@ -1,4 +1,4 @@
-# No cloud call: the provider is mocked. Run: tofu test -var-file=devnet.tfvars -var-file=tests/running.tfvars -var account_id=000000000000
+# No cloud call: the provider is mocked. Run: ../scripts/tofu-test.sh from aws/devnet (it lifts prevent_destroy in a temp copy).
 mock_provider "aws" {
   mock_resource "aws_iam_role" { defaults = { arn = "arn:aws:iam::000000000000:role/mock" } }
   mock_resource "aws_sns_topic" { defaults = { arn = "arn:aws:sns:eu-west-2:000000000000:mock" } }

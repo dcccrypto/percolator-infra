@@ -17,7 +17,7 @@ export function judge({ servers, indexer, limits, wallets, keepers = [], now = D
     else if (!(b.peers >= 1)) out.push(`${host(s.url)}: it has no other price server with it`);
     else sound++;
   }
-  if (sound < 2) out.unshift(`ORDERS STAND: ${sound} of ${servers.length} price servers are sound, a fill needs 2`);
+  if (sound < 2) out.unshift(`ORDERS STAND: ${sound} of ${servers.length} price servers are sound`);
   const h = indexer.body;
   if (!h) out.push(`indexer: no answer (${indexer.error})`);
   else if (h.behind !== false || !(h.lastPassAgeSec < 1800)) out.push(`indexer: behind, or no pass for ${h.lastPassAgeSec} s`);

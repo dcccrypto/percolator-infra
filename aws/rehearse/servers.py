@@ -105,7 +105,7 @@ few, ending = [], False
 
 
 def watch():
-    """how long fewer than two servers that hear another one and have fresh prices for nearly all markets were there: nothing is filled then"""
+    """how long fewer than two servers that hear another one and have fresh prices for nearly all markets were there"""
     since = None
     while not ending:
         n = sum(good(x, 0.9 * most) and x["peers"] >= 1 for x in pages())

@@ -13,7 +13,7 @@
   step.py quiet-watch role:name=address ..
                                   the keepers elsewhere that the task misses when they stop signing, and the alarm for it
   step.py manifest [FILE]         the public stack manifest of the switch (W6b). Main task and seats are replaced.
-  step.py price-live a|b          a seat's robot posts (W7). The Mac's robot keeps running: the program takes either.
+  step.py price-live a|b          a seat's robot posts (W7). First read the private page (aws/RUNBOOK-failures.md).
   step.py orders-live a|b         a seat's price server takes over the Mac's (W7): Mac, then AWS, then DNS
   step.py back                    undo the last step
 
@@ -478,7 +478,7 @@ def definition(arn):
 
 def signing_on_aws():
     """places in the price set whose key AWS can sign orders with NOW: a task not yet stopped, or a service that would start one, with ORDERS=live.
-    Asked of ECS itself, not of devnet.tfvars: a failed or half-undone apply leaves the two apart. No answer from ECS = the step stops."""
+    Asked of ECS itself, not of devnet.tfvars. No answer from ECS = the step stops."""
     out = set()
     for k in SEAT_IDX:
         arns = {t["taskDefinitionArn"] for d in ("RUNNING", "STOPPED") for t in tasks_of(k, d) if t["lastStatus"] != "STOPPED"}
@@ -812,7 +812,7 @@ def run_set(tf, seat, value):
 
 
 def back_signing(root, name, seat, before):
-    """Stop, and change the setting while stopped: a failed deployment rolls back to the last good one, which is the signing one.
+    """Stop, and change the setting while stopped.
     Ends with the task dry, or stopped; only then does anything of the Mac start again."""
     setting, variable, dry, line = SIGNING[name]
     now = (root / TF).read_text()

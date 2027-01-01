@@ -650,7 +650,7 @@ class Steps(unittest.TestCase):
         self.assertEqual((code, self.disabled()), (0, False), out)
 
     def test_no_mac_server_is_started_for_a_key_aws_can_still_sign_with(self):
-        # a: moved; its way back fails at the apply, so AWS still signs although the settings may say otherwise
+        # a: moved; its way back fails at the apply
         self.assertEqual(self.step("orders-live", "a")[0], 0)
         self.assertEqual(self.step("back", FAKE_APPLY_FAIL="1")[0], 3)
         self.assertEqual(self.state()["a"]["env"]["ORDERS"], "live")

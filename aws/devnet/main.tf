@@ -343,6 +343,8 @@ resource "aws_ecs_service" "stack" {
 
 resource "aws_s3_bucket" "indexer" {
   bucket = local.bucket
+  # a plan that would delete or replace the database bucket is refused (check: scripts/destroy-refused.sh)
+  lifecycle { prevent_destroy = true }
 }
 resource "aws_s3_bucket_public_access_block" "indexer" {
   bucket                  = aws_s3_bucket.indexer.id

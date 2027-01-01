@@ -2,15 +2,13 @@
 
 For the operator, after the launch. All steps run from the checkout that applies (`local.auto.tfvars`, tofu backend). Devnet only.
 
-## What runs where (read from `devnet.tfvars` and the public chain, 30 Dec 2026 05:22Z)
+## What runs where (by `devnet.tfvars` and `RUNBOOK-failures.md`, 1 Jan 2027; the chain was not read for this)
 | Duty | Mac | AWS | If the Mac loses power |
 |---|---|---|---|
-| saver (marks, seats under their line, a pool past its stop) | signs, key `HzXi7byo` | **already signs**, key `BcHFvpdh`, since 29 Dec 10:07Z | covered, **but only while there is a price** |
-| prices (2 of 3 price keys must post) | all three robots | both seats run **dry** | **no price: the saver can do nothing** |
-| fills (2 of 3 price servers) | server 1, 2, 3 | both seats run **dry** | no fills |
-| helper (first prices, empty markets, owners' closes on the chain, ended markets, fees) | signs, key `4ztqXPi1` | **none** | closes asked on the chain are not filled |
+| saver (marks, seats under their line, a pool past its stop) | signs, key `HzXi7byo` | signs, key `BcHFvpdh` | covered, **but only while there is a price** |
+| helper (first prices, empty markets, owners' closes on the chain, ended markets, fees) | signs, key `4ztqXPi1` | signs, key `CgnbFAdC` | covered |
 
-So the second keeper that signs with its own key exists; what a power cut still takes away is the price, the fills and the helper.
+Prices and fills: `percolator-ops` (private), `runbooks/infra/RUNBOOK-failures.md`.
 
 ## What this change adds (all off until a step turns it on; merging it plans nothing)
 - A helper in the main task beside the saver: own key (parameter `helper-keypair`), own Linux user, dry first. It asks the **keyed node itself** (the saver's url): from AWS the free nodes refuse account lists, so without it the helper would run and see nothing. Needs `saver_keyed_node = true`.
@@ -18,6 +16,8 @@ So the second keeper that signs with its own key exists; what a power cut still 
 - The outside watch asks the same of the three keepers; `keeper-ages.mjs` prints their ages for a drill.
 
 ## Order of steps
+`devnet.tfvars` records the result of steps 0 to 4. For 5 and 6 look at `devnet.tfvars` and `aws/watch/outside-watch.json`. `step.py` is held (`devnet/hold.tf`).
+
 Each `step.py` command applies only what it names, checks the logs, and has `step.py back`. Commit `devnet.tfvars` after each.
 
 | # | Do | See | Way back |
@@ -72,7 +72,7 @@ Pass, all of: the AWS saver's age stays under 60 s; prices and marks on the test
 ## Cost
 | Item | a month |
 |---|---|
-| AWS: the helper runs in the task that is there (0.5 vCPU, 2 GB) | no change (about 58 USD for main task, two seats, rest: `RUNBOOK.md`) |
+| AWS: the helper runs in the task that is there (0.5 vCPU, 2 GB) | no change (about 78 USD for main task, two seats, rest: `RUNBOOK.md`) |
 | AWS: two alarms and two log metrics more | 0, inside the free 10 alarms and 10 metrics (9 alarms in this stack then) |
 | Node credits for the second helper | at most about 5 million requests; the plan's allowance, not new money, unless it runs out |
 | Devnet SOL | AWS saver 0.095 SOL a day (measured), a helper about 0.05 (the Mac's, measured): free devnet SOL |
