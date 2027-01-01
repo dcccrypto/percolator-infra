@@ -698,14 +698,24 @@ def mac_start(label, server=None):
     say(f"Mac: {label} enabled and started")
 
 
+def peers_wanted(i, public):
+    """the file with a Mac server's further settings, what it holds, and the `peers` that it should hold"""
+    f = HOME / f"leanmig/lanes/live-test-1225/svc/run/orders-extra.{i}.json"
+    return f, json.loads(f.read_text()) if f.exists() else {}, [f"ws://127.0.0.1:{24851 + n}" if n == i else f"wss://devnet-price-{n + 1}.{ZONE}" for n in range(3)] if public else None
+
+
+def peers_right(i, public):
+    """False: mac_peers would start this server anew"""
+    _, extra, want = peers_wanted(i, public)
+    return extra.get("peers") == want
+
+
 def mac_peers(i, public):
     """a Mac server finds the other two by their public names (True), or on this machine as before (False)"""
-    run_dir = HOME / "leanmig/lanes/live-test-1225/svc/run"
-    f = run_dir / f"orders-extra.{i}.json"
-    extra = json.loads(f.read_text()) if f.exists() else {}
-    want = [f"ws://127.0.0.1:{24851 + n}" if n == i else f"wss://devnet-price-{n + 1}.{ZONE}" for n in range(3)] if public else None
+    f, extra, want = peers_wanted(i, public)
     if extra.get("peers") == want:
         return
+    run_dir = f.parent
     old, was = f.read_text() if f.exists() else None, pids(f"com.percolator.livetest-orders{i}")
     extra.pop("peers", None)
     if want:

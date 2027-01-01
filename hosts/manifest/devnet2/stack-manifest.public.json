@@ -159,6 +159,15 @@
    "programData": "FPCmyH9h7B7FqGH7ppgwcNBdKjXVoiz8BLZ8wPgMCnwj",
    "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
    "certifiedBy": "SHA256SUMS of the certified build"
+  },
+  "opening_stake": {
+   "id": "7BMN5JTZfeCQFLbZ85tgovkzfcve2cDJYUjUL9nWJwqh",
+   "sha256": "e0e3b826ca7d9dfbcf8b0e8454d79362bc88192a68146cb3f0dfbf3f9c09f0b6",
+   "len": 28672,
+   "role": "companion",
+   "programData": "Fu8ci82yvPGPK95mWRWV61CnrwgGmkfp4drHabWNkVf9",
+   "upgradeAuthority": "D7nJbvUtW5hpWkUHY2qf4Xb69WLG72bUkoNjparfeYMm",
+   "certifiedBy": "SHA256SUMS of the certified build"
   }
  },
  "legacy": {
