@@ -29,13 +29,8 @@ locals {
   secret_arns = { for k, n in local.secret_names : k => "arn:aws:ssm:${local.region}:${var.account_id}:parameter/${local.prefix}/${n}" }
 
   bucket = "${local.prefix}-indexer-${var.account_id}"
-  litestream_config = yamlencode({
-    snapshot = { interval = "24h", retention = "168h" }
-    dbs = [{
-      path    = "/data/indexer/lean.sqlite"
-      replica = { type = "s3", bucket = local.bucket, path = var.indexer_copy, region = local.region, "sync-interval" = "10s" }
-    }]
-  })
+  # the indexer's database copy. One file, which ecs.py fills too (main-image, indexer-new carry it to the running task): the same text from both
+  litestream_config = templatefile("${path.module}/config/litestream.yml.tftpl", { bucket = local.bucket, copy = var.indexer_copy })
 
   environment = merge(
     {

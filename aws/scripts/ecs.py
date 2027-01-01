@@ -15,6 +15,7 @@ which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). 
   ecs.py stop | start           the emergency stop of both seats, and back as they were. The Mac's own: live-test-1225/scripts/stop-all.sh
   ecs.py main-image sha256:..   the main task (saver, outsider, indexer, limit store) to that image; its indexer has to be the one of today
                                 robot-image and main-image take along the program hashes of this checkout's address files
+                                main-image and indexer-new take along the database copy's settings of this checkout (aws/devnet/config/litestream.yml.tftpl)
   ecs.py indexer-new sha256:.. lean-<8 hex>.sqlite   the main task to an image with ANOTHER indexer and to its own, already filled copy of the
                                 database (seed-indexer.py), both in one step. The copy in use is not touched
   ecs.py indexer-back           the image and the copy of before the LAST indexer-new of this checkout, both again; typed twice it stays there
@@ -432,6 +433,9 @@ def file_check():
             if n.removeprefix("setting ") in FILES and isinstance(a, bytes) and isinstance(b, bytes) and only_hashes(a, b):
                 say(f"{S.family(k)}: the file names other hashes of programs ({n.removeprefix('setting ')}); nothing that runs reads them, and its next image brings them")
                 continue
+            if n == "setting LITESTREAM_GZ_B64" and a and b and where_of(a.decode()) == where_of(b.decode()):
+                say(f"{S.family(k)}: the file has other settings for the same database copy; the next main-image or indexer-new brings them")
+                continue
             off.append(f"{S.family(k)}, {n}: runs {show(a)}, the file says {show(b)}")
     want = {v for n, v in file[None].items() if n.startswith("secret ")}
     if set(may) != want:
@@ -831,7 +835,12 @@ def main_image(digest):
     old, new = (labels(x) for x in (td["containerDefinitions"][0]["image"].rsplit("@", 1)[1], digest))
     if not new.get("perc.indexer.sha") or new["perc.indexer.sha"] != old.get("perc.indexer.sha"):
         raise Refused("the image has another indexer: that needs its own copy of the database (indexer-new)")
-    main_deploy(td, [], image=S.IMAGE + digest, env=new_hashes(td))
+    env = new_hashes(td)
+    if env_of(td).get("LITESTREAM_GZ_B64"):
+        text, copy = copy_of(td)
+        if text != copy_settings(td, copy):
+            env["LITESTREAM_GZ_B64"] = packed(copy_settings(td, copy))
+    main_deploy(td, [], image=S.IMAGE + digest, env=env)
     say("DONE main-image")
 
 
@@ -851,10 +860,29 @@ def copy_of(td):
     return text, names[0]
 
 
+COPY_SETTINGS = "aws/devnet/config/litestream.yml.tftpl"  # main.tf fills the same file
+# the lines that say WHICH database is copied WHERE, in tofu's quoted text and in the file's plain one
+WHERE = re.compile(r'(?m)^[ -]*"?(path|bucket|region|type)"?: "?([^"\n]*)"?$')
+
+
+def where_of(text):
+    return sorted(WHERE.findall(text))
+
+
+def copy_settings(td, copy):
+    """the settings of the database copy as this checkout has them, for the copy `copy` of that task: the text that tofu makes of them"""
+    bucket = f"{S.CLUSTER}-indexer-{td['executionRoleArn'].split(':')[4]}"
+    return (ROOT / COPY_SETTINGS).read_text().replace("${bucket}", bucket).replace("${copy}", copy)
+
+
+def packed(text):
+    return base64.b64encode(gzip.compress(text.encode(), 9, mtime=0)).decode()
+
+
 def with_copy(td, copy):
     """the setting with that copy's name and nothing else changed: tofu makes the same text of a devnet.tfvars that names it (file-check)"""
     text, now = copy_of(td)
-    return base64.b64encode(gzip.compress(text.replace(now, copy).encode(), 9, mtime=0)).decode()
+    return packed(text.replace(now, copy))
 
 
 def indexer_new(digest, copy):
@@ -867,7 +895,7 @@ def indexer_new(digest, copy):
         main_deploy(td, [])
         return say(f"DONE indexer-new: {copy}, and it was so already. Way back: {sys.argv[0]} indexer-back")
     S.seeded(copy)  # on an empty name the indexer would start with no history
-    main_deploy(td, [], image=S.IMAGE + digest, env={**new_hashes(td), "LITESTREAM_GZ_B64": with_copy(td, copy)})
+    main_deploy(td, [], image=S.IMAGE + digest, env={**new_hashes(td), "LITESTREAM_GZ_B64": packed(copy_settings(td, copy))})
     say(f"DONE indexer-new: {copy}; {now} stays as it was. Way back: {sys.argv[0]} indexer-back. Now devnet.tfvars by a pull request: image and indexer_copy")
 
 
