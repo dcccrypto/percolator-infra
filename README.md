@@ -12,7 +12,7 @@ How the servers behind [devnet.percolator.trade](https://devnet.percolator.trade
 | [`images/`](images) | The container images. [`.github/workflows/images.yml`](.github/workflows/images.yml) names the commit of each repository that goes into them |
 | [`hosts/manifest/`](hosts/manifest) | Public addresses of a deployment; devnet's is `devnet2/stack-manifest.public.json` |
 | `hosts/`, `scripts/` | Compose files and per-environment settings (no secrets), host set-up and deploy scripts |
-| `arbiter/` | Cloudflare Worker that decides which keeper host may sign ([design](docs/LEASE-DESIGN.md)) |
+| `arbiter/` | Cloudflare Worker that decides which keeper host may sign, for the two-host compose setup ([design](docs/LEASE-DESIGN.md)) |
 | [`docs/RUNBOOK.md`](docs/RUNBOOK.md) | Deploy, roll back, rotate keys, restore, fail over |
 
 No keys or tokens are in this repository.
@@ -20,6 +20,8 @@ No keys or tokens are in this repository.
 ## Check it
 
 Needs Node 22 or newer and git. Nothing to install, no account, no keys.
+
+These are the tests of [`images/devnet-one`](images/devnet-one), the container devnet's robots and servers run in.
 
 ```bash
 git clone https://github.com/dcccrypto/percolator-infra && cd percolator-infra
@@ -36,6 +38,8 @@ node --test 'images/devnet-one/*.test.mjs'
 | [percolator-oracle-keeper](https://github.com/dcccrypto/percolator-oracle-keeper/tree/rw/longtail-keeper) | Keeper, and [price robots](https://github.com/dcccrypto/percolator-oracle-keeper/tree/rw/feed-room-devnet) | `rw/longtail-keeper`, `rw/feed-room-devnet` |
 | [percolator-indexer](https://github.com/dcccrypto/percolator-indexer/tree/idx/pool-closes) | Trade history and public data | `idx/pool-closes` |
 | **percolator-infra** (here) | Hosting | `main` |
+
+Devnet's servers run pinned commits of these branches (named in [`images.yml`](.github/workflows/images.yml)), so a branch can be ahead of what runs.
 
 ## Found a bug?
 
