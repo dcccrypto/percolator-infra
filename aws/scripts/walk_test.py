@@ -53,11 +53,12 @@ class Walk(T.Move):
         self.assertEqual(code, 0, out)
         self.yes()
 
-    def test_walk_the_tool_alone_takes_the_second_key(self):
+    def test_walk_the_tool_alone_takes_the_second_one(self):
+        """the control, without the guard: the step tool goes on, and the stand-in sees two servers away"""
         self.all_on_aws()
         self.silence("a")
-        code, out = self.step("servers-back", "b")
-        self.assertEqual(code, 0, "without the guard the line goes through:\n" + out)
+        r = subprocess.run([sys.executable, str(self.root / "aws/scripts/ecs.py"), "servers-back", "b"], env=self.env, capture_output=True, text=True, timeout=self.limit)
+        self.assertIn("nothing would be filled", (self.w / "broken").read_text(), r.stdout + r.stderr)
 
     def test_walk_a_parked_job_stopped_on_the_way_stops_the_other_seats_line(self):
         self.all_on_aws()
