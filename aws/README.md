@@ -40,7 +40,7 @@ Both use their own key, share no state, and send only permissionless instruction
 | Mac's keeper beside it | 1.8 M |
 
 ## Keys
-- SSM Parameter Store **SecureString** under `/percolator-devnet/`. The least is `keeper-keypair` and `rpc-urls`; the committed `devnet.tfvars` asks for 18 in all, seats included (`NOT-IN-REPO.md`). Each switch adds its own: `tunnel-token`, `indexer-ws-url`, `pusher-keypair` + `hermes-key`, `sentry-dsn`, `pushfeed-keypair`. ECS does not start a task while a parameter of a switch that is on is missing.
+- SSM Parameter Store **SecureString** under `/percolator-devnet/`. The least is `keeper-keypair` and `rpc-urls`; the committed `devnet.tfvars` asks for 18 in all, seats included (`NOT-IN-REPO.md`). Each switch adds its own: `tunnel-token`, `indexer-ws-url`, `pusher-keypair` + `hermes-key`, `sentry-dsn`, `pushfeed-keypair`, `saver-rpc-url`, `limits-token`, `helper-keypair`, and six for each seat. ECS does not start a task while a parameter of a switch that is on is missing.
 - ECS reads them with this task's execution role, which may read exactly those. They reach the supervisor as environment variables, are written to 0400 files, one directory and one user per process, and are removed from what children get. Not in the image, the task definition, the OpenTofu state or the logs.
 - Refused by plan and container: a key of the Mac (but for a price key that a seat takes over by `moved_key`), any admin, funder or upgrade key of the manifest, one key for keeper and pusher. The container also refuses one key for any two processes and a key other than the address in `devnet.tfvars`.
 - A url with a key in its query or path is refused as a plain setting (`gw_upstreams`, `keeper_ws_url`, `pushfeed_env`).

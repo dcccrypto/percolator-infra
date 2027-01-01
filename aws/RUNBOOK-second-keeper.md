@@ -74,7 +74,7 @@ Pass, all of: the AWS saver's age stays under 60 s; prices and marks on the test
 ## Cost
 | Item | a month |
 |---|---|
-| AWS: the helper runs in the task that is there (0.5 vCPU, 2 GB) | no change (about 58 USD for main task, two seats, rest: `RUNBOOK.md`) |
+| AWS: the helper runs in the task that is there (0.5 vCPU, 2 GB) | no change (about 78 USD for main task, two seats, rest: `RUNBOOK.md`) |
 | AWS: two alarms and two log metrics more | 0, inside the free 10 alarms and 10 metrics (9 alarms in this stack then) |
 | Node credits for the second helper | at most about 5 million requests; the plan's allowance, not new money, unless it runs out |
 | Devnet SOL | AWS saver 0.095 SOL a day (measured), a helper about 0.05 (the Mac's, measured): free devnet SOL |

@@ -10,7 +10,7 @@ terraform {
   }
 }
 
-# London only: the provider is set to eu-west-2 and var.azs takes no zone of another Region. Nothing here stops the account from using one.
+# London only: the provider is set to eu-west-2 and var.azs takes no zone of another Region.
 provider "aws" {
   region                      = "eu-west-2"
   allowed_account_ids         = var.offline ? null : [var.account_id]
