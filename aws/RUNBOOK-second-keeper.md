@@ -6,11 +6,9 @@ For the operator, after the launch. All steps run from the checkout that applies
 | Duty | Mac | AWS | If the Mac loses power |
 |---|---|---|---|
 | saver (marks, seats under their line, a pool past its stop) | signs, key `HzXi7byo` | signs, key `BcHFvpdh` | covered, **but only while there is a price** |
-| prices (2 of 3 price keys must post) | the robot of key 0 | seat a posts with key 1, seat b with key 2 | both seats go on: two of three, no spare |
-| fills (2 of 3 price servers) | server 1 | servers 2 (seat a) and 3 (seat b) sign | servers 2 and 3 go on, no spare |
 | helper (first prices, empty markets, owners' closes on the chain, ended markets, fees) | signs, key `4ztqXPi1` | signs, key `CgnbFAdC` | covered |
 
-While the Mac is off, one more failure stops trading (`RUNBOOK-failures.md`).
+Prices and fills: `percolator-ops` (private), `runbooks/infra/RUNBOOK-failures.md`.
 
 ## What this change adds (all off until a step turns it on; merging it plans nothing)
 - A helper in the main task beside the saver: own key (parameter `helper-keypair`), own Linux user, dry first. It asks the **keyed node itself** (the saver's url): from AWS the free nodes refuse account lists, so without it the helper would run and see nothing. Needs `saver_keyed_node = true`.

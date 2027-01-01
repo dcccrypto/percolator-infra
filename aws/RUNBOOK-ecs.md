@@ -10,7 +10,7 @@ For a time in which the account's EC2 calls fail (30 Dec 2026, AuthFailure in eu
 
 ## Rules that the steps keep
 - A price key signs in one place. It moves only when the side that had it is seen stopped; ECS starts a seat's new task after the old one is gone (`maximumPercent` 100, looked at in every step).
-- A task that does not start is replaced by the last definition that settled. So the settings a seat falls back to are the dry ones: `robot-back` puts them in while no task runs.
+- The settings a seat falls back to are the dry ones: `robot-back` puts them in while no task runs.
 - `robot-back` works from every state, also after `stop`.
 - Exit 0 done, 2 refused and nothing changed, 3 something changed and a check failed: read the text, then `ecs.py look`.
 - Each change writes the definition of before to `aws/devnet/.ecs-journal.jsonl` (git-ignored, no secrets).
@@ -31,7 +31,7 @@ Measured 31 Dec on an ARM runner of GitHub, one minute a row, server, relay and 
 So 0.25 vCPU does not carry 8 orders a second: with the robot about 0.20 is left for them. 0.5 does. A seat short of CPU does not get slow, it loses most orders. Both seats at 0.5 vCPU and 2 GB: about 72 USD a month in all, 58 with 0.25. Not measured: a Fargate core against a runner's, and orders beyond 20 a second.
 
 ## When EC2 answers again
-tofu's state is from before these steps. `devnet.tfvars` says what runs since 31 Dec, and `hold.tf` refuses every plan and apply, and every step of `step.py`, until somebody gives the word `ecs-1231`. An apply of older settings would make both seats dry while the Mac's copies are off: no prices, no fills.
+tofu's state is from before these steps. `devnet.tfvars` says what runs since 31 Dec, and `hold.tf` refuses every plan and apply, and every step of `step.py`, until somebody gives the word `ecs-1231`. Never apply settings older than what runs (`percolator-ops` (private), `runbooks/infra/RUNBOOK-failures.md`).
 1. `ecs.py file-check`: is `devnet.tfvars` what runs? It changes nothing and needs no EC2. If it says no: correct the file by PR first.
 2. A full plan, **to read only** (no `-out`, so there is nothing of it to apply). From the repo root, on main:
    `tofu -chdir=aws/devnet plan -var-file=devnet.tfvars -var plan_read=ecs-1231`. It fails as long as EC2 does not answer.
@@ -80,5 +80,5 @@ tofu's state is from before these steps. `devnet.tfvars` says what runs since 31
    If something is left: read it by the rules of step 3. If it touches no seat, save it (`-out=rest.tfplan`), apply that, and plan again until there is no change. A seat goes as in A or B.
 5. `ecs.py look` and `ecs.py file-check`, then a PR with `held = ""` and without the hold's `refused_*` runs in `tests/stack.tftest.hcl`. After that `step.py` works again.
 
-Whoever changes something by `ecs.py` before that brings `devnet.tfvars` up to date by PR. The hold is in the code: a checkout older than it does not refuse, so apply only from main.
+Whoever changes something by `ecs.py` before that brings `devnet.tfvars` up to date by PR. Apply only from main.
 Not tried: no plan against the real state has been possible since the first of these steps. An offline plan shows the three definitions as ecs.py made them. The targets of A, B and C were tried offline against a made-up state, not against the real one.

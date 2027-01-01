@@ -276,7 +276,7 @@ class Move(unittest.TestCase):
         self.assertEqual(self.seat("a")["LIVE"], "on")
 
     def test_back_from_the_emergency_stop(self):
-        """the seat is down, but its settings are still the signing ones: they may not come up again beside the Mac's robot"""
+        """the seat is down after `stop`: its settings are made dry before the Mac's robot starts"""
         self.prepared()
         self.assertEqual(self.step("robot-live", "a")[0], 0)
         self.assertEqual(self.step("stop")[0], 0)

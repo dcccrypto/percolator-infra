@@ -1,6 +1,6 @@
-# Price seats. A price needs two of the three keys that the price set on chain names, and so does an order's fill; one seat stays on the Mac. Each seat
+# Price seats, of the price set that the chain names. Each seat
 # here is its OWN task in its OWN zone (ROLE=seat of images/devnet-one: gateway, node shim, price robot, orders feed, price server, tunnel) with its own
-# key, parameters, log, alarms and image pin, so that nothing short of the account or the Region takes both. Nothing is created while `seats` is empty.
+# key, parameters, log, alarms and image pin. Nothing is created while `seats` is empty. Failures: percolator-ops (private), runbooks/infra/RUNBOOK-failures.md.
 locals {
   # the set's key that a seat holds, and when in the 10 s round it posts (the Mac's seat, key 0, at 0)
   seat_place = {

@@ -145,7 +145,7 @@ export function watchRobot({ healthFile, live, born = Date.now() }) {
 }
 
 /** The robot's health file in one log line: whether it signs, who has a place with it, and whether it knows the markets by now. Whoever takes a robot off the
- *  Mac compares `held` (the first letters of each feed) with the Mac's own file first: a robot that serves fewer would leave a token with one price of three. */
+ *  Mac compares `held` (the first letters of each feed) with the Mac's own file first. */
 export function robotLine(h, now = Date.now()) {
   if (!h) return "sup: robot has written no health yet";
   const held = h.tokens?.served ?? [], c = h.tokens?.checks ?? {};
@@ -169,7 +169,7 @@ export function watchServer({ live, born = Date.now() }) {
   }, notes(now) {
     const out = [];
     if (now - fresh >= 300_000) out.push("process=orders has had no fresh price for any market for 5 min");
-    if (now - met >= 300_000) out.push("process=orders has had no other price server with it for 5 min: no order can fill through it");
+    if (now - met >= 300_000) out.push("process=orders has had no other price server with it for 5 min");
     return out;
   } };
 }
