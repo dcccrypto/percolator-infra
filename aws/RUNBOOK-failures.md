@@ -51,6 +51,7 @@ node $P off --all --send   # pauses
 node $P status             # each market: PAUSED or running
 node $P on --all --send    # undo
 ```
+While it lasts nothing closes at a price either. To stop only openings, in one market: `node $P cap0 --market M --send`; the price goes on and closing works, but raising the cap again takes at least a day.
 Not for long: a market without a price for 4,500 slots (about 18 minutes) may be wound down by anybody. `--all` is every market in the Mac's price servers' list.
 
 **Stop the machines:**
