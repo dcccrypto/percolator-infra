@@ -192,7 +192,10 @@ def phase(name, step=None, seconds=150):
     for n in range(3):
         check(after[n]["failed"] == before[n]["failed"], f"{name}: robot {n} had a post refused: {after[n]['why']}")
         check(lut(n) == luts[n], f"{name}: robot {n} made another lookup table")
-        check(places(n) == base_places[n], f"{name}: robot {n} serves {len(places(n))} feeds, was {len(base_places[n])}")
+        lost_places, more = set(base_places[n]) - set(places(n)), set(places(n)) - set(base_places[n])  # a feed launched meanwhile is no fault
+        check(not lost_places, f"{name}: robot {n} lost the places of {len(lost_places)} feeds")
+        if more:
+            say(f"   robot {n} serves {len(more)} feed(s) launched since the start")
     for who, got in f.items():
         gone = [m for m in base[who] if m not in got]
         shut = [m for m, c in got.items() if c == 0 and base[who].get(m, 1) != 0]
