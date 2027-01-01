@@ -19,7 +19,7 @@ env:
   SAVER_SHA: 9f165b457a7e02e84b8f7c27b8e23dd8603ecca1
   # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#654 (council PASS 8.0), the robot that the Mac runs since
   # 30 Dec, and its orders feed #655 (PASS 8.0). With #657 (volume lifts the room no further than the depth does), #681 and #682 (repairs)
-  PRICE_SHA: 19e953430d5f4c46f5bcab99daad39ab327c839b
+  PRICE_SHA: 527c49234c2f341ba27b10d22c1171420cc3bfa7
   # price server of the price seats and its relay: percolator-lean#136 on #135 (aws/scripts/ecs.py SERVERS names it too)
   ORDERS_SHA: db2877d567a07184696929c1bbbd5250199a4718
 # A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.
@@ -176,6 +176,27 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with: { name: "rehearsal-servers-${{ matrix.mode }}", path: "${{ runner.temp }}/rehearsal", retention-days: 14 }
+  rehearse-three:
+    # the three price robots and their orders feeds from one version to the next, one at a time, and back (aws/rehearse/three.py)
+    if: github.event_name != 'push'
+    needs: devnet-one
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { persist-credentials: false }
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with: { repository: dcccrypto/percolator-oracle-keeper, ref: f742b09dacc8a36f42c14988709e3d26751cb7a3, path: mac-old, persist-credentials: false }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: { name: image-one-arm64, path: images-in }
+      - name: one version to the next and back
+        run: |
+          gunzip -c images-in/one-arm64.tar.gz | docker load && rm -r images-in
+          mkdir "$RUNNER_TEMP/svm" && (cd "$RUNNER_TEMP/svm" && npm init -y > /dev/null && npm i --ignore-scripts --no-audit --no-fund litesvm@1.6.6 > /dev/null)
+          LITESVM_AT="$RUNNER_TEMP/svm/x.js" python3 aws/rehearse/three.py one:ci "$RUNNER_TEMP/rehearsal" mac-old/src
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with: { name: "rehearsal-three", path: "${{ runner.temp }}/rehearsal", retention-days: 14 }
   publish:
     # the only job with a registry token; pushes the artifacts of the jobs above
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

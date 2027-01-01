@@ -45,7 +45,7 @@ function keep(key, ms, get) {
 // ---- the chain
 const svm = new LiteSVM().withBlockhashCheck(false);
 const put = (k, a) => svm.setAccount({ address: address(k), data: new Uint8Array(Buffer.from(a.data[0], "base64")), executable: a.executable ?? false, lamports: lamports(BigInt(a.lamports)), programAddress: address(a.owner), space: BigInt(Buffer.from(a.data[0], "base64").length) });
-const slot0 = await up(DEVNET, "getSlot", []), t0 = Date.now(), slot = () => slot0 + Math.floor((Date.now() - t0) / 400);
+const slot0 = await up(DEVNET, "getSlot", []), t0 = Date.now(), slot = () => slot0 + Math.floor((Date.now() - t0) / Number(process.env.SLOT_MS ?? 400));
 function tick() {
   const c = svm.getClock(); c.slot = BigInt(slot()); c.unixTimestamp = BigInt(Math.floor(Date.now() / 1000)); svm.setClock(c);
   const h = svm.latestBlockhash(); svm.setSlotHashes(Array.from({ length: 200 }, (_, i) => ({ slot: BigInt(slot() - 1 - i), hash: h })));
