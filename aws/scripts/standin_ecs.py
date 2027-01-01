@@ -146,7 +146,7 @@ def turn(w):
         else:
             for t in left:
                 t["looks"] = t.get("looks", 0) + 1
-                if t["status"] == "RUNNING" and t["td"] == s["td"] and os.environ.get("FAKE_SICK_IMAGE") == w["tds"][t["td"]]["containerDefinitions"][0]["image"]:
+                if t["status"] == "RUNNING" and t["td"] == s["td"] and s["state"] != "COMPLETED" and os.environ.get("FAKE_SICK_IMAGE") == w["tds"][t["td"]]["containerDefinitions"][0]["image"]:
                     if t["looks"] >= 12:  # it started and wrote its lines, and its health check fails: the breaker goes back
                         t["status"], s["td"] = "STOPPED", s["good"]
                 elif t["status"] == "RUNNING" and t["td"] == s["td"] and t["looks"] >= 2:
