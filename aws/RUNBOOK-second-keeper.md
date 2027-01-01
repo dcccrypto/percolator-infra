@@ -18,7 +18,7 @@ While the Mac is off, one more failure stops trading (`RUNBOOK-failures.md`).
 - The outside watch asks the same of the three keepers; `keeper-ages.mjs` prints their ages for a drill.
 
 ## Order of steps
-As `devnet.tfvars` and `aws/watch/outside-watch.json` stand: 0 to 4 are done. 5 is not (`quiet_keepers` is not set), nor is 6 (no `helper:aws` in `keepers`). `step.py` is held (`devnet/hold.tf`).
+`devnet.tfvars` records the result of steps 0 to 4. For 5 and 6 look at `devnet.tfvars` and `aws/watch/outside-watch.json`. `step.py` is held (`devnet/hold.tf`).
 
 Each `step.py` command applies only what it names, checks the logs, and has `step.py back`. Commit `devnet.tfvars` after each.
 
