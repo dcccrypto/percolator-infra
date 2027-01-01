@@ -42,8 +42,10 @@ jobs:
         run: |
           (cd aws/bootstrap && tofu init -backend=false -input=false > /dev/null && tofu validate -no-color)
           (cd aws/colab && tofu init -backend=false -input=false > /dev/null && tofu validate -no-color && tofu test -no-color)
-          cd aws/devnet && tofu init -backend=false -input=false > /dev/null && tofu validate -no-color
-          tofu test -no-color -var-file=devnet.tfvars -var-file=tests/running.tfvars -var account_id=000000000000
+          (cd aws/devnet && tofu init -backend=false -input=false > /dev/null && tofu validate -no-color)
+          aws/scripts/tofu-test.sh
+      - name: a plan that deletes the seats' disks or the database bucket is refused
+        run: aws/scripts/destroy-refused.sh
       - name: mock plans (nothing running, everything running)
         run: aws/scripts/offline-plan.sh && aws/scripts/offline-plan.sh /dev/null -var-file=tests/running.tfvars
   tofu-mutants:

@@ -176,6 +176,8 @@ resource "aws_efs_file_system" "seat" {
   for_each  = local.seat_disks
   encrypted = true
   tags      = { Name = "${local.prefix}-seat-${each.key}" }
+  # a plan that would delete a disk is refused, also when its seat is taken out of `seats` (check: scripts/destroy-refused.sh)
+  lifecycle { prevent_destroy = true }
 }
 # one folder, made for the user that the robot and the price server run as (10006, UID.pushfeed in stack.mjs) and closed to the others: no
 # posix_user, which would give every process in the task that user's rights

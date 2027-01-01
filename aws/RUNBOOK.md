@@ -9,7 +9,7 @@ Nothing on the Mac is stopped or changed by the main task: the Mac's keeper keep
 - Cloudflare is done: tunnel `devnet-aws`, `devnet-indexer-aws.percolator.trade` -> `http://127.0.0.1:8791`.
 
 ## Switch on
-**1. Account.** Service Quotas: Fargate On-Demand vCPU in London at least 1. Delete or raise an older 10 USD budget alert (this stack makes its own at 75 USD).
+**1. Account.** Service Quotas: Fargate On-Demand vCPU in London at least 1.5 (three tasks of 0.5). Delete or raise an older 10 USD budget alert (this stack makes its own at 75 USD).
 ```
 A=<account id>
 (cd aws/bootstrap && tofu init && tofu apply -var account_id=$A)
@@ -112,7 +112,7 @@ After a `back`, the same step with the same name works again (no new seed): that
 | Stop signing | `run = false` first, then the three steps below | 2 min |
 | Site | app's indexer URL back to the Mac's, redeploy | 5 min |
 | Stop the cost | `run = false`, apply | 2 min |
-| Remove all | `run = false`; S3 console, **Empty** `percolator-devnet-indexer-<id>` (all versions); `tofu -chdir=aws/devnet destroy -var-file=devnet.tfvars`; delete the `/percolator-devnet/*` parameters | 15 min |
+| Remove all | `run = false`; take out the two `prevent_destroy` lines (`devnet/seats.tf`, `devnet/main.tf`: with them a destroy plan is refused); S3 console, **Empty** `percolator-devnet-indexer-<id>` (all versions); `tofu -chdir=aws/devnet destroy -var-file=devnet.tfvars`; delete the `/percolator-devnet/*` parameters | 15 min |
 
 **Stop signing, in this order.** A failed deployment rolls back to the last good one, which may be the one that signs, so `live = false` alone is not enough.
 1. `run = false` (the main task), or `run = false` on the seat; apply. Nothing signs now.
@@ -156,7 +156,7 @@ Parameters of a seat: `seat-<k>-keypair`, `-rpc-urls`, `-ws-key`, `-pool-key-1`,
 
 ## What a seat keeps (two small disks of its own)
 A new task starts with an empty disk, so each seat has two EFS file systems, `keep` and `copy`, that only its own task reaches. On them: the robot's list of who has a
-place (and its copies), and what the price server has already answered. No key. **Never take a seat out of `seats` to stop it** (that removes its disks): `run = false`.
+place (and its copies), and what the price server has already answered. No key. **Never take a seat out of `seats` to stop it** (that asks to delete its disks, and the plan is refused): `run = false`.
 
 **The list.** A robot that has no list and finds half the places or more taken does not start: exit 3, `PFP ALERT kind=no_list`, and the seat's ALERT e-mail
 ("it has no list of who has a place"). The other two homes go on. To give it one, in this order until one works:
@@ -174,10 +174,11 @@ GitHub mails a failed run to who last changed its schedule. It speaks when the M
 | Item | USD |
 |---|---:|
 | Main task: Fargate ARM 0.5 vCPU, 2 GB, 1 public IPv4 | 23.22 |
-| One seat: 0.25 vCPU, 2 GB, 1 public IPv4 | 16.42 |
-| Two seats | 32.84 |
+| One seat, the same size (`seat_cpu = 512`) | 23.22 |
+| Two seats | 46.44 |
 | Seats' disks (four, a few KB each) | under 0.10 |
-| Logs, S3, parameters, alarms (about) | 2 |
-| **All** | **about 58** |
+| S3: the database copy, requests and storage (billed for 31 Dec: about 0.26 a day) | about 8 |
+| Logs, parameters, alarms (free tiers) | 0.00 |
+| **All** | **about 78** |
 
-The budget alert is at 75 (`budget_usd`).
+The budget alert is at 75 (`budget_usd`), below this total.

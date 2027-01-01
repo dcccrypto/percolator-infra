@@ -2,15 +2,15 @@
 
 For the operator, after the launch. All steps run from the checkout that applies (`local.auto.tfvars`, tofu backend). Devnet only.
 
-## What runs where (read from `devnet.tfvars` and the public chain, 30 Dec 2026 05:22Z)
+## What runs where (by `devnet.tfvars` and `RUNBOOK-failures.md`, 1 Jan 2027; the chain was not read for this)
 | Duty | Mac | AWS | If the Mac loses power |
 |---|---|---|---|
-| saver (marks, seats under their line, a pool past its stop) | signs, key `HzXi7byo` | **already signs**, key `BcHFvpdh`, since 29 Dec 10:07Z | covered, **but only while there is a price** |
-| prices (2 of 3 price keys must post) | all three robots | both seats run **dry** | **no price: the saver can do nothing** |
-| fills (2 of 3 price servers) | server 1, 2, 3 | both seats run **dry** | no fills |
-| helper (first prices, empty markets, owners' closes on the chain, ended markets, fees) | signs, key `4ztqXPi1` | **none** | closes asked on the chain are not filled |
+| saver (marks, seats under their line, a pool past its stop) | signs, key `HzXi7byo` | signs, key `BcHFvpdh` | covered, **but only while there is a price** |
+| prices (2 of 3 price keys must post) | the robot of key 0 | seat a posts with key 1, seat b with key 2 | both seats go on: two of three, no spare |
+| fills (2 of 3 price servers) | server 1 | servers 2 (seat a) and 3 (seat b) sign | servers 2 and 3 go on, no spare |
+| helper (first prices, empty markets, owners' closes on the chain, ended markets, fees) | signs, key `4ztqXPi1` | signs, key `CgnbFAdC` | covered |
 
-So the second keeper that signs with its own key exists; what a power cut still takes away is the price, the fills and the helper.
+While the Mac is off, one more failure stops trading (`RUNBOOK-failures.md`).
 
 ## What this change adds (all off until a step turns it on; merging it plans nothing)
 - A helper in the main task beside the saver: own key (parameter `helper-keypair`), own Linux user, dry first. It asks the **keyed node itself** (the saver's url): from AWS the free nodes refuse account lists, so without it the helper would run and see nothing. Needs `saver_keyed_node = true`.
@@ -18,6 +18,8 @@ So the second keeper that signs with its own key exists; what a power cut still 
 - The outside watch asks the same of the three keepers; `keeper-ages.mjs` prints their ages for a drill.
 
 ## Order of steps
+As `devnet.tfvars` and `aws/watch/outside-watch.json` stand: 0 to 4 are done. 5 is not (`quiet_keepers` is not set), nor is 6 (no `helper:aws` in `keepers`). `step.py` is held (`devnet/hold.tf`).
+
 Each `step.py` command applies only what it names, checks the logs, and has `step.py back`. Commit `devnet.tfvars` after each.
 
 | # | Do | See | Way back |
