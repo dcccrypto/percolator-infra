@@ -44,6 +44,12 @@ def mac_runs(n, what="pushfeed2-p"):
     return f.exists() and running(int(f.read_text()))
 
 
+def mac_signs(n, what="pushfeed2-p"):
+    """any process that was ever started for that job and is not yet gone, whatever launchd says of the job: each could still sign"""
+    f = W / f"pids-com.percolator.{what}{n}"
+    return f.exists() and any(running(int(x)) for x in f.read_text().split())
+
+
 def aws_signs(w, k, name="LIVE", value="on"):
     return any(t["k"] == k and t["status"] != "STOPPED" and env(w, t["td"]).get(name) == value for t in w["tasks"].values())
 
@@ -80,8 +86,13 @@ def silent(w, t):
     return f.exists() and t["k"] in f.read_text() and w["tds"][t["td"]]["containerDefinitions"][0]["image"].endswith("2")
 
 
+def mute(n):
+    """the Mac's robot n runs and writes its file, and none of its posts lands any more (WORLD/mute-<n>)"""
+    return (W / f"mute-{n}").exists()
+
+
 def posts(w, n):
-    return mac_runs(n) or any(IDX.get(t["k"]) == n and t["status"] == "RUNNING" and env(w, t["td"]).get("LIVE") == "on" and not silent(w, t) for t in w["tasks"].values())
+    return mac_runs(n) and not mute(n) or any(IDX.get(t["k"]) == n and t["status"] == "RUNNING" and env(w, t["td"]).get("LIVE") == "on" and not silent(w, t) for t in w["tasks"].values())
 
 
 def away(w, k):
@@ -105,7 +116,7 @@ def job_away(name):
     robot = m[1] == "pushfeed2-p"
     yes = lambda i: posts(w, i) if robot else fills(i)
     others = [i for i in range(3) if i != n]
-    if (mac_runs(n) if robot else fills(n)) and not all(yes(i) for i in others):
+    if (mac_runs(n) and not mute(n) if robot else fills(n)) and not all(yes(i) for i in others):
         broken(f"{name} is told to end, it works, and of the others only {[i if robot else i + 1 for i in others if yes(i)]} do")
 
 
@@ -195,9 +206,9 @@ def turn(w):
             unread = [e["valueFrom"] for e in w["tds"][s["td"]]["containerDefinitions"][0].get("secrets") or [] if k == MAIN and e["valueFrom"] not in w["policy"]["Statement"][0]["Resource"]]
             if unread:  # ECS can not start a task whose key its role may not read
                 broken(f"a start without the right to read {unread}")
-            if live and k in IDX and mac_runs(IDX[k]):
+            if live and k in IDX and mac_signs(IDX[k]):
                 broken(f"seat {k} starts to sign while the Mac's robot {IDX[k]} runs")
-            if orders and k in IDX and mac_runs(IDX[k], "livetest-orders"):
+            if orders and k in IDX and mac_signs(IDX[k], "livetest-orders"):
                 broken(f"seat {k} starts to sign orders while the Mac's order server {IDX[k] + 1} runs")
             if not orders and k in IDX and (W / f"dns-{IDX[k] + 1}").exists() and (W / f"dns-{IDX[k] + 1}").read_text().startswith("aws"):
                 (W / "dry-behind-its-name").write_text(k)
@@ -315,7 +326,7 @@ def launchctl(a):
     what, target = a[0], a[-1]
     name = target.rsplit("/", 1)[-1].removesuffix(".plist")
     with open(W / "mac", "a") as f:
-        f.write(f"{what} {name}\n") if what != "print" else None
+        f.write(f"{what} {name}\n") if what != "print" and not os.environ.get("STANDIN_FAULT") else None  # what a step did, not what a test did to it
     off, job = W / f"off-{name}", W / f"job-{name}"
     if what == "disable":
         off.write_text("")
@@ -373,7 +384,12 @@ def begin(name, job):
     if m and (said[2:] != [m[1]] or pathlib.Path(said[1]).parent.name in bad):  # pusher-run.sh takes its first word as the key's number, and ends if it is none (31 Dec, the Mac's own files)
         own, o = "/usr/bin/false", ["", m[1]]
     p = subprocess.Popen([own, o[1]] if own else [sys.executable, __file__, "robot", m[1] if m else name, str(W / "home/leanmig/svc/lean-devnet2/push/run")], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    if m and mute(m[1]) and (W / f"mute-{m[1]}").read_text() == "once":  # a new start helps
+        (W / f"mute-{m[1]}").unlink()
     job.write_text(str(p.pid))
+    if m or o:
+        with open(W / f"pids-{name}", "a") as f:
+            f.write(f"{p.pid}\n")
     if o and not m:
         (W / f"runs-{o[1]}").write_text((W / f"home/leanmig/lanes/live-test-1225/svc/run/orders-bundle.{o[1]}").read_text())
 
@@ -384,7 +400,7 @@ def robot(n, d):
     if "livetest-orders" in n and os.environ.get("FAKE_SLOW_END"):  # it takes a moment to end, and still answers
         signal.signal(signal.SIGTERM, lambda *_: (time.sleep(1), os._exit(0)))
     while True:
-        landed += 1
+        landed += not mute(n)
         if n.isdigit():
             f = pathlib.Path(d) / f"health-p{n}.json"
             f.with_suffix(f".{os.getpid()}").write_text(json.dumps({"dryRun": False, "txLanded": landed, "payerLamports": 1_200_000_000, "tokens": {"served": json.loads((W / "held.json").read_text()) if (W / "held.json").exists() else HELD}}))

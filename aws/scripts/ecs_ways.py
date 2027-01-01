@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """The way back of a release of the order servers and robots (RUNBOOK-ecs.md, "A new image for seats that sign"), walked with ecs.py on the stand-ins from every state that a
-step of the release can leave, times what can be sick then. Start and end are the same: both seats sign on the OLD image, server 1 is on the Mac. The walk knows only the list
+step of the release can leave, times what can be sick then. It begins where both seats sign on the OLD image and server 1 is on the Mac. Most walks
+end there again; some go on to the end of the release instead, and one stops where a server stays deaf. The walk knows only the list
 of HOME below and the rule of the tool: a step that says NEXT wants that one first, then the step again; if that leads back to a step already refused, the word `anyway`.
+What each walk did and where it ended is printed by itself (`== `), and ecs_ways_count.py counts that: no number about these walks is written by hand.
 Who judges is the stand-in (WORLD/watch-away): a key in two places, or something that works taken away while fewer than two others work, is a failure wherever it happens.
 usage: ecs_ways.py Ways.test_x ... ; all of them in parts: test_part.py ecs_ways 1/8"""
 import json, plistlib, signal, subprocess, sys, unittest
@@ -18,6 +20,7 @@ HOME = [("mac-robot", "1", f"robots-{R_OLD[:8]}"), ("mac-robot", "2", f"robots-{
 class Ways(E.Move):
     def setUp(self):
         super().setUp()
+        self.done, self.sicks, self.kills = [], "", []  # the steps that ended well, in their order; the fault; the step that was killed, after which change
         self.maxDiff, E.Web.labels = None, {"1": {"perc.orders.sha": S_OLD, "perc.price.sha": R_OLD}}
         self.parked(R_OLD)
         for job in ("pushfeed2-p1", "pushfeed2-p2", "livetest-orders1", "livetest-orders2", "livetest-servers-watch"):
@@ -34,6 +37,15 @@ class Ways(E.Move):
         self.assertEqual(self.step("feed", "one")[0], 0)
         self.at_home()
         (self.w / "watch-away").write_text("")
+
+    def tearDown(self):
+        try:
+            self.at_home()
+            ends = "home"
+        except AssertionError:
+            new = (["mac", "aws", "aws"], [2, 2, 2]) == self.servers() and all(self.seat(k)["image"] == IMG + NEW for k in "ab")
+            ends = "release" if new else "elsewhere"
+        print("== " + json.dumps({"walk": self._testMethodName, "ends": ends, "steps": self.done, "sick": self.sicks, "killed": self.kills}), flush=True)
 
     files = property(lambda self: self.w / "home/leanmig/lanes/live-test-1225/svc/run")
 
@@ -64,6 +76,7 @@ class Ways(E.Move):
             last = out.strip().splitlines()[-1]
             print(f"  {'  ' * len(above)}{' '.join(x[:24] for x in now)} -> {code} {last[:110] if code else ''}", flush=True)
             if code == 0:
+                self.done.append(" ".join(step[:2]) if step[0] != "robot-image" else f"robot-image {'new' if step[1] == NEW else 'old'}")
                 return
             (self.w / "name-late").unlink(missing_ok=True)  # a name stays away for one step
             self.assertTrue(last.startswith("NEXT: "), out)
@@ -123,13 +136,18 @@ def robot_0(t):
     t.lctl("bootout", "gui/1/com.percolator.pushfeed2-p0")
 
 
+def mute_0(t):
+    """it runs and writes its file, and none of its posts lands. A new start helps"""
+    (t.w / "mute-0").write_text("once")
+
+
 def ended(n):
     """the process is gone and launchd does not bring it back"""
     return lambda t: t.lctl("bootout", f"gui/1/com.percolator.livetest-orders{n}")
 
 
 FAULTS = {"": (), "silent_a": (robots("a"),), "silent_b": (robots("b"),), "silent_ab": (robots("ab"),), "late": (late,), "late_2": (late_2,), "deaf": (deaf,), "deaf_b": (deaf_b_new,), "file_1": (file_of(0),), "file_2": (file_of(1),), "file_3": (file_of(2),),
-          "ended_1": (ended(0),), "ended_2": (ended(1),), "ended_3": (ended(2),), "robot_0": (robot_0,), "wrongfiles": (wrong_files,), "silent_a_wrongfiles": (robots("a"), wrong_files), "silent_ab_wrongfiles": (robots("ab"), wrong_files), "silent_b_file_1": (robots("b"), file_of(0)), "silent_a_deaf": (robots("a"), deaf), "silent_ab_deaf": (robots("ab"), deaf), "deaf_file_1": (deaf, file_of(0)),
+          "ended_1": (ended(0),), "ended_2": (ended(1),), "ended_3": (ended(2),), "robot_0": (robot_0,), "mute_0": (mute_0,), "wrongfiles": (wrong_files,), "silent_a_wrongfiles": (robots("a"), wrong_files), "silent_ab_wrongfiles": (robots("ab"), wrong_files), "silent_b_file_1": (robots("b"), file_of(0)), "silent_a_deaf": (robots("a"), deaf), "silent_ab_deaf": (robots("ab"), deaf), "deaf_file_1": (deaf, file_of(0)),
           "silent_a_deafb": (robots("a"), deaf_b_new)}  # each seat has one that works and one that does not: every step is refused for the other
 
 
@@ -138,12 +156,13 @@ def possible(steps, fault):
     here = {n for n, s in ((0, 3), (1, 5), (2, 4)) if steps >= s} & on_mac  # and runs the new file
     return (("silent" not in fault or steps >= 6) and ("deaf" not in fault or steps >= 7) and (fault != "deaf_b" or steps >= 8) and ("deafb" not in fault or steps >= 8) and (fault != "late" or steps < 8) and fault != "late_2"
             and all(int(x) - 1 in (here if y == "file" else on_mac) for x, y in zip(fault.split("_")[1:], fault.split("_")) if y in ("file", "ended"))
-            and (steps != 9) and (steps < 10 or fault in ("", "silent_a", "silent_ab", "robot_0", "silent_a_wrongfiles")))
+            and (steps != 9) and (steps < 10 or fault in ("", "silent_a", "silent_ab", "robot_0", "mute_0", "silent_a_wrongfiles")))
 
 
 def back_from(steps, fault, names_first=True):
     def f(self):
         self.forward(steps)
+        self.sicks = fault
         for x in FAULTS[fault]:
             x(self)
         print(f"  -- after {steps} steps, sick: {fault or 'nothing'}")
@@ -165,6 +184,7 @@ def step_fails(steps, fault):
     """the fault is there before the step: the step itself ends in it, NEXT is not followed, and the way back begins there"""
     def f(self):
         self.forward(steps - 1)
+        self.sicks = fault
         for x in FAULTS[fault]:
             x(self)
         code, out = self.step(*FORWARD[steps - 1])
@@ -177,18 +197,19 @@ def step_fails(steps, fault):
 for steps, fault in ((3, "file_1"), (4, "file_3"), (5, "file_2"), (4, "late"), (5, "late_2"), (6, "silent_a"), (6, "silent_b"), (7, "deaf"), (8, "deaf_b")):
     setattr(Ways, f"test_step_{steps}_fails_{fault}", step_fails(steps, fault))
 
-def killed(self, step, n):
+def killed(self, where, step, n):
     """the step is killed right after its n-th change (this Mac restarts, a closed window). ECS and launchd go on by themselves"""
     (self.w / "cut").write_text(str(n))
     code, out = self.step(*step, FAKE_CUT="1")
     self.assertEqual(code, -signal.SIGKILL, out)
+    self.kills = [where, " ".join(step[:2]) if step[0] != "robot-image" else "robot-image", n]
     print(f"  -- {' '.join(step)[:24]} killed after change {n}", flush=True)
 
 
 def step_killed(steps, n, again):
     def f(self):
         self.forward(steps - 1)
-        killed(self, FORWARD[steps - 1], n)
+        killed(self, "forward", FORWARD[steps - 1], n)
         if again:  # the same line again, and the rest of the list
             for a in FORWARD[steps - 1:]:
                 self.walk(a)
@@ -204,7 +225,7 @@ def home_killed(i, n):
         self.forward(8)
         for a in HOME[2:i]:
             self.walk(a)
-        killed(self, HOME[i], n)
+        killed(self, "back", HOME[i], n)
         self.home()
     return f
 
@@ -223,6 +244,7 @@ for i in (4, 5, 6, 7, 10, 11):
 def test_a_seat_whose_server_stays_deaf(self):
     """seat b's server hears nobody, with the image of before too: the list ends at its last step, which says that this may stay. Its server is the Mac's then"""
     self.forward(8)
+    self.sicks = "deaf_b_old_image_too"
     (self.w / "deaf").write_text("b")
     for a in HOME[:-1]:
         self.walk(a)
@@ -236,6 +258,7 @@ Ways.test_a_seat_whose_server_stays_deaf = test_a_seat_whose_server_stays_deaf
 def test_forward_past_a_silent_robot(self):
     """robot a of the new image posts nothing at first: the release goes on over the Mac's robot, and the tool names the version that the seat wants beside it"""
     self.forward(5)
+    self.sicks = "silent_a"
     robots("a")(self)
     code, out = self.step(*FORWARD[5])
     self.assertEqual((code, out.strip().splitlines()[-1]), (3, "NEXT: robot-back a"), out)

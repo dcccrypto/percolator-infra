@@ -105,6 +105,21 @@ class Seed(unittest.TestCase):
         (self.root / "aws/devnet/devnet.tfvars").write_text(f'indexer_copy = "{NEW}"\n')
         self.refused("never the current one")
 
+    def test_a_copy_that_the_main_task_has_run_on(self):
+        """sent, indexer-new, then the way back: the name is not used up, and nothing is seeded again"""
+        database(self.filled, [("a", "w"), ("b", "w")], [], 200)
+        self.assertEqual(self.run_seed()[0], 0)
+        db = sqlite3.connect(self.bucket / NEW / "db")
+        db.execute("INSERT INTO trades VALUES ('later', 0, 'M', 'w', 'long', '1', 1.0, 0)")
+        db.commit()
+        self.refused("It is NOT WHOLE")  # no step of this checkout brought it there
+        (self.root / "aws/devnet/.ecs-journal.jsonl").write_text("".join(json.dumps({"step": s, "before": "x"}) + "\n" for s in (["look"], ["indexer-new", "sha256:1", NEW])))
+        self.refused("The main task HAS RUN on it")
+        self.refused(f"indexer-new {NEW} goes on with it")
+        db.execute("DELETE FROM trades WHERE tx_signature IN ('later', 'a')")
+        db.commit()
+        db.close()
+        self.refused("It is NOT WHOLE")
 
     def test_a_name_that_holds_half_a_copy_is_told(self):
         database(self.filled, [("a", "w"), ("b", "w")], [], 200)

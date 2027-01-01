@@ -93,7 +93,7 @@ try:
     w["policy"]["Statement"][0]["Resource"] = [s["valueFrom"] for s in box["secrets"]]
     w["services"]["e"]["desired"] = 0
     (m.w / "ecs.json").write_text(json.dumps(w))
-    m.env |= {"STANDIN_DOCKER": "1", "STANDIN_IMAGES": json.dumps({E.OLD: runs, E.NEW: NEW_IMAGE}), "STANDIN_BUCKET": str(bucket), "STEP_WAIT": "1"}
+    m.env |= {"STANDIN_DOCKER": "1", "STANDIN_IMAGES": json.dumps({E.OLD: runs, E.NEW: NEW_IMAGE}), "STANDIN_BUCKET": str(bucket), "STEP_WAIT": "1", "ECS_LANDS": "60"}
 
     def standin(*a):
         sh(sys.executable, str(ROOT / "aws/scripts/standin_ecs.py"), "aws", "ecs", *a, env=m.env)

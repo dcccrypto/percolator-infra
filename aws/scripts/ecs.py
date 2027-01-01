@@ -213,42 +213,83 @@ def mac_robot(n):
 pids, alive = S.pids, S.alive
 
 
+LANDS = float(os.environ.get("ECS_LANDS", "60"))  # seconds in which a robot of the Mac lands a post: robot 0 has landed one every 10 s since 30 Dec, and once none for over 30 s
+LANDED = {}  # key: its count of landed posts, since when it stands so, when it was last read, and whether it was seen to grow to this
+
+
 def posting(n):
-    """does the robot of key n post, wherever it is? -> (yes, what is seen)"""
+    """does the robot of key n post, wherever it is? Two counts of its landed posts with time between: on AWS the last two lines of its log, on the Mac this look and the ones
+    before it. So a robot of the Mac is never good at the first look: `posts` waits for the next. -> (yes, what is seen)"""
     k = next((s for s, i in SEAT_IDX.items() if i == n), None)
     if k and signs(k, "LIVE", "on"):
         r = aws_robot(k)
         ok = len(r) == 2 and r[1]["mode"] == "live" and r[1]["age"] < 60 and r[1]["landed"] > r[0]["landed"]
         return ok, f"AWS seat {k}: " + (f"{r[-1]['mode']}, {r[-1]['landed']} posts landed, {r[-1]['places']} places" if r else "says nothing of its robot yet")
+    r, now = mac_robot(n), time.time()
+    if not r:
+        return False, "Mac: no health file"
+    count, since, read, grew = LANDED.get(n, (None, now, 0, False))
+    if r["landed"] != count:
+        since, grew = now, count is not None and r["landed"] > count and now - read < LANDS
+    LANDED[n] = (r["landed"], since, now, grew)
+    ok = r["age"] < 40 and r["live"] and grew and now - since < LANDS and bool(pids(label(n)))
+    return ok, f"Mac: {r['landed']} posts landed{'' if ok else f', none more in {now - since:.0f} s'}, last word {r['age']:.0f} s ago, {len(r['held'])} places, {r['sol']:.2f} SOL"
+
+
+def may_yet(n):
+    """after a look that was not good: is it only too early to say? A seat that has just started (fewer than 5 looks at the markets, one a minute), or a robot of the Mac
+    that runs and was not watched for long enough"""
+    k = seat_of(n)
+    if k and signs(k, "LIVE", "on"):
+        r = aws_robot(k)
+        return not r or r[-1]["good"] < 5
     r = mac_robot(n)
-    ok = bool(r) and r["age"] < 40 and r["live"] and r["landed"] > 0 and bool(pids(label(n)))
-    return ok, "Mac: " + (f"{r['landed']} posts landed, last word {r['age']:.0f} s ago, {len(r['held'])} places, {r['sol']:.2f} SOL" if r else "no health file")
+    return bool(r) and r["age"] < 40 and r["live"] and time.time() - LANDED.get(n, (0, time.time()))[1] < LANDS and bool(pids(label(n)))
+
+
+def posts(n):
+    """posting, with the time that a robot of the Mac needs to land one more"""
+    while not (x := posting(n))[0] and not (seat_of(n) and signs(seat_of(n), "LIVE", "on")) and may_yet(n):
+        time.sleep(2 * S.WAIT)
+    return x
+
+
+def all_post(robots):
+    """do these robots post, all asked in one pass? As long as it is only too early to say of one of them, all are asked again. -> (the sick ones and what is seen, was there a wait)"""
+    for left in range(60, -1, -1):
+        seen = {i: posting(i) for i in robots}
+        bad = {i: x for i, (ok, x) in seen.items() if not ok}
+        early = [i for i in bad if may_yet(i)]
+        if not bad or not left or len(early) < len(bad):
+            return {i: x for i, x in bad.items() if i not in early} or bad, left < 60
+        if left == 60 and any(seat_of(i) and signs(seat_of(i), "LIVE", "on") for i in early):
+            say(f"robot {' and '.join(map(str, early))} is only starting ({bad[early[0]]}): waiting, up to 5 minutes")
+        time.sleep(5 * S.WAIT)
 
 
 def settled(n):
-    """as posting, but a robot whose seat has just started (fewer than 5 looks at the markets, one a minute) is waited for: it needs 2 to 4 minutes"""
-    k = seat_of(n)
-    for left in range(60, -1, -1):
-        ok, seen = posting(n)
-        if ok or not (k and signs(k, "LIVE", "on")):
-            break
-        r = aws_robot(k)
-        if r and r[-1]["good"] >= 5 or not left:
-            break
-        if left == 60:
-            say(f"robot {n} is only starting ({seen}): waiting, up to 5 minutes")
-        time.sleep(5 * S.WAIT)
-    return ok, seen
+    """as posting, but one of which it is too early to say is waited for: a seat needs 2 to 4 minutes"""
+    bad, _ = all_post([n])
+    return not bad, bad.get(n, "posts")
 
 
 def others_post(n):
-    for i in range(3):
-        if i != n:
-            ok, seen = settled(i)
-            if not ok:
-                k = seat_of(i)
-                first = f"The Mac's robot can take its place.{next_step('robot-back', k)}" if k and holds(k, "LIVE", "on") else f"It is the Mac's.{next_step('mac-robot', str(i))}"
-                raise Refused(f"robot {i} does not post ({seen}): with robot {n} away there would be one price of three, and no market has a price. {first}")
+    """Refused if one of the others does not post. -> was there a wait"""
+    bad, waited = all_post([i for i in range(3) if i != n])
+    for i, seen in bad.items():
+        k = seat_of(i)
+        first = f"The Mac's robot can take its place.{next_step('robot-back', k)}" if k and holds(k, "LIVE", "on") else f"It is the Mac's.{next_step('mac-robot', str(i))}"
+        raise Refused(f"robot {i} does not post ({seen}): with robot {n} away there would be one price of three, and no market has a price. {first}")
+    return waited
+
+
+def others(n, robot, orders):
+    """Refused if what stays is not enough without the robot, the order server of key n, or both. Whoever had to be waited for: then all are asked again, so that no answer is
+    older than one pass without a wait"""
+    for _ in range(5):
+        if not ((robot and others_post(n)) | (orders and others_trade(n))):
+            return
+    raise Refused("the others come and go: each time all were asked, one of them had to be waited for. Look, then this step again")
 
 
 def works(probe):
@@ -264,12 +305,10 @@ def works(probe):
 def may_go(k, ask=True):
     """seat k is about to start anew. Refused if what works on it would leave fewer than two of its kind. -> did its robot post, did its order server trade"""
     n = SEAT_IDX[k]
-    robot = signs(k, "LIVE", "on") and works(lambda: posting(n))
+    robot = signs(k, "LIVE", "on") and works(lambda: posting(n))  # on AWS, so each look has two counts
     orders = signs(k, "ORDERS", "live") and works(lambda: trades(n))
-    if ask and robot:
-        others_post(n)
-    if ask and orders:
-        others_trade(n)
+    if ask:
+        others(n, robot, orders)
     return robot, orders
 
 
@@ -310,9 +349,9 @@ def mac_again(n):
     k = next((s for s, i in SEAT_IDX.items() if i == n), None)
     if k and holds(k, "LIVE", "on"):
         raise Failed(f"the Mac's robot {n} is NOT started: AWS can sign with its key.{next_step('robot-back', k)}")
-    since = (mac_robot(n) or {}).get("landed")
+    LANDED.pop(n, None)
     S.mac_start(label(n))
-    S.wait_for(f"the Mac's robot {n} posts", lambda: ((r := posting(n))[0] and mac_robot(n)["landed"] != since, r[1]), 3)
+    S.wait_for(f"the Mac's robot {n} posts", lambda: posting(n), 3)
 
 
 def mac_instead(n):
@@ -391,22 +430,23 @@ def mac_robot_step(which, folder=None, ask=True):
     if k and holds(k, "LIVE", "on"):
         robot_file(n, d)
         return say(f"DONE mac-robot {which}: its key is seat {k}'s, so nothing is started. When it comes back to the Mac (robot-back {k}) it starts {d.name}")
-    good = works(lambda: posting(n))
+    good = posts(n)[0]
     if ask and good:
-        others_post(n)
+        others(n, True, False)
     try:
         mac_robot_with(n, d)
     except (Failed, KeyboardInterrupt) as x:
         if good and old and old != d:
             say(f"NOT GOOD: {x or 'interrupted'}\nback to {old.name}")
-            if works(lambda: posting(n)):  # it came up after all
+            if posts(n)[0]:  # it came up after all
                 try:
-                    others_post(n)
+                    others(n, True, False)
                 except Refused as y:
                     raise Failed(f"{x or 'interrupted'}\nIt stays with {d.name}, for it works: {y}")
             mac_robot_with(n, old)
             raise Failed(f"the Mac's robot {which} did not come up with {d.name}; it runs {old.name} again and posts")
-        raise Failed(f"{x}\nThe Mac's robot {which} does not post with {d.name}. Its log: ~/leanmig/svc/lean-devnet2/push/logs/p{n}.log")
+        beside = ", ".join(sorted(x.name for x in d.parent.glob("robots-*") if x != d and head_of(x))) or "none"
+        raise Failed(f"{x}\nThe Mac's robot {which} does not post with {d.name}. Its log: ~/leanmig/svc/lean-devnet2/push/logs/p{n}.log. Another version: mac-robot {which} FOLDER, with one of those beside it: {beside}")
     say(f"DONE mac-robot {which}: it runs {d.name} and posts")
 
 
@@ -515,7 +555,7 @@ def look():
         for r in aws_robot(k)[-1:]:
             say(f"  its robot: {r['mode']}, {r['places']} places, {r['good']} good looks, last {r['lastcheck']}, {r['landed']} posts landed, {r['sol']} SOL")
     for n in range(3):
-        ok, seen = posting(n)
+        ok, seen = posts(n)
         say(f"key {n}: {'posts' if ok else 'DOES NOT POST'}. {seen}")
     for n in range(3):
         ok, seen = trades(n)
@@ -669,8 +709,8 @@ def robot_live(k):
         raise Refused(f"seat {k} is down.{next_step('robot-back', k)}")
     same_robot(k)
     ready(k)
-    others_post(n)
-    orders = may_go(k)[1]  # its order server is away for that time
+    orders = may_go(k, ask=False)[1]  # its order server is away for that time
+    others(n, True, orders)
     arn = changed(td, env={"LIVE": "on"})  # ready before the Mac's robot stops
     remember(k, td["taskDefinitionArn"])
     began = time.time()
@@ -820,26 +860,30 @@ def together(n):
 
 
 def others_trade(n):
-    """by their public names, as everybody finds them: each with a fresh price in half of its markets or more, and each hears the other"""
-    for i in range(3):
-        if i != n:
-            ok, seen = trades(i, by_name=True, share=0.5)
-            if not ok:
-                k = seat_of(i)
-                if k and holds(k, "ORDERS", "live"):
-                    first = "it is on AWS. If it stays so:" + next_step("servers-back", k)
-                elif trades(i, share=0.5)[0]:
-                    first = "on the Mac itself it does, so its name does not lead there." + (next_step("servers-back", k) if k else " Wait, or look at the Mac's tunnel")
-                else:
-                    first = f"it is the Mac's and runs {bundle(i)}." + next_step("mac-server", str(i + 1))
-                raise Refused(f"order server {i + 1} does not trade ({seen}): with server {n + 1} away nothing would be filled; {first}")
-    try:
-        S.wait_for("the two others hear each other", lambda: together(n), 1)  # after a new start they find each other within seconds
-    except Failed as x:
-        away, others = S.signing_on_aws(), [i for i in range(3) if i != n]
-        here = sorted((i for i in others if i not in away), key=lambda i: S.peers_right(i, bool(away)))  # one that looks for them in the wrong place first
-        first = next_step("mac-server", str(here[0] + 1)) if here else next_step("servers-back", seat_of(others[0]))
-        raise Refused(f"{x}. With server {n + 1} away nothing would be filled.{first}")
+    """by their public names, as everybody finds them: each with a fresh price in half of its markets or more, and each hears the other. All of it in one pass; while only
+    the last is missing, all again for a minute: after a new start they find each other within seconds. -> was there a wait"""
+    for left in range(12, -1, -1):
+        for i in range(3):
+            if i != n:
+                ok, seen = trades(i, by_name=True, share=0.5)
+                if not ok:
+                    k = seat_of(i)
+                    if k and holds(k, "ORDERS", "live"):
+                        first = "it is on AWS. If it stays so:" + next_step("servers-back", k)
+                    elif trades(i, share=0.5)[0]:
+                        first = "on the Mac itself it does, so its name does not lead there." + (next_step("servers-back", k) if k else " Wait, or look at the Mac's tunnel")
+                    else:
+                        first = f"it is the Mac's and runs {bundle(i)}." + next_step("mac-server", str(i + 1))
+                    raise Refused(f"order server {i + 1} does not trade ({seen}): with server {n + 1} away nothing would be filled; {first}")
+        ok, seen = together(n)
+        if ok:
+            return left < 12
+        if left:
+            time.sleep(5 * S.WAIT)
+    away, rest = S.signing_on_aws(), [i for i in range(3) if i != n]
+    here = sorted((i for i in rest if i not in away), key=lambda i: S.peers_right(i, bool(away)))  # one that looks for them in the wrong place first
+    first = next_step("mac-server", str(here[0] + 1)) if here else next_step("servers-back", seat_of(rest[0]))
+    raise Refused(f"the two others do not hear each other: after a minute {seen}. With server {n + 1} away nothing would be filled.{first}")
 
 
 def mac_servers(moved):
@@ -848,7 +892,7 @@ def mac_servers(moved):
         had, there = max(1, markets_of(i)), S.answers(i)
         if there and not S.peers_right(i, bool(moved)) and trades(i)[0]:
             try:
-                others_trade(i)
+                others(i, False, True)
             except Refused as x:
                 raise Failed(f"the Mac's order server {i + 1} has to start anew and is left alone: {x}")
         try:
@@ -883,8 +927,7 @@ def servers_live(k):
         raise Refused(f"{'the seat ' + k + ' is down' if service(k)['desiredCount'] != 1 else f'order server {n + 1} does not run on the Mac'}: it is brought back first.{next_step('servers-back', k)}")
     same_servers(k)
     server_ready(k)
-    others_trade(n)
-    others_post(n)  # the seat starts anew: its robot is away for that time
+    others(n, True, True)  # the seat starts anew: its robot is away for that time
     if not works(lambda: settled(n)):
         raise Refused(f"robot {n} itself does not post.{next_step('robot-back', k)}")
     moved = {n} | S.signing_on_aws()
@@ -899,9 +942,7 @@ def servers_live(k):
     began = time.time()
     try:
         mac_servers(moved)  # these find server n + 1 by its public name from now on. It takes a minute, or some: so all is asked again
-        still(k)
-        if works(lambda: trades(n)):
-            others_trade(n)
+        others(n, True, works(lambda: trades(n)))
     except (Refused, Failed, KeyboardInterrupt) as x:  # nothing to go back from
         raise Failed(f"order server {n + 1} was not touched and goes on: {x or 'interrupted'}")
     try:
@@ -985,7 +1026,7 @@ def mac_server(which, name=None, ask=True):
         return say(f"DONE mac-server {which}: its key is seat {k}'s, so nothing is started. When it comes back to the Mac (servers-back {k}) it takes {name}")
     good = works(lambda: trades(n))
     if ask and good:
-        others_trade(n)
+        others(n, False, True)
     had = max([markets_of(i) for i in range(3)] + [1])
     try:
         mac_server_with(n, name, had)
@@ -994,7 +1035,7 @@ def mac_server(which, name=None, ask=True):
             say(f"NOT GOOD: {x or 'interrupted'}\nback to {old}")
             if works(lambda: trades(n)):  # it came up after all
                 try:
-                    others_trade(n)
+                    others(n, False, True)
                 except Refused as y:
                     raise Failed(f"{x or 'interrupted'}\nIt stays with {name}, for it works: {y}")
             mac_server_with(n, old, had)
@@ -1232,8 +1273,10 @@ def indexer_back():
     td, old, new = main_task(), definition(rows[-1]["before"]), rows[-1]["step"][1:3]
     pair = lambda x: [x["containerDefinitions"][0]["image"].removeprefix(S.IMAGE), copy_of(x)[1]]
     if pair(td) != new:
+        other = next((p for x in reversed(rows) if (p := pair(definition(x["before"])))[1] != pair(td)[1]), None)  # there by an earlier step: two images with one copy
         raise Refused(f"the last indexer-new of this checkout brought {' with '.join(new)}, and the main task is not on that pair but on {' with '.join(pair(td))}"
                       + (", the one of before that step. If a step was cut off just now, ECS may still change that: look again in 5 minutes" if pair(td) == pair(old) else "")
+                      + (f". It reads {pair(td)[1]} still, which an earlier step brought. To the image and copy of before that one: {sys.argv[0]} indexer-new {' '.join(other)}" if other and pair(td) == pair(old) else "")
                       + f". Look: {sys.argv[0]} look. To go to an older pair: RUNBOOK-ecs.md, \"Another indexer\"")
     image, copy = pair(old)
     main_deploy(td, [], image=S.IMAGE + image, env={"LITESTREAM_GZ_B64": with_copy(td, copy)})
@@ -1299,7 +1342,7 @@ def main(argv):
         elif name == "robot-check":
             same_robot(args[0])
             r = ready(args[0])
-            others_post(SEAT_IDX[args[0]])
+            others(SEAT_IDX[args[0]], True, False)
             say(f"GOOD: seat {args[0]}'s robot may take over: {len(r['held'])} places as on the Mac, {r['good']} good looks, the two others post")
         elif name == "feed":
             feed(args[0] if args else "")

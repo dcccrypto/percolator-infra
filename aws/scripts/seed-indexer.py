@@ -75,6 +75,11 @@ def carry(new, old):
     return new.execute("SELECT count(*) FROM candles_1m").fetchone()[0] - before
 
 
+def has_run(journal, name):
+    """did this checkout bring the main task on that copy once?"""
+    return any(r["step"][:1] == ["indexer-new"] and r["step"][2:3] == [name] for r in map(json.loads, journal.read_text().splitlines() if journal.exists() else []))
+
+
 def there(f, name, record):
     """what an earlier run left under the name: may the step go on with it? Only if it is sound, and every table has as many rows as that run sent"""
     db = sqlite3.connect(f)
@@ -85,6 +90,9 @@ def there(f, name, record):
         if not record.exists():
             raise ValueError("this checkout has no record of having sent it")
         want = json.loads(record.read_text())["sent"]
+        trades = lambda x: x["rows"].get("trades") or 0
+        if got != want and has_run(record.parent / ".ecs-journal.jsonl", name) and got["meta"] == want["meta"] and trades(got) >= trades(want):
+            return f"The main task HAS RUN on it: this checkout's journal has an indexer-new with {name}, and it holds {trades(got)} trades, {trades(want)} were sent. Nothing to seed: indexer-new {name} goes on with it"
         if got != want:
             raise ValueError(f"it holds {got['rows'].get('trades')} trades, {want['rows'].get('trades')} were sent, or another table differs; in order only if the main task has run on it since: ecs.py look")
         last = db.execute("SELECT max(t) FROM candles_1m").fetchone()[0]

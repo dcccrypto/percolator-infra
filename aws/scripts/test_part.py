@@ -30,5 +30,5 @@ bad = 0
 with concurrent.futures.ThreadPoolExecutor(4) as pool:
     for name, good, took, text in pool.map(one, mine):
         bad += not good
-        print(f"{'ok ' if good else 'BAD'} {name} {took:.0f} s" + ("" if good else "\n" + text), flush=True)
+        print(f"{'ok ' if good else 'BAD'} {name} {took:.0f} s" + ("".join("\n" + x for x in text.splitlines() if x.startswith("== ")) if good else "\n" + text), flush=True)
 sys.exit(bad > 0)
