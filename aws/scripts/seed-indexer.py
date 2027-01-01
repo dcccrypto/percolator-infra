@@ -81,7 +81,7 @@ def has_run(journal, name):
 
 
 def there(f, name, record):
-    """what an earlier run left under the name: may the step go on with it? Only if it is sound, and every table has as many rows as that run sent"""
+    """what an earlier run left under the name: may the step go on with it? Only if it is sound, and every table has as many rows as that run sent, or more trades and price minutes since an indexer-new of this checkout"""
     db = sqlite3.connect(f)
     try:
         if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -95,13 +95,13 @@ def there(f, name, record):
         trades = lambda x: x["rows"].get("trades") or 0
         grown = all((got["rows"].get(t) or 0) >= (want["rows"].get(t) or 0) for t in ("trades", "candles_1m"))  # the indexer adds to these two
         if got != want and has_run(record.parent / ".ecs-journal.jsonl", name) and got["meta"] == want["meta"] and grown:
-            return f"The main task HAS RUN on it: this checkout's journal has an indexer-new with {name}, and it holds {trades(got)} trades, {trades(want)} were sent. Nothing to seed: indexer-new {name} goes on with it. But its prices end at {until}: the charts will lack every minute from then to the new start"
+            return f"The main task HAS RUN on it: this checkout's journal has an indexer-new with {name}, and it holds {trades(got)} trades, {trades(want)} were sent. Nothing to seed. If the main task is on it now (ecs.py look), nothing is left to do. Else indexer-new {name} goes on with it, but its prices end at {until}: the charts will lack every minute from then to the new start"
         if got != want:
             raise ValueError(f"it holds {got['rows'].get('trades')} trades, {want['rows'].get('trades')} were sent, or another table differs; in order only if the main task has run on it since: ecs.py look")
         record.write_text(json.dumps({"sent": want, "refused": None, "whole": True}))
         return f"It is WHOLE: {got['rows']['trades']} trades, every table with as many rows as were sent, prices to {until}. An earlier run of this script had done its work: go on with indexer-new {name}"
     except (sqlite3.Error, ValueError) as x:
-        return f"It is NOT WHOLE, or not known to be ({x}): do not run indexer-new; that name is used up"
+        return f"It is NOT WHOLE, or not known to be ({x}): do not run indexer-new with it. If another checkout sent it, only that one can say more; else take another name"
     finally:
         db.close()
 
@@ -124,7 +124,7 @@ def seed(root, name, filled):
         try:
             taken = restore(f"{base}/{name}", tmp / "there.sqlite")
         except Refused as x:
-            raise Refused(f"what {name} holds can not be read back: {x}\nIf that was no lost connection: do not run indexer-new; that name is used up")
+            raise Refused(f"what {name} holds can not be read back: {x}\nDo not run indexer-new with it. A lost connection, an ended login or a full disk: put that right, then this again. Anything else: take another name")
         if taken:
             raise Refused(f"{name} already holds a copy; a copy is never written over. {there(tmp / 'there.sqlite', name, record)}")
         if not restore(f"{base}/{current}", tmp / "old.sqlite"):

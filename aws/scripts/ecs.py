@@ -18,7 +18,7 @@ which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). 
   ecs.py indexer-new sha256:.. lean-<8 hex>.sqlite   the main task to an image with ANOTHER indexer and to its own, already filled copy of the
                                 database (seed-indexer.py), both in one step. The copy in use is not touched
   ecs.py indexer-back           undoes the last indexer-new of this checkout: the image and the copy of before it, both. Only while the main task runs what that step
-                                brought; else nothing is changed (exit 2), and the text says where the task is and what leads on
+                                brought; else nothing is changed (exit 2; 3 if it is back already and not seen to work), and the text says what leads on
   ecs.py helper-allow           the main task's start role may read the parameter helper-keypair (one line more in its one policy, nothing else)
   ecs.py helper-on PUBKEY       a helper beside the Mac's, DRY, with its own new key (parameter helper-keypair)
   ecs.py helper-live            that helper signs
@@ -740,7 +740,7 @@ def main_works(arn, need, expect):
 def main_deploy(td, need, **what):
     was = td["taskDefinitionArn"]
     expect = {"image": what.get("image") or td["containerDefinitions"][0]["image"], "env": {n: v for n, v in (what.get("env") or {}).items() if v is not None}}
-    arn = changed(td, first=lambda: remember("main", was), **what)  # the journal has the step before anything is changed: indexer-back goes by its last row
+    arn = changed(td, first=lambda: remember("main", was), **what)  # the journal has the step before anything is changed: indexer-back goes by its last indexer-new row
     if arn == was:
         try:
             main_works(arn, need, expect)  # a step that was cut off may have asked for it only now
@@ -875,7 +875,7 @@ def indexer_new(digest, copy):
     if (td["containerDefinitions"][0]["image"], now) == (S.IMAGE + digest, copy):
         main_deploy(td, [])
         mine = [r["step"][1:3] for r in indexer_steps()][-1:] == [[digest, copy]]
-        return say(f"DONE indexer-new: {copy}, and it was so already. Way back: " + (f"{sys.argv[0]} indexer-back" if mine else f"this checkout's last indexer-new was another one: {ELSEWHERE}"))
+        return say(f"DONE indexer-new: {copy}, and it was so already. Way back: " + (f"{sys.argv[0]} indexer-back" if mine else f"this checkout's journal does not end with it: {ELSEWHERE}"))
     S.seeded(copy)  # on an empty name the indexer would start with no history
     main_deploy(td, [], image=S.IMAGE + digest, env={**new_hashes(td), "LITESTREAM_GZ_B64": with_copy(td, copy)})
     say(f"DONE indexer-new: {copy}; {now} stays as it was. Way back: {sys.argv[0]} indexer-back. Now devnet.tfvars by a pull request: image and indexer_copy")
@@ -915,7 +915,7 @@ def indexer_back():
             elif now[1] == was[1]:
                 on = "It reads the copy of before that step already, with another image: there is nothing to undo"
             else:
-                on = f"Another checkout did a step since: {ELSEWHERE}"
+                on = f"Something else changed it since (another checkout, or by hand): {ELSEWHERE}"
             on += ". If a step was cut off just now, ECS may still change that: look again in 5 minutes"
         raise Refused(f"the last indexer-new of this checkout was to {' with '.join(new)}, and the main task runs {' with '.join(now)}. {on}. Look: {sys.argv[0]} look")
     image, copy = was
