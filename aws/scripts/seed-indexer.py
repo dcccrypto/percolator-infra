@@ -5,7 +5,7 @@
 
 FILLED.sqlite: a file that the new indexer made and has read full (its /ready said ready). It is only read; it may be the one in use.
 The current copy is only read too. Prices are not on the chain, so the price history comes from the current copy.
-Refused: a name that already holds a copy, a filled file that lacks a trade of the current copy, another stack.
+Refused: a name that already holds a copy, a name whose upload came back wrong once (for good: take another name), a filled file that lacks a trade of the current copy, another stack.
 Needs litestream 0.5.21 (SEED_LITESTREAM=path). Run it from the checkout that applies, just before the step.
 """
 import json, os, pathlib, re, shlex, sqlite3, subprocess, sys, tempfile, time
@@ -59,7 +59,7 @@ def inside(db):
 
 
 def sent(root, name):
-    """the file in which this checkout keeps what it sent under that name (git does not see it)"""
+    """the file in which this checkout keeps what it sent under that name, and that what came back was refused (git does not see it)"""
     return root / f"aws/devnet/.step-seed-{name}.json"
 
 
@@ -75,8 +75,13 @@ def carry(new, old):
     return new.execute("SELECT count(*) FROM candles_1m").fetchone()[0] - before
 
 
+def has_run(journal, name):
+    """did this checkout bring the main task on that copy once?"""
+    return any(r["step"][:1] == ["indexer-new"] and r["step"][2:3] == [name] for r in map(json.loads, journal.read_text().splitlines() if journal.exists() else []))
+
+
 def there(f, name, record):
-    """what an earlier run left under the name: may the step go on with it? Only if it is, row for row, what that run sent"""
+    """what an earlier run left under the name: may the step go on with it? Only if it is sound, and every table has as many rows as that run sent"""
     db = sqlite3.connect(f)
     try:
         if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
@@ -84,13 +89,18 @@ def there(f, name, record):
         got = inside(db)
         if not record.exists():
             raise ValueError("this checkout has no record of having sent it")
-        want = json.loads(record.read_text())
+        want = json.loads(record.read_text())["sent"]
+        last = db.execute("SELECT max(t) FROM candles_1m").fetchone()[0]
+        until = time.strftime('%d %b %H:%MZ', time.gmtime((last or 0) / 1000))
+        trades = lambda x: x["rows"].get("trades") or 0
+        grown = all((got["rows"].get(t) or 0) >= (want["rows"].get(t) or 0) for t in ("trades", "candles_1m"))  # the indexer adds to these two
+        if got != want and has_run(record.parent / ".ecs-journal.jsonl", name) and got["meta"] == want["meta"] and grown:
+            return f"The main task HAS RUN on it: this checkout's journal has an indexer-new with {name}, and it holds {trades(got)} trades, {trades(want)} were sent. Nothing to seed: indexer-new {name} goes on with it. But its prices end at {until}: the charts will lack every minute from then to the new start"
         if got != want:
             raise ValueError(f"it holds {got['rows'].get('trades')} trades, {want['rows'].get('trades')} were sent, or another table differs; in order only if the main task has run on it since: ecs.py look")
-        last = db.execute("SELECT max(t) FROM candles_1m").fetchone()[0]
-        return f"It is WHOLE: {got['rows']['trades']} trades, as they were sent, prices to {time.strftime('%d %b %H:%MZ', time.gmtime((last or 0) / 1000))}. The last run of this script was cut off after its work: go on with indexer-new {name}"
+        return f"It is WHOLE: {got['rows']['trades']} trades, every table with as many rows as were sent, prices to {until}. An earlier run of this script had done its work: go on with indexer-new {name}"
     except (sqlite3.Error, ValueError) as x:
-        return f"It is NOT WHOLE, or not known to be ({x}): do not run indexer-new; that name has to be emptied by hand first"
+        return f"It is NOT WHOLE, or not known to be ({x}): do not run indexer-new; that name is used up"
     finally:
         db.close()
 
@@ -103,15 +113,19 @@ def seed(root, name, filled):
         raise Refused(f"{filled}: no such file")
     if litestream("version").strip() != VERSION:
         raise Refused(f"litestream {VERSION} is needed")
+    record = sent(root, name)
+    before = json.loads(record.read_text())["refused"] if record.exists() else None
+    if before:
+        raise Refused(f"{name} was refused at {before}. It stays refused: do not run indexer-new with it, take another name")
     base = bucket_url()
     with tempfile.TemporaryDirectory(prefix="seed-indexer.") as tmp:
         tmp = pathlib.Path(tmp)
         try:
             taken = restore(f"{base}/{name}", tmp / "there.sqlite")
         except Refused as x:
-            raise Refused(f"what {name} holds can not be read back: {x}\nIf that was no lost connection: do not run indexer-new; that name has to be emptied by hand first")
+            raise Refused(f"what {name} holds can not be read back: {x}\nIf that was no lost connection: do not run indexer-new; that name is used up")
         if taken:
-            raise Refused(f"{name} already holds a copy; a copy is never written over. {there(tmp / 'there.sqlite', name, sent(root, name))}")
+            raise Refused(f"{name} already holds a copy; a copy is never written over. {there(tmp / 'there.sqlite', name, record)}")
         if not restore(f"{base}/{current}", tmp / "old.sqlite"):
             raise Refused(f"no current copy at {current}")
         src = sqlite3.connect(filled.resolve().as_uri() + "?mode=ro", uri=True)
@@ -143,15 +157,20 @@ def seed(root, name, filled):
         new.execute("DETACH old")
         want = inside(new)
         new.close()
-        sent(root, name).write_text(json.dumps(want))  # before the first byte goes up: a run that is cut off leaves the record
+        keep = lambda refused: record.write_text(json.dumps({"sent": want, "refused": refused}))
+
+        def bad(why):
+            keep(f"{time.strftime('%d %b %H:%MZ', time.gmtime())}: {why}")
+            raise Refused(f"{why}: do not run the step. {name} stays refused from now on")
+        keep(None)  # before the first byte goes up: a run that is cut off leaves the record
         litestream("replicate", "-once", str(tmp / "new.sqlite"), f"{base}/{name}")
         if not restore(f"{base}/{name}", tmp / "back.sqlite"):
-            raise Refused(f"uploaded, but nothing can be restored from {name}: do not run the step")
+            bad(f"uploaded, but nothing can be restored from {name}")
         back = sqlite3.connect(tmp / "back.sqlite")
         got = inside(back)
         back.close()
         if got != want:
-            raise Refused(f"what comes back from {name} differs ({got} for {want}): do not run the step")
+            bad(f"what comes back from {name} differs ({got} for {want})")
     step.say(f"SEEDED {name}: trades {want['rows']['trades']} (current copy {had}, all there, {changed} read differently), {candles} minutes of prices carried over")
     step.say(f"next, at once: aws/scripts/step.py indexer-new sha256:<image> {name}")
 

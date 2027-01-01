@@ -105,6 +105,29 @@ class Seed(unittest.TestCase):
         (self.root / "aws/devnet/devnet.tfvars").write_text(f'indexer_copy = "{NEW}"\n')
         self.refused("never the current one")
 
+    def test_a_copy_that_the_main_task_has_run_on(self):
+        """sent, indexer-new, then the way back: the name is not used up, and nothing is seeded again"""
+        database(self.filled, [("a", "w"), ("b", "w")], [], 200)
+        self.assertEqual(self.run_seed()[0], 0)
+        db = sqlite3.connect(self.bucket / NEW / "db")
+        db.execute("INSERT INTO trades VALUES ('later', 0, 'M', 'w', 'long', '1', 1.0, 0)")
+        db.commit()
+        self.refused("It is NOT WHOLE")  # no step of this checkout brought it there
+        (self.root / "aws/devnet/.ecs-journal.jsonl").write_text("".join(json.dumps({"step": s, "before": "x"}) + "\n" for s in (["look"], ["indexer-new", "sha256:1", NEW])))
+        self.refused("The main task HAS RUN on it")
+        self.refused(f"indexer-new {NEW} goes on with it")
+        self.refused("its prices end at 01 Jan 00:00Z")  # who goes on with it is told from when on the charts have a gap
+        prices = db.execute("SELECT * FROM candles_1m").fetchall()
+        db.execute("DELETE FROM candles_1m WHERE t > 1")  # prices are only ever added: fewer than were sent is another file
+        db.commit()
+        self.refused("It is NOT WHOLE")
+        db.executemany("INSERT OR IGNORE INTO candles_1m VALUES (?, ?, ?)", prices)
+        db.commit()
+        self.refused("The main task HAS RUN on it")
+        db.execute("DELETE FROM trades WHERE tx_signature IN ('later', 'a')")
+        db.commit()
+        db.close()
+        self.refused("It is NOT WHOLE")
 
     def test_a_name_that_holds_half_a_copy_is_told(self):
         database(self.filled, [("a", "w"), ("b", "w")], [], 200)
@@ -126,8 +149,13 @@ class Seed(unittest.TestCase):
         f.write_text(FAKE + "    s = sqlite3.connect(pathlib.Path(a[-1]) / 'db'); s.execute(\"DELETE FROM trades WHERE tx_signature IN ('b','c')\"); s.commit()\n")
         self.refused("do not run the step")
         f.write_text(FAKE)
-        self.refused("It is NOT WHOLE")
-        self.assertNotIn("It is WHOLE", self.run_seed()[1])
+        for _ in range(2):
+            self.refused("It stays refused")
+            self.assertNotIn("WHOLE", self.run_seed()[1])
+        shutil.rmtree(self.bucket / NEW)  # also when somebody empties the name
+        self.refused("It stays refused")
+        self.assertFalse((self.bucket / NEW).exists())
+        self.assertEqual(self.run_seed("lean-4567abcd.sqlite")[0], 0, "another name is free")
 
     def test_a_copy_that_this_script_did_not_send_is_never_called_whole(self):
         database(self.filled, [("a", "w"), ("b", "w")], [], 200)
@@ -135,6 +163,14 @@ class Seed(unittest.TestCase):
             shutil.rmtree(self.bucket / NEW, ignore_errors=True)
             database(self.bucket / NEW / "db", [("a", "w"), ("b", "w")], [], 200, meta)
             self.refused("It is NOT WHOLE")
+
+    def test_an_upload_of_which_nothing_comes_back_stays_refused(self):
+        database(self.filled, [("a", "w"), ("b", "w")], [], 200)
+        f = self.tmp / "ls.py"
+        f.write_text(FAKE.replace("put(a[-2], pathlib.Path(a[-1]) / 'db')".replace("'", '"'), "pass"))
+        self.refused("nothing can be restored")
+        f.write_text(FAKE)
+        self.refused("It stays refused")
 
     def test_a_copy_cut_off_before_it_was_read_back(self):
         """the upload was whole, the run was cut before its last look: the next run finds it whole"""

@@ -17,7 +17,8 @@ which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). 
                                 robot-image and main-image take along the program hashes of this checkout's address files
   ecs.py indexer-new sha256:.. lean-<8 hex>.sqlite   the main task to an image with ANOTHER indexer and to its own, already filled copy of the
                                 database (seed-indexer.py), both in one step. The copy in use is not touched
-  ecs.py indexer-back           the image and the copy of before the LAST indexer-new of this checkout, both again; typed twice it stays there
+  ecs.py indexer-back           undoes the last indexer-new of this checkout: the image and the copy of before it, both. Only while the main task runs what that step
+                                brought; else nothing is changed (exit 2), and the text says where the task is and what leads on
   ecs.py helper-allow           the main task's start role may read the parameter helper-keypair (one line more in its one policy, nothing else)
   ecs.py helper-on PUBKEY       a helper beside the Mac's, DRY, with its own new key (parameter helper-keypair)
   ecs.py helper-live            that helper signs
@@ -723,6 +724,13 @@ def main_task():
     return definition(s["taskDefinition"])
 
 
+UNREAD = (ValueError, KeyError)  # AWS answered, and the answer was cut or holds something else
+
+
+def told(e):
+    return f"an answer that can not be read ({type(e).__name__}: {e})" if isinstance(e, UNREAD) else str(e)
+
+
 def main_works(arn, need, expect):
     """the looks behind each DONE of a main-task step, the same ones for a step that is typed again: ECS calls the task good, and its log says what `need` asks for"""
     settles(None, arn, 1)
@@ -736,19 +744,19 @@ def main_deploy(td, need, **what):
     if arn == was:
         try:
             main_works(arn, need, expect)  # a step that was cut off may have asked for it only now
-        except Failed as e:
-            raise Failed(f"{e}\nThe main task had these settings already and nothing was changed now, but it is not seen to work with them. `look` says what it runs; then this step again, or its way back")
+        except (Failed, *UNREAD) as e:
+            raise Failed(f"{told(e)}\nThe main task had these settings already and nothing was changed now, but it is not seen to work with them. `look` says what it runs; then this step again, or its way back")
         return say("the main task is so already")
     try:
         deploy(None, arn, 1)
         main_works(arn, need, expect)
-    except (Failed, Refused) as e:
-        say(f"NOT GOOD: {e}\nback to {short(td['taskDefinitionArn'])}")
+    except (Failed, Refused, *UNREAD) as e:
+        say(f"NOT GOOD: {told(e)}\nback to {short(td['taskDefinitionArn'])}")
         try:
             deploy(None, td["taskDefinitionArn"], 1)
             S.check(None, S.INDEXER_UP, {})
-        except Failed as y:
-            raise Failed(f"{y}\nThe main task was to go back to {short(td['taskDefinitionArn'])}, and whether it did is not known. `look` says what it runs; then this step again, or its way back")
+        except (Failed, *UNREAD) as y:
+            raise Failed(f"{told(y)}\nThe main task was to go back to {short(td['taskDefinitionArn'])}, and whether it did is not known. `look` says what it runs; then this step again, or its way back")
         raise Failed("the main task runs as before again")
 
 
@@ -873,24 +881,29 @@ def indexer_new(digest, copy):
 
 
 def indexer_back():
-    """to the pair of before the LAST indexer-new of this checkout, also when that one failed or was cut off, and the same pair however often it is typed.
-    Only the image and the copy's name go back: what was set since stays"""
+    """undoes the last indexer-new of this checkout, and only that: when the main task runs exactly the image and the copy that this step brought, it goes to the image
+    and the copy of before it. In every other state nothing is changed. What was set since (a helper, a key) stays"""
     f = ROOT / "aws/devnet/.ecs-journal.jsonl"
     rows = [r for r in map(json.loads, f.read_text().splitlines() if f.exists() else []) if r["step"][:1] == ["indexer-new"]]
     if not rows:
         raise Refused("this checkout has no record of an indexer-new")
-    td = main_task()
-    now, last = copy_of(td)[1], rows[-1]["step"][2]
-    # a later step that only put another image on the same copy is undone with the one that brought the copy
-    before = next((b for r in reversed(rows) if r["step"][2] == last and copy_of(b := definition(r["before"]))[1] != last), None)
-    then = before and copy_of(before)[1]
-    if now not in (last, then) or not before:
-        raise Refused(f"the main task is on {now}, and this checkout's last indexer-new was to {last}" + (f" from {then}" if before else ", with no record of the copy before it") + ": another checkout did a step too. indexer-back there, or by hand: RUNBOOK-ecs.md")
-    if now == then:
-        main_deploy(td, [])
-        return say(f"DONE indexer-back: the main task is on {then}, the copy of before the last indexer-new (to {last}): it is back already")
-    main_deploy(td, [], image=before["containerDefinitions"][0]["image"], env={"LITESTREAM_GZ_B64": with_copy(td, then)})
-    say(f"DONE indexer-back: {then}, with the image of before. It reads on from where it stopped. Now devnet.tfvars by a pull request: image and indexer_copy")
+    td, old, new = main_task(), definition(rows[-1]["before"]), rows[-1]["step"][1:3]
+    pair = lambda x: [x["containerDefinitions"][0]["image"].removeprefix(S.IMAGE), copy_of(x)[1]]
+    now, was = pair(td), pair(old)
+    if now != new:
+        before = next((p for x in reversed(rows) if (p := pair(definition(x["before"])))[1] != now[1]), None)  # what ran before the copy in use came
+        lead = f"{sys.argv[0]} indexer-new {' '.join(before)}" if before else 'RUNBOOK-ecs.md, "Another indexer"'
+        if now[1] == new[1]:  # two images with one copy
+            on = f"It reads the copy that this step named, with another image. To the image and copy of before that copy came, and with them the savers of then: {lead}"
+        elif now[1] == was[1]:
+            on = "It is back already: it reads the copy of before that step." + (f". Only if one release further back is wanted: {lead}" if before else "")
+        else:
+            on = 'Another checkout did a step since: indexer-back there, or RUNBOOK-ecs.md, "Another indexer"'
+        raise Refused(f"the last indexer-new of this checkout was to {' with '.join(new)}, and the main task runs {' with '.join(now)}. {on}. If a step was cut off just now, ECS may still change that: look again in 5 minutes. Look: {sys.argv[0]} look")
+    image, copy = was
+    main_deploy(td, [], image=S.IMAGE + image, env={"LITESTREAM_GZ_B64": with_copy(td, copy)})
+    say(f"DONE indexer-back: {image} with {copy}, as before the last indexer-new" + (" (the copy is the same: that step had brought only another image)" if copy == new[1] else ". It reads on from where it stopped")
+        + ". Now devnet.tfvars by a pull request: image and indexer_copy")
 
 
 def stop():
@@ -990,6 +1003,9 @@ def main(argv):
         return 2
     except Failed as e:
         say(f"FAILED: {e}\nHow it stands: {sys.argv[0]} look")
+        return 3
+    except UNREAD as e:
+        say(f"FAILED: {told(e)}\nWhat was asked for just before may have been done. How it stands: {sys.argv[0]} look")
         return 3
 
 
