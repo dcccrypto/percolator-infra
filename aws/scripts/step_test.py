@@ -502,6 +502,7 @@ class Steps(unittest.TestCase):
         code, out = self.step("back")  # the stop goes through; the seat, whose price setting stays on, is not put up again
         self.assertEqual((code, self.state()["a"]["run"], self.state()["a"]["env"]["ORDERS"]), (3, False, "dry"), out)
         self.assertIn("the Mac's com.percolator.pushfeed2-p1 is loaded", out)
+        self.assertIn("it was not put up", out)
         self.robot_out(1)
         code, out = self.step("back")
         self.assertEqual((code, self.state()["a"]["run"], self.state()["a"]["env"]["ORDERS"]), (0, True, "dry"), out)
@@ -509,12 +510,36 @@ class Steps(unittest.TestCase):
     def test_a_refused_way_back_of_an_image_goes_through_once_the_robot_is_out(self):
         self.assertEqual(self.step("price-live", "a")[0], 0)
         self.assertEqual(self.step("seats-image", NEW)[0], 0)
+        applied = self.tf()
         self.robot_in(1)
         code, out = self.step("back")
-        self.assertEqual((code, self.state()["a"]["image"]), (2, IMG + NEW), out)
+        self.assertEqual((code, self.state()["a"]["image"], self.tf()), (2, IMG + NEW, applied), out)
+        self.assertEqual(self.step("keeper-live")[0], 0, "another step is not in the way of a refused one")
+        self.assertEqual(self.step("back")[0], 0)
         self.robot_out(1)
         code, out = self.step("back")
         self.assertEqual((code, self.state()["a"]["image"]), (0, IMG + OLD), out)
+
+    def test_a_seat_that_fills_orders_is_asked_about_the_order_server_too(self):
+        self.assertEqual(self.step("orders-live", "a")[0], 0)
+        with open(str(self.world) + ".mac", "a") as f:
+            f.write("bootstrap gui/1 /x/com.percolator.livetest-orders1.plist\n")
+        before, n = self.tf(), len(self.applies())
+        code, out = self.step("seats-image", NEW)
+        self.assertEqual((code, len(self.applies()), self.tf()), (2, n, before), out)
+        self.assertIn("the Mac's com.percolator.livetest-orders1 is loaded", out)
+
+    def test_a_refused_order_step_has_moved_no_server_of_the_mac(self):
+        self.assertEqual(self.step("price-live", "a")[0], 0)
+        self.robot_in(1)
+        had = self.mac()
+        self.refused_by_the_look(("orders-live", "a"), 1, 1)
+        self.assertEqual([x for x in self.mac()[len(had):] if not x.startswith("ecs:")], [])
+
+    def test_without_launchctl_a_seat_step_is_refused_and_writes_nothing(self):
+        code, out = self.step("price-live", "a", STEP_LAUNCHCTL=str(self.tmp / "none"))
+        self.assertEqual((code, self.applies(), self.tf()), (2, [], TFVARS), out)
+        self.assertIn("cannot ask launchctl", out)
 
     def test_a_failed_check_says_so_and_back_undoes(self):
         code, out = self.step("price-live", "b", FAKE_NO_LAND="1")
