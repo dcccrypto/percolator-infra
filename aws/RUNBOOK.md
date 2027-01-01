@@ -94,7 +94,7 @@ The name is `lean-<first 8 of the indexer head>.sqlite`. Never write to, or dele
    Prices of the minutes between step 3 and the restart are not in the new copy.
 5. Look: `/ready`, and as many trades as before or more.
 
-**Way back: `step.py back`** (image and copy together; the old copy is as of the switch and is read on from the chain). After step 4, `keeper-image`
+**Way back: `step.py back`; after `ecs.py indexer-new`: `ecs.py indexer-back`** (image and copy together; the old copy is as of the switch and is read on from the chain). After step 4, `keeper-image`
 is refused: an older indexer would write into the new file.
 `indexer-new` reads the image's labels and refuses one whose indexer is not the head in the name. Another image with the same indexer: `indexer-new` with the same name.
 After a `back`, the same step with the same name works again (no new seed): that copy is read on from where it stopped, without the prices in between.

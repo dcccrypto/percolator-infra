@@ -142,6 +142,29 @@ class Seed(unittest.TestCase):
         f.write_bytes(whole[:len(whole) // 2])
         self.refused("can not be read back")
 
+    def test_a_run_that_does_not_find_the_copy_whole_takes_the_word_back(self):
+        """indexer-new goes by the record: what the last run said of the copy is what stands in it, good or not"""
+        database(self.filled, [("a", "w"), ("b", "w")], [], 200)
+        whole = lambda: json.loads((self.root / f"aws/devnet/.step-seed-{NEW}.json").read_text())["whole"]
+        self.assertEqual((self.run_seed()[0], whole()), (0, True))
+        f = self.bucket / NEW / "db"
+        sound = f.read_bytes()
+        f.write_bytes(sound[:len(sound) // 2])
+        self.refused("can not be read back")
+        self.assertIs(whole(), False)
+        f.write_bytes(sound)
+        self.refused("It is WHOLE")
+        self.assertIs(whole(), True)
+        db = sqlite3.connect(f)
+        db.execute("INSERT INTO trades VALUES ('later', 0, 'M', 'w', 'long', '1', 1.0, 0)")
+        db.commit()
+        db.close()
+        self.refused("It is NOT WHOLE")
+        self.assertIs(whole(), False)
+        (self.root / "aws/devnet/.ecs-journal.jsonl").write_text(json.dumps({"step": ["indexer-new", "sha256:1", NEW], "before": "x"}) + "\n")
+        self.refused("The main task HAS RUN on it")
+        self.assertIs(whole(), True)
+
     def test_a_copy_that_came_back_different_is_never_called_whole(self):
         """the first run refused what it got back: the next one may not send anybody on with it"""
         database(self.filled, [("a", "w"), ("b", "w"), ("c", "w")], [], 200)

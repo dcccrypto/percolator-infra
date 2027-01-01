@@ -757,6 +757,13 @@ class Move(unittest.TestCase):
         code, out = self.step("look")
         self.assertEqual((code, "main task: not known" in out, "the Mac's feed reads" in out), (0, True, True), out)
 
+    def test_look_goes_on_after_an_answer_of_the_main_task_that_can_not_be_read(self):
+        """the ninth and last time that look asks for a service it is the main task's: that answer arrives cut"""
+        self.with_database()
+        (self.w / "half").write_text("9")
+        code, out = self.step("look", FAKE_HALF="describe-services")
+        self.assertEqual((code, "main task: not known" in out, "the Mac's feed reads" in out, (self.w / "half").read_text()), (0, True, True, "0"), out)
+
     def test_the_indexer_step_cut_off_after_each_change(self):
         """killed after the registration, then after the update of the service: indexer-back and the step itself both work from there"""
         text = self.with_database()

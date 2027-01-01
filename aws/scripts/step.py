@@ -928,7 +928,7 @@ def seeded(copy):
         if refused:
             raise Refused(f"{copy} was refused by seed-indexer.py at {refused}. It stays refused: take another name")
         if whole is not True:
-            raise Refused(f"{copy} was not read back: its seed was cut off. seed-indexer.py {copy} FILLED again says whether it is whole")
+            raise Refused(f"{copy} was not read back whole: its seed was cut off, or a later run could not read it or found it different. seed-indexer.py {copy} FILLED again says how it is")
     try:
         login()
         account = run(AWSCLI + ["sts", "get-caller-identity", "--query", "Account", "--output", "text"]).strip()

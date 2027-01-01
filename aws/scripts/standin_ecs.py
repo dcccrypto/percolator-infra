@@ -242,7 +242,8 @@ def aws(a):
             sys.exit(f"stand-in: {' '.join(a[:2])} is not known")
         save(w)
         text = out if opt("--output") == "text" else json.dumps(out)
-        if os.environ.get("FAKE_HALF") and a[0] == "ecs" and a[1].startswith(("update", "register")):  # the caller's n-th change is done, and its answer arrives cut in half
+        half = os.environ.get("FAKE_HALF")  # "1": the caller's n-th change is done, and its answer arrives cut in half. Another word: the n-th answer to that question
+        if half and a[0] == "ecs" and a[1].startswith(("update", "register") if half == "1" else half):
             n = int((W / "half").read_text()) - 1
             (W / "half").write_text(str(n))
             text = text[:len(text) // 2] if n == 0 else text

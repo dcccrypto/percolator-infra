@@ -29,7 +29,7 @@ One key signs in one place: a key moves only when the side that had it is seen s
 (maximumPercent 100). The settings that a seat falls back to are the dry ones.
 When something fails: percolator-ops (private), runbooks/infra/RUNBOOK-failures.md.
 What was changed by ECS is not in tofu's state: aws/RUNBOOK-ecs.md, "When EC2 answers again".
-Exit: 0 done. 2 refused, nothing changed. 3 something was changed and a check failed: the text says how it stands.
+Exit: 0 done. 2 refused, nothing changed. 3 a step failed: the text says whether something was changed, and how it stands.
 """
 import base64, fcntl, gzip, json, os, pathlib, plistlib, re, subprocess, sys, tempfile, time
 
@@ -363,8 +363,8 @@ def look():
         except Refused:
             history = "unknown"
         say(f"main task: {short(s['taskDefinition'])}, {s['runningCount']} of {s['desiredCount']} running, {td['containerDefinitions'][0]['image'][-64:][:12]}, history {history}")
-    except (Failed, Refused) as x:  # the seats and the Mac are said all the same
-        say(f"main task: not known ({str(x).splitlines()[0][:160]})")
+    except (Failed, Refused, *UNREAD) as x:  # the seats and the Mac are said all the same
+        say(f"main task: not known ({told(x).splitlines()[0][:160]})")
     if not S.is_in(FEED):
         say(FEED_OFF)
     say(f"the Mac's feed reads {'the list of robot 0' if feed_lists() else 'all three lists'}, {feed_state()} markets with a fresh price")
@@ -908,7 +908,7 @@ def indexer_back():
             if now[1] == new[1]:  # two images with one copy
                 on += f". {now[1]} came by an earlier step: only if the copy of before it is wanted: {lead}"
             elif before:
-                on += f". Only if one release further back is wanted: {lead}"
+                on += f". Only if what ran before the copy in use first came is wanted: {lead}"
         else:
             if now[1] == new[1]:
                 on = f"It reads the copy that this step named, with another image. To the image and copy of before that copy came, and with them the savers of then: {lead}"
