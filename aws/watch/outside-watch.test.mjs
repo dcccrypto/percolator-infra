@@ -50,3 +50,9 @@ test("the limit store is asked when it is named, and its silence is said", () =>
   assert.deepEqual(judge(seen(undefined, { limits: { body: { ok: true } } })), []);
   for (const limits of [{ error: "status 502" }, { body: {} }]) assert.match(judge(seen(undefined, { limits })).join(), /limit store: no answer .*faucet is closed/);
 });
+
+test("the list names a saver and a helper on each side, and watches the wallet of each one in the main task", () => {
+  const named = cfg.keepers.split(",").map((k) => k.split("="));
+  assert.deepEqual(named.map(([n]) => n).sort(), ["helper:aws", "helper:mac", "saver:aws", "saver:mac"]);
+  for (const [n, address] of named) if (n.endsWith(":aws")) assert.ok(cfg.wallets.some((w) => w.pubkey === address), n);
+});
