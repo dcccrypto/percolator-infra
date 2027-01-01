@@ -12,6 +12,7 @@ For a time in which the account's EC2 calls fail (30 Dec 2026, AuthFailure in eu
 - A price key signs in one place. It moves only when the side that had it is seen stopped; ECS starts a seat's new task after the old one is gone (`maximumPercent` 100, looked at in every step).
 - A task that does not start is replaced by the last definition that settled. So the settings a seat falls back to are the dry ones: `robot-back` puts them in while no task runs.
 - `robot-back` works from every state, also after `stop`.
+- A robot of the Mac counts as posting only when its count of landed posts was seen to grow within the last minute, so every step and `look` take some seconds longer for it. `servers-live` asks the two others again after it has started the Mac's servers anew.
 - Exit 0 done, 2 refused and nothing changed, 3 something changed and a check failed: read the text, then `ecs.py look`.
 - Each change writes the definition of before to `aws/devnet/.ecs-journal.jsonl` (git-ignored, no secrets).
 

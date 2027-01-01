@@ -184,24 +184,53 @@ def mac_robot(n):
 pids, alive = S.pids, S.alive
 
 
+LANDS = float(os.environ.get("ECS_LANDS", "60"))  # seconds in which a robot of the Mac lands a post: robot 0 has landed one every 10 s since 30 Dec, and once none for over 30 s
+LANDED = {}  # key: its count of landed posts, since when it stands so, when it was last read, and whether it was seen to grow to this
+
+
 def posting(n):
-    """does the robot of key n post, wherever it is? -> (yes, what is seen)"""
+    """does the robot of key n post, wherever it is? Two counts of its landed posts with time between: on AWS the last two lines of its log, on the Mac this look and the ones
+    before it. So a robot of the Mac is never good at the first look: `posts` waits for the next. -> (yes, what is seen)"""
     k = next((s for s, i in SEAT_IDX.items() if i == n), None)
     if k and signs(k, "LIVE", "on"):
         r = aws_robot(k)
         ok = len(r) == 2 and r[1]["mode"] == "live" and r[1]["age"] < 60 and r[1]["landed"] > r[0]["landed"]
         return ok, f"AWS seat {k}: " + (f"{r[-1]['mode']}, {r[-1]['landed']} posts landed, {r[-1]['places']} places" if r else "says nothing of its robot yet")
-    r = mac_robot(n)
-    ok = bool(r) and r["age"] < 40 and r["live"] and r["landed"] > 0 and bool(pids(label(n)))
-    return ok, "Mac: " + (f"{r['landed']} posts landed, last word {r['age']:.0f} s ago, {len(r['held'])} places, {r['sol']:.2f} SOL" if r else "no health file")
+    r, now = mac_robot(n), time.time()
+    if not r:
+        return False, "Mac: no health file"
+    count, since, read, grew = LANDED.get(n, (None, now, 0, False))
+    if r["landed"] != count:
+        since, grew = now, count is not None and r["landed"] > count and now - read < LANDS
+    LANDED[n] = (r["landed"], since, now, grew)
+    ok = r["age"] < 40 and r["live"] and grew and now - since < LANDS and bool(pids(label(n)))
+    return ok, f"Mac: {r['landed']} posts landed{'' if ok else f', none more in {now - since:.0f} s'}, last word {r['age']:.0f} s ago, {len(r['held'])} places, {r['sol']:.2f} SOL"
+
+
+def may_yet(n):
+    """after a look that was not good: a robot of the Mac that runs and was not watched for long enough"""
+    k = next((s for s, i in SEAT_IDX.items() if i == n), None)
+    r = None if k and signs(k, "LIVE", "on") else mac_robot(n)
+    return bool(r) and r["age"] < 40 and r["live"] and time.time() - LANDED.get(n, (0, time.time()))[1] < LANDS and bool(pids(label(n)))
+
+
+def posts(n):
+    """posting, with the time that a robot of the Mac needs to land one more"""
+    while not (x := posting(n))[0] and may_yet(n):
+        time.sleep(2 * S.WAIT)
+    return x
 
 
 def others_post(n):
-    for i in range(3):
-        if i != n:
-            ok, seen = posting(i)
-            if not ok:
+    """both asked in one pass. As long as it is only too early to say of one of them, both are asked again: no answer is older than the last pass"""
+    while True:
+        bad = {i: seen for i in range(3) if i != n for ok, seen in [posting(i)] if not ok}
+        if not bad:
+            return
+        for i, seen in bad.items():
+            if not may_yet(i):
                 raise Refused(f"robot {i} does not post ({seen}): with robot {n} away there would be one price of three, and no market has a price")
+        time.sleep(2 * S.WAIT)
 
 
 def mac_away(n):
@@ -215,9 +244,9 @@ def mac_again(n):
     k = next((s for s, i in SEAT_IDX.items() if i == n), None)
     if k and signs(k, "LIVE", "on"):
         raise Failed(f"the Mac's robot {n} is NOT started: AWS can sign with its key")
-    since = (mac_robot(n) or {}).get("landed")
+    LANDED.pop(n, None)
     S.mac_start(label(n))
-    S.wait_for(f"the Mac's robot {n} posts", lambda: ((r := posting(n))[0] and mac_robot(n)["landed"] != since, r[1]), 3)
+    S.wait_for(f"the Mac's robot {n} posts", lambda: posting(n), 3)
 
 
 def ready(k):
@@ -337,7 +366,7 @@ def look():
         for r in aws_robot(k)[-1:]:
             say(f"  its robot: {r['mode']}, {r['places']} places, {r['good']} good looks, last {r['lastcheck']}, {r['landed']} posts landed, {r['sol']} SOL")
     for n in range(3):
-        ok, seen = posting(n)
+        ok, seen = posts(n)
         say(f"key {n}: {'posts' if ok else 'DOES NOT POST'}. {seen}")
     for n in range(3):
         ok, seen = trades(n)
@@ -609,6 +638,8 @@ def servers_live(k):
     began = time.time()
     try:
         mac_servers({n} | S.signing_on_aws())  # these find server n + 1 by its public name from now on
+        others_post(n)  # asked again: the line before takes minutes
+        others_trade(n)
         gone = time.time()
         server_away(n)
         deploy(k, arn, 1)
@@ -617,6 +648,8 @@ def servers_live(k):
         for i in (i for i in range(3) if i != n):
             S.wait_for(f"order server {i + 1} hears both others", lambda: trades(i, sees=2), 3)
         S.wait_for(f"robot {n} posts again", lambda: posting(n), 4)
+    except Refused as x:  # only from the two that are asked again: nothing to go back from
+        raise Failed(f"order server {n + 1} was not touched and goes on: {x}")
     except (Failed, KeyboardInterrupt) as x:
         say(f"NOT GOOD: {x}\nback to the Mac")
         servers_back(k)

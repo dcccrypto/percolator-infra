@@ -129,7 +129,7 @@ try:
     (m.w / "secrets/rpc").write_text("http://127.0.0.1:18898/?api-key=rehearsal-0123456789")
     (m.w / "secrets/ws").write_text("rehearsal-ws-0123456789")
     (m.w / "ecs.json").write_text(json.dumps(w))
-    m.env |= {"STANDIN_DOCKER": "1", "STANDIN_IMAGES": json.dumps({E.NEW: NEW_IMAGE}), "STEP_WAIT": "1"}
+    m.env |= {"STANDIN_DOCKER": "1", "STANDIN_IMAGES": json.dumps({E.NEW: NEW_IMAGE}), "STEP_WAIT": "1", "ECS_LANDS": "60"}
     E.Web.robot = json.loads(sh("docker", "image", "inspect", NEW_IMAGE))[0]["Config"]["Labels"]["perc.price.sha"]
     for f in E.FILES:
         (m.root / f).write_text((ROOT / f).read_text())

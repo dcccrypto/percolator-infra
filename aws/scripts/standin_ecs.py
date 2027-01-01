@@ -298,7 +298,7 @@ def robot(n, d):
     if "livetest-orders" in n and os.environ.get("FAKE_SLOW_END"):  # it takes a moment to end, and still answers
         signal.signal(signal.SIGTERM, lambda *_: (time.sleep(1), os._exit(0)))
     while True:
-        landed += 1
+        landed += not (W / f"mute-{n}").exists()  # WORLD/mute-<n>: it runs and writes its file, and none of its posts lands any more
         if n.isdigit():
             f = pathlib.Path(d) / f"health-p{n}.json"
             f.with_suffix(f".{os.getpid()}").write_text(json.dumps({"dryRun": False, "txLanded": landed, "payerLamports": 1_200_000_000, "tokens": {"served": json.loads((W / "held.json").read_text()) if (W / "held.json").exists() else HELD}}))

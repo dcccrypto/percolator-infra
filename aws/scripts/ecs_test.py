@@ -1,5 +1,5 @@
 """ecs.py, whole steps against standin_ecs.py. After each: did two sides ever sign with one key?"""
-import base64, gzip, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, threading, unittest
+import base64, gzip, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, threading, time, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -77,7 +77,7 @@ class Move(unittest.TestCase):
         for d in (self.agents, self.run_dir, robots):
             d.mkdir(parents=True)
         (robots / "HEAD").write_text(ROBOT + "\n")
-        self.env = {**os.environ, "WORLD": str(self.w), "STEP_HOME": str(home), "STEP_WAIT": "0.02", "STEP_REGISTRY": base, "ECS_FEED": base + "/feed", "PYTHONDONTWRITEBYTECODE": "1", "STEP_CF": base + "/cf", "STEP_PUBLIC": base + "/public/{n}", "STEP_MAC": base + "/mac/{port}",
+        self.env = {**os.environ, "WORLD": str(self.w), "STEP_HOME": str(home), "STEP_WAIT": "0.02", "ECS_LANDS": "4", "STEP_REGISTRY": base, "ECS_FEED": base + "/feed", "PYTHONDONTWRITEBYTECODE": "1", "STEP_CF": base + "/cf", "STEP_PUBLIC": base + "/public/{n}", "STEP_MAC": base + "/mac/{port}",
                     "STEP_AWSCLI": f"{sys.executable} {HERE}/standin_ecs.py aws", "STEP_LAUNCHCTL": f"{sys.executable} {HERE}/standin_ecs.py launchctl"}
         tds, services, tasks = {}, {}, {}
         for i, k in enumerate("ab"):
@@ -658,6 +658,45 @@ class Move(unittest.TestCase):
         Web.indexer = "9" * 40
         n = self.calls()
         self.assertEqual((self.step("main-image", NEW)[0], self.calls()), (2, n))
+
+    # ---- a robot of the Mac counts only while its count of landed posts grows --------------------------------------------------------------------
+    def refused_for_robot_0(self, *step):
+        n = self.calls()
+        code, out = self.step(*step)
+        self.assertEqual((code, self.calls(), "robot 0 does not post" in out), (2, n, True), out)
+
+    def test_a_robot_of_the_mac_that_lands_nothing_does_not_count(self):
+        """robot 0 runs, writes its file, and its count is high and stands still"""
+        self.prepared()
+        (self.w / "mute-0").write_text("")
+        code, out = self.step("look")
+        self.assertEqual((code, "key 0: DOES NOT POST" in out, out.count(": posts. ")), (0, True, 2), out)
+        self.refused_for_robot_0("robot-live", "a")
+        (self.w / "mute-0").unlink()
+        self.assertEqual(self.step("robot-live", "a")[0], 0)
+        (self.w / "mute-0").write_text("")
+        for step in (("robot-live", "b"), ("servers-live", "a"), ("seat-size", "a", "512"), ("robot-image", "sha256:" + "4" * 63 + "2")):
+            self.refused_for_robot_0(*step)
+
+    def test_all_are_asked_again_when_the_macs_servers_were_started_anew(self):
+        """servers-live starts the Mac's other servers anew, which takes minutes. Meanwhile robot 0 ends: the Mac's server 2 is not taken away"""
+        self.robots_away("a")
+        f = self.w / "job-com.percolator.livetest-orders2"
+        was, did = f.read_text(), []
+
+        def end():
+            for _ in range(6000):
+                if f.exists() and f.read_text() not in ("", was):
+                    subprocess.run([sys.executable, str(HERE / "standin_ecs.py"), "launchctl", "bootout", "gui/1/com.percolator.pushfeed2-p0"], env=self.env, check=True)
+                    return did.append(1)
+                time.sleep(0.01)
+        t = threading.Thread(target=end, daemon=True)
+        t.start()
+        n = self.calls()
+        code, out = self.step("servers-live", "a")
+        t.join()
+        self.assertTrue(did, out)
+        self.assertEqual((code, "was not touched and goes on" in out, self.mac(1, "livetest-orders"), [x for x in self.calls()[len(n):] if x.startswith("update")]), (3, True, True, []), out)
 
 
 if __name__ == "__main__":
