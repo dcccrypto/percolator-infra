@@ -82,7 +82,7 @@ class Move(unittest.TestCase):
             d.mkdir(parents=True)
         (robots / "HEAD").write_text(ROBOT + "\n")
         (robots / "pusher-run.sh").write_text("")
-        self.env = {**os.environ, "WORLD": str(self.w), "STEP_HOME": str(home), "STEP_WAIT": "0.02", "ECS_LANDS": "4", "STEP_REGISTRY": base, "ECS_FEED": base + "/feed", "PYTHONDONTWRITEBYTECODE": "1", "STEP_CF": base + "/cf", "STEP_PUBLIC": base + "/public/{n}", "STEP_MAC": base + "/mac/{port}",
+        self.env = {**os.environ, "WORLD": str(self.w), "STEP_HOME": str(home), "STEP_WAIT": "0.02", "STEP_REGISTRY": base, "ECS_FEED": base + "/feed", "PYTHONDONTWRITEBYTECODE": "1", "STEP_CF": base + "/cf", "STEP_PUBLIC": base + "/public/{n}", "STEP_MAC": base + "/mac/{port}",
                     "STEP_AWSCLI": f"{sys.executable} {HERE}/standin_ecs.py aws", "STEP_LAUNCHCTL": f"{sys.executable} {HERE}/standin_ecs.py launchctl"}
         tds, services, tasks = {}, {}, {}
         for i, k in enumerate("ab"):

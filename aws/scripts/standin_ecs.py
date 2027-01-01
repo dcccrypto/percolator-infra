@@ -411,6 +411,10 @@ def robot(n, d):
     while True:
         landed += not mute(n)
         if n.isdigit():
+            log = pathlib.Path(d).parent / "logs" / f"p{n}.log"
+            log.parent.mkdir(exist_ok=True)
+            log.with_suffix(f".{os.getpid()}").write_text(time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 3600 * mute(n))) + " PFP LAND sig=abc slot=9 market=A\n")  # mute: an hour ago
+            os.replace(log.with_suffix(f".{os.getpid()}"), log)
             f = pathlib.Path(d) / f"health-p{n}.json"
             f.with_suffix(f".{os.getpid()}").write_text(json.dumps({"dryRun": False, "txLanded": landed, "payerLamports": 1_200_000_000, "tokens": {"served": json.loads((W / "held.json").read_text()) if (W / "held.json").exists() else HELD}}))
             os.replace(f.with_suffix(f".{os.getpid()}"), f)

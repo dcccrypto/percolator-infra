@@ -36,7 +36,7 @@ One key never signs in two places: a key moves only when the side that had it is
 What was changed by ECS is not in tofu's state: aws/RUNBOOK-ecs.md, "When EC2 answers again".
 Exit: 0 done. 2 refused, nothing changed. 3 something was changed and a check failed: the text says how it stands.
 """
-import base64, fcntl, gzip, hashlib, json, os, pathlib, plistlib, re, subprocess, sys, tempfile, time
+import base64, datetime, fcntl, gzip, hashlib, json, os, pathlib, plistlib, re, subprocess, sys, tempfile, time
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import step as S
@@ -213,45 +213,41 @@ def mac_robot(n):
 pids, alive = S.pids, S.alive
 
 
-LANDS = float(os.environ.get("ECS_LANDS", "60"))  # seconds in which a robot of the Mac lands a post: robot 0 has landed one every 10 s since 30 Dec, and once none for over 30 s
-LANDED = {}  # key: its count of landed posts, since when it stands so, when it was last read, and whether it was seen to grow to this
+LANDS = 60  # seconds: robot 0 on the Mac has landed a post every 10 s since 30 Dec (25,336 times, 99.9 % within 10.4 s, two pauses of more than 60 s)
+
+
+def mac_lands(n):
+    """how many seconds ago the robot of key n on this Mac landed a post, by the time in its own log. None: none among its last lines"""
+    try:
+        with open(RUN.parent / f"logs/p{n}.log", "rb") as f:
+            f.seek(max(0, f.seek(0, os.SEEK_END) - 2 ** 18))  # about half an hour
+            at = re.findall(rb"(\d{4}-\S+)Z PFP LAND ", f.read())[-1].decode()
+        return time.time() - datetime.datetime.fromisoformat(at + "+00:00").timestamp()
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def posting(n, minutes=3):
-    """does the robot of key n post, wherever it is? Two counts of its landed posts with time between: on AWS the last two lines of its log, one a minute and none older than `minutes`, on the Mac this look and the ones
-    before it. So a robot of the Mac is never good at the first look: `posts` waits for the next. -> (yes, what is seen)"""
+    """does the robot of key n post now, wherever it is? One look, and each answer has an age: on AWS the last two lines of its log, one a minute and none older than `minutes`,
+    between which its count of landed posts grew; on the Mac the time of its last landed post. -> (yes, what is seen)"""
     k = next((s for s, i in SEAT_IDX.items() if i == n), None)
     if k and signs(k, "LIVE", "on"):
         r = aws_robot(k, minutes)
         ok = len(r) == 2 and r[1]["mode"] == "live" and r[1]["age"] < 60 and r[1]["landed"] > r[0]["landed"]
         return ok, f"AWS seat {k}: " + (f"{r[-1]['mode']}, {r[-1]['landed']} posts landed, {r[-1]['places']} places" if r else "says nothing of its robot yet")
-    r, now = mac_robot(n), time.time()
-    if not r:
-        return False, "Mac: no health file"
-    count, since, read, grew = LANDED.get(n, (None, now, 0, False))
-    if r["landed"] != count:
-        since, grew = now, count is not None and r["landed"] > count and now - read < LANDS
-    LANDED[n] = (r["landed"], since, now, grew)
-    ok = r["age"] < 40 and r["live"] and grew and now - since < LANDS and bool(pids(label(n)))
-    return ok, f"Mac: {r['landed']} posts landed{'' if ok else f', none more in {now - since:.0f} s'}, last word {r['age']:.0f} s ago, {len(r['held'])} places, {r['sol']:.2f} SOL"
+    r, lands = mac_robot(n), mac_lands(n)
+    ok = bool(r) and r["age"] < 40 and r["live"] and lands is not None and lands < LANDS and bool(pids(label(n)))
+    last = "no post landed lately" if lands is None else f"its last post landed {lands:.0f} s ago"
+    return ok, "Mac: " + (f"{last}, last word {r['age']:.0f} s ago, {len(r['held'])} places, {r['sol']:.2f} SOL" if r else "no health file")
 
 
 def may_yet(n):
-    """after a look that was not good: is it only too early to say? A seat that has just started (fewer than 5 looks at the markets, one a minute), or a robot of the Mac
-    that runs and was not watched for long enough"""
+    """after a look that was not good: is it only too early to say? A seat that has just started: fewer than 5 looks at the markets, one a minute"""
     k = seat_of(n)
-    if k and signs(k, "LIVE", "on"):
-        r = aws_robot(k)
-        return not r or r[-1]["good"] < 5
-    r = mac_robot(n)
-    return bool(r) and r["age"] < 40 and r["live"] and time.time() - LANDED.get(n, (0, time.time()))[1] < LANDS and bool(pids(label(n)))
-
-
-def posts(n):
-    """posting, with the time that a robot of the Mac needs to land one more"""
-    while not (x := posting(n))[0] and not (seat_of(n) and signs(seat_of(n), "LIVE", "on")) and may_yet(n):
-        time.sleep(2 * S.WAIT)
-    return x
+    if not k or not signs(k, "LIVE", "on"):
+        return False
+    r = aws_robot(k)
+    return not r or r[-1]["good"] < 5
 
 
 def all_post(robots):
@@ -262,7 +258,7 @@ def all_post(robots):
         early = [i for i in bad if may_yet(i)]
         if not bad or not left or len(early) < len(bad):
             return {i: x for i, x in bad.items() if i not in early} or bad, left < 60
-        if left == 60 and any(seat_of(i) and signs(seat_of(i), "LIVE", "on") for i in early):
+        if left == 60:
             say(f"robot {' and '.join(map(str, early))} is only starting ({bad[early[0]]}): waiting, up to 5 minutes")
         time.sleep(5 * S.WAIT)
 
@@ -349,9 +345,9 @@ def mac_again(n):
     k = next((s for s, i in SEAT_IDX.items() if i == n), None)
     if k and holds(k, "LIVE", "on"):
         raise Failed(f"the Mac's robot {n} is NOT started: AWS can sign with its key.{next_step('robot-back', k)}")
-    LANDED.pop(n, None)
+    began = time.time()
     S.mac_start(label(n))
-    S.wait_for(f"the Mac's robot {n} posts", lambda: posting(n), 3)
+    S.wait_for(f"the Mac's robot {n} posts", lambda: ((x := posting(n))[0] and mac_lands(n) < time.time() - began, x[1]), 3)  # since this start
 
 
 def mac_instead(n):
@@ -430,7 +426,7 @@ def mac_robot_step(which, folder=None, ask=True):
     if k and holds(k, "LIVE", "on"):
         robot_file(n, d)
         return say(f"DONE mac-robot {which}: its key is seat {k}'s, so nothing is started. When it comes back to the Mac (robot-back {k}) it starts {d.name}")
-    good = posts(n)[0]
+    good = posting(n)[0]
     if ask and good:
         others(n, True, False)
     try:
@@ -438,7 +434,7 @@ def mac_robot_step(which, folder=None, ask=True):
     except (Failed, KeyboardInterrupt) as x:
         if good and old and old != d:
             say(f"NOT GOOD: {x or 'interrupted'}\nback to {old.name}")
-            if posts(n)[0]:  # it came up after all
+            if posting(n)[0]:  # it came up after all
                 try:
                     others(n, True, False)
                 except Refused as y:
@@ -555,7 +551,7 @@ def look():
         for r in aws_robot(k)[-1:]:
             say(f"  its robot: {r['mode']}, {r['places']} places, {r['good']} good looks, last {r['lastcheck']}, {r['landed']} posts landed, {r['sol']} SOL")
     for n in range(3):
-        ok, seen = posts(n)
+        ok, seen = posting(n)
         say(f"key {n}: {'posts' if ok else 'DOES NOT POST'}. {seen}")
     for n in range(3):
         ok, seen = trades(n)

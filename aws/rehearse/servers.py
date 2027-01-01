@@ -185,7 +185,7 @@ try:
     (m.w / "secrets/rpc").write_text("http://127.0.0.1:18898/?api-key=rehearsal-0123456789")
     (m.w / "secrets/ws").write_text("rehearsal-ws-0123456789")
     (m.w / "ecs.json").write_text(json.dumps(w))
-    m.env |= {"STANDIN_DOCKER": "1", "STANDIN_IMAGES": json.dumps({E.OLD: runs, E.NEW: IMAGE}), "STANDIN_MAC_SERVER": str(m.w / "mac-server.sh"), "STEP_WAIT": "1", "ECS_LANDS": "60",
+    m.env |= {"STANDIN_DOCKER": "1", "STANDIN_IMAGES": json.dumps({E.OLD: runs, E.NEW: IMAGE}), "STANDIN_MAC_SERVER": str(m.w / "mac-server.sh"), "STEP_WAIT": "1",
               "STEP_PUBLIC": "http://127.0.0.1:1900{n}/", "STEP_MAC": "http://127.0.0.1:{port}/", "ECS_PEERS": ",".join(PEERS)}
     inside_of = lambda image: json.loads(sh("docker", "image", "inspect", image))[0]["Config"]["Labels"]
     has = inside_of(IMAGE)
