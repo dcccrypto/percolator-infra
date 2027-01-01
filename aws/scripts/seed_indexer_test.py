@@ -1,5 +1,5 @@
 """seed-indexer.py against a stand-in for litestream: a "copy" is a folder that holds one database."""
-import importlib.util, json, os, pathlib, sqlite3, sys, tempfile, unittest
+import importlib.util, json, os, pathlib, shutil, sqlite3, sys, tempfile, unittest
 from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -115,9 +115,48 @@ class Seed(unittest.TestCase):
         db.execute("DELETE FROM meta WHERE k = 'backfilled'")
         db.commit()
         db.close()
-        self.refused("It is NOT WHOLE (not a full file")
+        self.refused("It is NOT WHOLE")
         f.write_bytes(whole[:len(whole) // 2])
         self.refused("can not be read back")
+
+    def test_a_copy_that_came_back_different_is_never_called_whole(self):
+        """the first run refused what it got back: the next one may not send anybody on with it"""
+        database(self.filled, [("a", "w"), ("b", "w"), ("c", "w")], [], 200)
+        f = self.tmp / "ls.py"
+        f.write_text(FAKE + "    s = sqlite3.connect(pathlib.Path(a[-1]) / 'db'); s.execute(\"DELETE FROM trades WHERE tx_signature IN ('b','c')\"); s.commit()\n")
+        self.refused("do not run the step")
+        f.write_text(FAKE)
+        for _ in range(2):
+            self.refused("It stays refused")
+            self.assertNotIn("WHOLE", self.run_seed()[1])
+        shutil.rmtree(self.bucket / NEW)  # also when somebody empties the name
+        self.refused("It stays refused")
+        self.assertFalse((self.bucket / NEW).exists())
+        self.assertEqual(self.run_seed("lean-4567abcd.sqlite")[0], 0, "another name is free")
+
+    def test_a_copy_that_this_script_did_not_send_is_never_called_whole(self):
+        database(self.filled, [("a", "w"), ("b", "w")], [], 200)
+        for meta in ({"dex": "other", "genesis": "other"}, {}):
+            shutil.rmtree(self.bucket / NEW, ignore_errors=True)
+            database(self.bucket / NEW / "db", [("a", "w"), ("b", "w")], [], 200, meta)
+            self.refused("It is NOT WHOLE")
+
+    def test_an_upload_of_which_nothing_comes_back_stays_refused(self):
+        database(self.filled, [("a", "w"), ("b", "w")], [], 200)
+        f = self.tmp / "ls.py"
+        f.write_text(FAKE.replace("put(a[-2], pathlib.Path(a[-1]) / 'db')".replace("'", '"'), "pass"))
+        self.refused("nothing can be restored")
+        f.write_text(FAKE)
+        self.refused("It stays refused")
+
+    def test_a_copy_cut_off_before_it_was_read_back(self):
+        """the upload was whole, the run was cut before its last look: the next run finds it whole"""
+        database(self.filled, [("a", "w"), ("b", "w")], [], 200)
+        f = self.tmp / "ls.py"
+        f.write_text(FAKE.replace('elif a[0] == "restore":\n', 'elif a[0] == "restore":\n    if "back" in a[a.index("-o") + 1]: sys.exit(1)\n'))
+        self.refused("litestream restore")
+        f.write_text(FAKE)
+        self.refused("It is WHOLE: 2 trades")
 
 
 if __name__ == "__main__":
