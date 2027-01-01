@@ -913,6 +913,15 @@ class Move(unittest.TestCase):
         Web.indexer = self.OLD_COPY[5:13] + "0" * 32
         self.way_on(self.A)
 
+    def test_back_keeps_an_image_of_before_the_step(self):
+        """a main-image first, then the indexer: the way back ends on that image, not on an older one"""
+        self.with_database()
+        saver = "sha256:" + "5" * 60 + "6782"
+        self.assertEqual(self.step("main-image", saver)[0], 0)
+        self.assertEqual(self.step("indexer-new", NEW, self.NEW_COPY)[0], 0)
+        self.back_to(("6782", self.OLD_COPY))
+        self.at_home(("6782", self.OLD_COPY))
+
     def test_back_when_the_step_fell_back_and_the_image_is_another_since(self):
         """the history never moved: an image that came since is no step of the history, and nothing is to be undone"""
         self.with_database()
@@ -939,7 +948,7 @@ class Move(unittest.TestCase):
                 self.setUp()
 
     def test_three_indexers_in_any_order(self):
-        """steps, cuts, lost connections and images that do not start, by lot. Image and copy never come apart; the way back changes something only on the pair
+        """steps, cuts, lost connections, answers cut in half and images that do not start or do not stay up, by lot. Image and copy never come apart; the way back changes something only on the pair
         that the last step brought, and then it is on exactly the pair of before that step"""
         pairs = {"A": (OLD, self.OLD_COPY), "B": (NEW, self.NEW_COPY), "B2": ("sha256:" + "5" * 63 + "2", self.NEW_COPY), "C": (self.THIRD, self.COPY_C), "C2": ("sha256:" + "4" * 64, self.COPY_C)}
         in_use = lambda: (self.seat("e")["image"][len(IMG):], self.pair()[1])
@@ -957,8 +966,11 @@ class Move(unittest.TestCase):
                 elif chance < .45:
                     extra["FAKE_LOST"] = "1"
                     (self.w / "lost").write_text(r.choice("12"))
+                elif chance < .6:
+                    extra["FAKE_HALF"] = "1"
+                    (self.w / "half").write_text(r.choice("12"))
                 if r.random() < .3:
-                    extra["FAKE_BAD_IMAGE"] = IMG + r.choice(list(pairs.values()))[0]
+                    extra[r.choice(["FAKE_BAD_IMAGE", "FAKE_SICK_IMAGE"])] = IMG + r.choice(list(pairs.values()))[0]
                 was, n = in_use(), self.calls()
                 code, out = self.step(*(("indexer-back",) if name == "back" else ("indexer-new", *pairs[name])), **extra)
                 now = in_use()
