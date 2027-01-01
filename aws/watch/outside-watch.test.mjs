@@ -56,3 +56,7 @@ test("the list names a saver and a helper on each side, and watches the wallet o
   assert.deepEqual(named.map(([n]) => n).sort(), ["helper:aws", "helper:mac", "saver:aws", "saver:mac"]);
   for (const [n, address] of named) if (n.endsWith(":aws")) assert.ok(cfg.wallets.some((w) => w.pubkey === address), n);
 });
+
+test("the limit store of the site is among the names asked", () => {
+  assert.equal(cfg.limits, "https://devnet-limits.percolator.trade/health");
+});
