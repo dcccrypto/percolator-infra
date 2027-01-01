@@ -43,8 +43,32 @@ echo "$(cat ~/.config/percolator-cloudflare/devnet-launch-mac.id).cfargotunnel.c
    **No console either:** leave it, trading waits. Ask Khubair; starting the Mac's jobs then can let one key sign twice.
 
 ## Stop everything
+**The pause on the chain** needs no AWS login and none of the Mac's robots or order servers: the price feeds are paused, so no new position is opened, whoever posts. It does need the Mac: its key files, and its local gateway (job `com.percolator.lean-rpcgw-devnet`, port 8821), which `stop-all.sh` leaves running.
+```
+P=~/leanmig/lanes/launch-runbook-1225/bin/pause.mjs
+node $P off --all          # simulates: reads no key, sends nothing
+node $P off --all --send   # pauses
+node $P status             # each market: PAUSED or running
+node $P on --all --send    # undo
+```
+Not for long: a market without a price for 4,500 slots (about 18 minutes) may be wound down by anybody. `--all` is every market in the Mac's price servers' list.
+
+**Stop the machines:**
 `$E stop`, and `WORD=yes ~/leanmig/lanes/live-test-1225/scripts/stop-all.sh stop`. Without the AWS login only the second works, and the seats go on trading (or console, as above, both seats to 0). The keepers go on in both cases.
 Again: `$E start` for the seats, `WORD=yes ~/leanmig/lanes/aws-move-1231/draft/mac-off.sh on` for the Mac. About 4 minutes until orders fill.
+
+## Amazon announces maintenance (retirement) of a task
+AWS tells the account beforehand, with a date (mail, Health Dashboard). Restart the task yourself before that date, one at a time. This registers no new definition, so nothing changes for tofu or `devnet.tfvars`. Needs the AWS login.
+1. `$E look`: all three keys `posts`, all three order servers `trades`. If not, repair that first.
+2. Seat a:
+```
+aws ecs update-service --cluster percolator-devnet --service percolator-devnet-seat-a --force-new-deployment --region eu-west-2 --profile percolator
+```
+3. `$E look` until it says `key 1: posts` and `order server 2: trades` with `hears 2 of 2` (2 to 4 minutes). Not after 10 minutes: "A seat", and leave seat b alone.
+4. Only then seat b: the same command with `percolator-devnet-seat-b`; look for `key 2` and `order server 3`.
+5. The main task, if it is named too: first `node aws/watch/keeper-ages.mjs`, `saver mac` and `helper mac` both under 120 s (`RUNBOOK-ecs.md`, part C), then the same command with `percolator-devnet-one`. About 5 minutes without its indexer and limit store.
+
+Not yet tried on the real AWS.
 
 ## tofu
 Held since 31 Dec: every plan and apply is refused. `tofu destroy` is not: it stops all of AWS. `RUNBOOK-ecs.md`, "When EC2 answers again".
