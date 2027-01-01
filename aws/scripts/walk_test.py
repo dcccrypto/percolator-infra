@@ -91,6 +91,20 @@ class Walk(T.Move):
         time.sleep(0.2)
         self.yes()
 
+    def test_walk_a_moved_key_goes_back_before_its_server_can(self):
+        self.all_on_aws()
+        for k in "ba":
+            self.assertEqual(self.step("servers-back", k)[0], 0)
+        self.assertEqual(self.step("robot-back", "a")[0], 0)
+        code, out = self.step("servers-live", "a")
+        self.assertEqual(code, 2, out)
+        self.assertIn("robot-live a", out)
+        self.assertEqual(self.step("robot-check", "a")[0], 0)
+        self.guarded("look", "robot-live", "a")
+        self.guarded("look", "servers-live", "a")
+        self.guarded("look", "servers-live", "b")
+        self.yes()
+
     def silence(self, k):
         """the seat's task is gone: its robot posts nowhere and its server answers nobody"""
         def aws(*args):
