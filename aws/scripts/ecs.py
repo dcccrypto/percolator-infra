@@ -896,7 +896,7 @@ def indexer_back():
         if now[1] == new[1]:  # two images with one copy
             on = f"It reads the copy that this step named, with another image. To the image and copy of before that copy came, and with them the savers of then: {lead}"
         elif now[1] == was[1]:
-            on = "It is back already: it reads the copy of before that step." + (f". Only if one release further back is wanted: {lead}" if before else "")
+            on = "It is back already: it reads the copy of before that step" + (f". Only if one release further back is wanted: {lead}" if before else "")
         else:
             on = 'Another checkout did a step since: indexer-back there, or RUNBOOK-ecs.md, "Another indexer"'
         raise Refused(f"the last indexer-new of this checkout was to {' with '.join(new)}, and the main task runs {' with '.join(now)}. {on}. If a step was cut off just now, ECS may still change that: look again in 5 minutes. Look: {sys.argv[0]} look")

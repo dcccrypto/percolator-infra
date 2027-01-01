@@ -794,13 +794,14 @@ class Move(unittest.TestCase):
         code, out = self.step(*args, FAKE_CUT="1", **extra)
         self.assertEqual(code, -signal.SIGKILL, out)
 
-    def back_refused(self, pair):
+    def back_refused(self, pair, *words):
         """typed twice: nothing is changed, the task stays on that pair, no DONE, and the text names it and the command that looks"""
         for _ in range(2):
             n = self.calls()
             code, out = self.step("indexer-back")
             self.assertEqual((code, self.calls(), self.pair(), "DONE" in out), (2, n, pair, False), out)
-            for word in ("REFUSED, nothing changed", "ecs.py look", "again in 5 minutes", pair[0], pair[1]):
+            for word in (*words, "REFUSED, nothing changed", "ecs.py look", "again in 5 minutes", pair[0], pair[1]):
+                self.assertNotIn("..", out.replace("...", ""))
                 self.assertIn(word, out)
 
     def back_to(self, pair):
@@ -908,9 +909,9 @@ class Move(unittest.TestCase):
         self.with_database()
         self.assertEqual(self.step("indexer-new", NEW, self.NEW_COPY)[0], 0)
         self.assertEqual(self.step("main-image", "sha256:" + "5" * 60 + "6782")[0], 0)
-        self.back_refused(("6782", self.NEW_COPY))
         self.state(copies=[self.OLD_COPY])
         Web.indexer = self.OLD_COPY[5:13] + "0" * 32
+        self.back_refused(("6782", self.NEW_COPY), "indexer-new " + OLD)
         self.way_on(self.A)
 
     def test_back_keeps_an_image_of_before_the_step(self):
