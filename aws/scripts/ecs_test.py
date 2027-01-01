@@ -733,7 +733,7 @@ class Move(unittest.TestCase):
             tried.append(d.name)
             raise ecs.Failed("after 3 min still no post")
         with tempfile.TemporaryDirectory() as t, mock.patch.multiple(ecs, folder_of=lambda n: pathlib.Path(t, "old"), head_of=lambda d: "c" * 40, mac_robot_with=start, posting=lambda n: (True, "posts"),
-                                                                     others_post=mock.Mock(side_effect=[None, ecs.Refused(refusal)])):
+                                                                     others_post=mock.Mock(side_effect=[False, ecs.Refused(refusal)])):
             with self.assertRaises(ecs.Failed) as x:
                 ecs.mac_robot_step("0", str(pathlib.Path(t, "new")))
         self.assertEqual((tried, str(x.exception).splitlines()[-1]), (["new"], "NEXT: mac-robot 2"))
