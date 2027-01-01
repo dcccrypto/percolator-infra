@@ -31,6 +31,8 @@ if cmd in ("plan", "apply"):
         sys.exit("Error: ExpiredToken: the security token included in the request is expired")
 hold = root / "hold.tf"
 word = re.search(r'held = "([^"]*)"', hold.read_text())[1] if hold.exists() else ""
+if cmd == "plan" and os.environ.get("FAKE_ROBOT_IN_PLAN"):  # somebody starts the Mac's robot while tofu plans
+    open(str(world) + ".mac", "a").write("bootstrap gui/1 /x/com.percolator.pushfeed2-p" + os.environ["FAKE_ROBOT_IN_PLAN"] + ".plist\n")
 if cmd == "plan" and word and f"-var=plan_read={word}" not in args:
     sys.exit("Error: HELD")
 def want():
@@ -184,8 +186,9 @@ else:
 FAKE_LAUNCHCTL = r'''
 import os, sys
 f = os.environ["FAKE_WORLD"] + ".mac"
-if sys.argv[1] == "print":  # loaded, unless it was booted out and not in again
-    label, there = sys.argv[-1].rsplit("/", 1)[-1], True
+if sys.argv[1] == "print":  # loaded, unless it was booted out and not in again; a price robot only once it was put in
+    label = sys.argv[-1].rsplit("/", 1)[-1]
+    there = not label.startswith("com.percolator.pushfeed2-")
     for l in open(f).read().splitlines() if os.path.exists(f) else []:
         if l.endswith("/" + label) or l.endswith("/" + label + ".plist"):
             there = {"bootout": False, "bootstrap": True}.get(l.split()[0], there)
@@ -429,6 +432,89 @@ class Steps(unittest.TestCase):
         # live on; then: stopped (still live), off while stopped, running dry
         self.assertEqual(a, [["on", "dry", True], ["off", "dry", False], ["off", "dry", True]])
         self.assertEqual([x for x in self.mac() if not x.startswith("ecs:")], [], "a price step touches nothing on the Mac")
+
+    def robot_in(self, n):
+        with open(str(self.world) + ".mac", "a") as f:
+            f.write(f"bootstrap gui/1 /x/com.percolator.pushfeed2-p{n}.plist\n")
+
+    def refused_by_the_look(self, args, n, applies, **extra):
+        before = self.tf()
+        code, out = self.step(*args, **extra)
+        self.assertEqual((code, len(self.applies()), self.tf()), (2, applies, before), out)
+        self.assertIn(f"the Mac's com.percolator.pushfeed2-p{n} is loaded", out)
+
+    def test_price_live_asks_the_same_look_as_ecs(self):
+        for k, n in (("a", 1), ("b", 2)):
+            self.robot_in(n)
+            self.refused_by_the_look(("price-live", k), n, 0)
+            self.assertEqual(self.step("back")[0], 2, "no way back is written for a step that did not begin")
+
+    def test_the_look_is_at_the_robot_of_that_seat_only(self):
+        self.robot_in(2)
+        code, out = self.step("price-live", "a")
+        self.assertEqual(code, 0, out)
+
+    def test_a_seat_with_its_own_key_is_not_asked(self):
+        (self.origin / "aws/devnet/devnet.tfvars").write_text(TFVARS.replace("moved_key = true", "moved_key = false"))
+        self.git(self.origin, "commit", "-qam", "own keys")
+        self.robot_in(1)
+        code, out = self.step("price-live", "a")
+        self.assertEqual(code, 0, out)
+
+    def test_the_look_is_made_again_just_before_the_apply(self):
+        self.refused_by_the_look(("price-live", "a"), 1, 0, FAKE_ROBOT_IN_PLAN="1")
+        self.assertEqual(self.step("back")[0], 2, "no way back is written for a step that applied nothing")
+
+    def test_a_second_run_of_price_live_asks_too(self):
+        self.assertEqual(self.step("price-live", "a")[0], 0)
+        self.robot_in(1)
+        self.refused_by_the_look(("price-live", "a"), 1, 1)
+
+    def test_every_step_that_replaces_a_live_seat_asks(self):
+        self.assertEqual(self.step("price-live", "a")[0], 0)
+        self.robot_in(1)
+        new = self.tmp / "manifest.json"
+        new.write_text('{"programs":{"x":{}}}')
+        for args in (("seats-image", NEW), ("manifest", str(new)), ("orders-live", "a")):
+            self.refused_by_the_look(args, 1, 1)
+        self.assertFalse(self.disabled(1), "the Mac's order server is as before")
+
+    def test_the_main_task_steps_do_not_ask(self):
+        self.assertEqual(self.step("price-live", "a")[0], 0)
+        self.robot_in(1)
+        code, out = self.step("keeper-live")
+        self.assertEqual(code, 0, out)
+
+    def test_the_way_back_to_dry_is_never_stopped_by_the_look(self):
+        self.assertEqual(self.step("price-live", "a")[0], 0)
+        self.robot_in(1)
+        code, out = self.step("back")
+        self.assertEqual((code, self.state()["a"]["env"]["LIVE"], self.state()["a"]["run"]), (0, "off", True), out)
+
+    def robot_out(self, n):
+        with open(str(self.world) + ".mac", "a") as f:
+            f.write(f"bootout gui/1/com.percolator.pushfeed2-p{n}\n")
+
+    def test_the_way_back_of_the_order_step_stops_the_seat_and_asks_before_it_starts_it_again(self):
+        self.assertEqual(self.step("price-live", "a")[0], 0)
+        self.assertEqual(self.step("orders-live", "a")[0], 0)
+        self.robot_in(1)
+        code, out = self.step("back")  # the stop goes through; the seat, whose price setting stays on, is not put up again
+        self.assertEqual((code, self.state()["a"]["run"], self.state()["a"]["env"]["ORDERS"]), (3, False, "dry"), out)
+        self.assertIn("the Mac's com.percolator.pushfeed2-p1 is loaded", out)
+        self.robot_out(1)
+        code, out = self.step("back")
+        self.assertEqual((code, self.state()["a"]["run"], self.state()["a"]["env"]["ORDERS"]), (0, True, "dry"), out)
+
+    def test_a_refused_way_back_of_an_image_goes_through_once_the_robot_is_out(self):
+        self.assertEqual(self.step("price-live", "a")[0], 0)
+        self.assertEqual(self.step("seats-image", NEW)[0], 0)
+        self.robot_in(1)
+        code, out = self.step("back")
+        self.assertEqual((code, self.state()["a"]["image"]), (2, IMG + NEW), out)
+        self.robot_out(1)
+        code, out = self.step("back")
+        self.assertEqual((code, self.state()["a"]["image"]), (0, IMG + OLD), out)
 
     def test_a_failed_check_says_so_and_back_undoes(self):
         code, out = self.step("price-live", "b", FAKE_NO_LAND="1")

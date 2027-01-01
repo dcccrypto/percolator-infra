@@ -14,6 +14,7 @@
                                   the keepers elsewhere that the task misses when they stop signing, and the alarm for it
   step.py manifest [FILE]         the public stack manifest of the switch (W6b). Main task and seats are replaced.
   step.py price-live a|b          a seat's robot posts (W7). First read the private page (aws/RUNBOOK-failures.md).
+                                  A step that puts up a running seat with moved_key and live = true asks the same look as ecs.py.
   step.py orders-live a|b         a seat's price server takes over the Mac's (W7): Mac, then AWS, then DNS
   step.py back                    undo the last step
 
@@ -408,6 +409,14 @@ def build(name, args, tf):
     return new, rules, checks
 
 
+def same_look_as_ecs(tf, rules):
+    """before a step replaces or starts a seat that runs and posts with a moved key: ecs.py's look at the Mac's robot of that key. Loaded = refused"""
+    for k in seats_of(tf):
+        name = f"com.percolator.pushfeed2-p{SEAT_IDX[k]}"
+        if f"aws_ecs_service.seat_{k}[0]" in rules and all(seat_get(tf, k, s) == "true" for s in ("moved_key", "run", "live")) and is_in(name):
+            raise Refused(f"seat {k} is NOT started: the Mac's {name} is loaded")
+
+
 # ---- tofu, logs ----------------------------------------------------------------------------------------------------------------------------
 def held(root):
     """the word in hold.tf while tofu's state is older than what runs; "" when nothing is held"""
@@ -443,6 +452,7 @@ def plan_apply(root, rules, label):
             login()  # a slow plan can use up most of it
         except Failed as e:
             raise Refused(str(e))
+        same_look_as_ecs((root / TF).read_text(), rules)  # last, as ecs.py: a plan takes minutes
         try:
             run_to_the_end(TOFU + d + ["apply", "-input=false", "-no-color", out])
         except Failed as e:
@@ -945,6 +955,8 @@ def step(root, name, args):
         if "programs" not in json.loads(text):
             raise Refused(f"{src} is not a stack manifest")
     new, rules, checks = build(name, args, files[TF])
+    if name == "price-live":  # before anything is written, and when there is nothing left to apply
+        same_look_as_ecs(new, rules)
     if name == "helper-on":
         parameter_there("helper-keypair")  # without it the whole task would not start: the indexer too
     if name == "indexer-new":
