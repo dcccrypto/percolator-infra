@@ -158,6 +158,8 @@ def log_of(w, tid, since):
     if t["k"] == MAIN:
         e = env(w, t["td"])
         out = [f'{{"keeper":"saver","mode":"{"live" if e["LIVE"] == "on" else "dry"}"}}', '{"keeper":"outsider","code":0}', "lean indexer on http://127.0.0.1:8791"]
+        if os.environ.get("FAKE_NO_INDEXER") == w["tds"][t["td"]]["containerDefinitions"][0]["image"]:
+            out.pop()  # the task runs, its indexer does not
         if e.get("HELPER") == "on":
             sees = 0 if os.environ.get("FAKE_BLIND") else 6
             out.append(f'{{"keeper":"helper","mode":"{"live" if e["HELPER_LIVE"] == "on" and e["LIVE"] == "on" else "dry"}","markets":{sees}}}')
@@ -189,7 +191,7 @@ def aws(a):
         if a[:2] == ["ecs", "describe-services"]:
             s = w["services"][opt("--services")[-1]]
             n = sum(t["k"] == opt("--services")[-1] and t["status"] == "RUNNING" for t in w["tasks"].values())
-            out = {"services": [{"status": "ACTIVE", "taskDefinition": s["td"], "desiredCount": s["desired"], "runningCount": n, "deploymentConfiguration": {"maximumPercent": int(os.environ.get("FAKE_MOST", "100")), "minimumHealthyPercent": 0},
+            out = {"services": [{"status": "ACTIVE", "taskDefinition": s["td"], "desiredCount": s["desired"], "runningCount": n, "deploymentConfiguration": {"maximumPercent": int(os.environ.get("FAKE_MOST", os.environ.get("FAKE_MOST_LATE", "100") if (W / "calls").exists() and "update-service" in (W / "calls").read_text() else "100")), "minimumHealthyPercent": 0},
                                  "deployments": [{"status": "PRIMARY", "taskDefinition": s["td"], "desiredCount": s["desired"], "runningCount": n, "rolloutState": s["state"]}]}]}
         elif a[:2] == ["ecs", "describe-task-definition"]:
             out = {"taskDefinition": w["tds"][opt("--task-definition")]}

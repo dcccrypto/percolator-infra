@@ -8,7 +8,7 @@ The current copy is only read too. Prices are not on the chain, so the price his
 Refused: a name that already holds a copy, a filled file that lacks a trade of the current copy, another stack.
 Needs litestream 0.5.21 (SEED_LITESTREAM=path). Run it from the checkout that applies, just before the step.
 """
-import os, pathlib, re, shlex, sqlite3, subprocess, sys, tempfile, time
+import json, os, pathlib, re, shlex, sqlite3, subprocess, sys, tempfile, time
 
 HERE = pathlib.Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -53,6 +53,16 @@ def tables(db):
     return {t: db.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0] for (t,) in db.execute("SELECT name FROM main.sqlite_master WHERE type='table' AND name NOT LIKE '\\_litestream%' ESCAPE '\\' ORDER BY name")}
 
 
+def inside(db):
+    """what a copy is known by: its rows, table by table, and whose history it is"""
+    return {"rows": tables(db), "meta": dict(db.execute("SELECT k, v FROM meta WHERE k IN ('genesis', 'dex', 'core', 'backfilled', 'decoder')"))}
+
+
+def sent(root, name):
+    """the file in which this checkout keeps what it sent under that name (git does not see it)"""
+    return root / f"aws/devnet/.step-seed-{name}.json"
+
+
 def carry(new, old):
     """into `new` (with `old` attached): the minutes of prices before the new file's own first one, market by market.
     market_state is left alone: its firstMs says since when THIS file has watched, and funding over 8 h must stay unknown until it has (#597)."""
@@ -65,19 +75,22 @@ def carry(new, old):
     return new.execute("SELECT count(*) FROM candles_1m").fetchone()[0] - before
 
 
-def there(f, name):
-    """what an earlier run left under the name: may the step go on with it?"""
+def there(f, name, record):
+    """what an earlier run left under the name: may the step go on with it? Only if it is, row for row, what that run sent"""
     db = sqlite3.connect(f)
     try:
         if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
             raise ValueError("damaged")
-        meta = dict(db.execute("SELECT k, v FROM meta"))
-        if not meta.get("decoder") or not meta.get("backfilled"):
-            raise ValueError("not a full file of the new indexer")
-        n, last = db.execute("SELECT count(*) FROM trades").fetchone()[0], db.execute("SELECT max(t) FROM candles_1m").fetchone()[0]
-        return f"It is WHOLE: {n} trades, prices to {time.strftime('%d %b %H:%MZ', time.gmtime((last or 0) / 1000))}. If the last run of this script was cut off, it had done its work: go on with indexer-new {name}"
+        got = inside(db)
+        if not record.exists():
+            raise ValueError("this checkout has no record of having sent it")
+        want = json.loads(record.read_text())
+        if got != want:
+            raise ValueError(f"it holds {got['rows'].get('trades')} trades, {want['rows'].get('trades')} were sent, or another table differs; in order only if the main task has run on it since: ecs.py look")
+        last = db.execute("SELECT max(t) FROM candles_1m").fetchone()[0]
+        return f"It is WHOLE: {got['rows']['trades']} trades, as they were sent, prices to {time.strftime('%d %b %H:%MZ', time.gmtime((last or 0) / 1000))}. The last run of this script was cut off after its work: go on with indexer-new {name}"
     except (sqlite3.Error, ValueError) as x:
-        return f"It is NOT WHOLE ({x}): do not run indexer-new; that name has to be emptied by hand first"
+        return f"It is NOT WHOLE, or not known to be ({x}): do not run indexer-new; that name has to be emptied by hand first"
     finally:
         db.close()
 
@@ -98,7 +111,7 @@ def seed(root, name, filled):
         except Refused as x:
             raise Refused(f"what {name} holds can not be read back: {x}\nIf that was no lost connection: do not run indexer-new; that name has to be emptied by hand first")
         if taken:
-            raise Refused(f"{name} already holds a copy; a copy is never written over. {there(tmp / 'there.sqlite', name)}")
+            raise Refused(f"{name} already holds a copy; a copy is never written over. {there(tmp / 'there.sqlite', name, sent(root, name))}")
         if not restore(f"{base}/{current}", tmp / "old.sqlite"):
             raise Refused(f"no current copy at {current}")
         src = sqlite3.connect(filled.resolve().as_uri() + "?mode=ro", uri=True)
@@ -128,17 +141,18 @@ def seed(root, name, filled):
         candles = carry(new, "old")
         new.execute("COMMIT")
         new.execute("DETACH old")
-        want = tables(new)
+        want = inside(new)
         new.close()
+        sent(root, name).write_text(json.dumps(want))  # before the first byte goes up: a run that is cut off leaves the record
         litestream("replicate", "-once", str(tmp / "new.sqlite"), f"{base}/{name}")
         if not restore(f"{base}/{name}", tmp / "back.sqlite"):
             raise Refused(f"uploaded, but nothing can be restored from {name}: do not run the step")
         back = sqlite3.connect(tmp / "back.sqlite")
-        got = tables(back)
+        got = inside(back)
         back.close()
         if got != want:
             raise Refused(f"what comes back from {name} differs ({got} for {want}): do not run the step")
-    step.say(f"SEEDED {name}: trades {want['trades']} (current copy {had}, all there, {changed} read differently), {candles} minutes of prices carried over")
+    step.say(f"SEEDED {name}: trades {want['rows']['trades']} (current copy {had}, all there, {changed} read differently), {candles} minutes of prices carried over")
     step.say(f"next, at once: aws/scripts/step.py indexer-new sha256:<image> {name}")
 
 

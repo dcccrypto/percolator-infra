@@ -1,5 +1,5 @@
 """ecs.py, whole steps against standin_ecs.py. After each: did two sides ever sign with one key?"""
-import base64, gzip, json, os, pathlib, plistlib, re, shutil, signal, subprocess, sys, tempfile, threading, unittest
+import base64, gzip, json, os, pathlib, plistlib, random, re, shutil, signal, subprocess, sys, tempfile, threading, unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -766,7 +766,7 @@ class Move(unittest.TestCase):
         """killed after the registration, then after the update of the service: indexer-back and the step itself both work from there"""
         text = self.with_database()
         new = text.replace(self.OLD_COPY, self.NEW_COPY)
-        for n, back in ((1, 2), (2, 0)):  # cut after the registration the running task was never touched: there is nothing to undo, and it says so
+        for n, back in ((1, 0), (2, 0)):  # cut after the registration the running task was never touched: it is back already
             (self.w / "cut").write_text(str(n))
             code, out = self.step("indexer-new", NEW, self.NEW_COPY, FAKE_CUT="1")
             self.assertEqual(code, -signal.SIGKILL, out)
@@ -776,6 +776,175 @@ class Move(unittest.TestCase):
             self.assertEqual((code, self.seat("e")["image"], self.database()), (0, IMG + NEW, new), out)
             code, out = self.step("indexer-back")
             self.assertEqual((code, self.database()), (0, text), out)
+
+    # ---- three releases of the indexer, A then B then C: the way back leads to the pair of before the LAST step, never one further ------------------
+    THIRD, COPY_C = "sha256:" + "3" * 64, "lean-" + "3" * 8 + ".sqlite"
+    A, B, C = ("1" * 4, OLD_COPY), ("2" * 4, NEW_COPY), ("3" * 4, COPY_C)
+
+    def pair(self):
+        """the main task's image (its last 4 letters) and its copy"""
+        return self.seat("e")["image"][-4:], re.search(r"lean-[0-9a-f]{8}\.sqlite", self.database())[0]
+
+    def on_b(self):
+        """B came the last time and runs; C waits in the bucket"""
+        self.with_database(copies=(self.NEW_COPY, self.COPY_C))
+        Web.indexer = "3" * 40
+        code, out = self.step("indexer-new", NEW, self.NEW_COPY)
+        self.assertEqual((code, self.pair()), (0, self.B), out)
+
+    def cut(self, n, *args, **extra):
+        (self.w / "cut").write_text(str(n))
+        code, out = self.step(*args, FAKE_CUT="1", **extra)
+        self.assertEqual(code, -signal.SIGKILL, out)
+
+    def back_to(self, pair):
+        """typed twice: both times DONE, and on that pair"""
+        for _ in range(2):
+            code, out = self.step("indexer-back")
+            self.assertEqual((code, self.pair(), "DONE indexer-back" in out), (0, pair, True), out)
+
+    def test_back_after_a_third_indexer_that_did_not_start(self):
+        self.on_b()
+        code, out = self.step("indexer-new", self.THIRD, self.COPY_C, FAKE_BAD_IMAGE=IMG + self.THIRD)
+        self.assertEqual((code, self.pair()), (3, self.B), out)
+        self.back_to(self.B)
+
+    def test_back_after_a_third_indexer_cut_off(self):
+        for n in (1, 2):
+            with self.subTest(cut=n):
+                self.on_b()
+                self.cut(n, "indexer-new", self.THIRD, self.COPY_C)
+                self.back_to(self.B)
+                self.doCleanups()
+                self.setUp()
+
+    def test_back_twice_from_a_third_indexer(self):
+        self.on_b()
+        self.assertEqual((self.step("indexer-new", self.THIRD, self.COPY_C)[0], self.pair()), (0, self.C))
+        self.back_to(self.B)
+        # and the way forward and back once more, also over a second image on C
+        fourth = "sha256:" + "4" * 64
+        for d in (self.THIRD, fourth):
+            self.assertEqual(self.step("indexer-new", d, self.COPY_C)[0], 0)
+        self.back_to(self.B)
+
+    def test_back_from_a_third_indexer_cut_off_and_typed_again(self):
+        for n in (1, 2):
+            with self.subTest(cut=n):
+                self.on_b()
+                self.assertEqual(self.step("indexer-new", self.THIRD, self.COPY_C)[0], 0)
+                self.cut(n, "indexer-back")
+                self.back_to(self.B)
+                self.doCleanups()
+                self.setUp()
+
+    def test_back_is_refused_when_another_checkout_did_the_last_step(self):
+        """DONE means back. What this checkout's journal can not tell is refused, and nothing is changed"""
+        self.with_database(copies=(self.NEW_COPY, self.COPY_C))
+        Web.indexer = "3" * 40
+        journal = self.root / "aws/devnet/.ecs-journal.jsonl"
+        self.assertEqual(self.step("indexer-new", self.THIRD, self.COPY_C, FAKE_BAD_IMAGE=IMG + self.THIRD)[0], 3)  # this checkout's last step: it fell back
+        mine = journal.read_text()
+        self.assertEqual(self.step("indexer-new", NEW, self.NEW_COPY)[0], 0)
+        other = [l for l in journal.read_text().splitlines(True) if l not in mine]
+        for rows in (mine, None):  # B came from another checkout; then also: this one only put a second image onto it
+            if rows is None:
+                journal.unlink()
+                self.assertEqual(self.step("indexer-new", "sha256:" + "5" * 63 + "2", self.NEW_COPY)[0], 0)
+            else:
+                journal.write_text(rows)
+            n, was = self.calls(), self.pair()
+            code, out = self.step("indexer-back")
+            self.assertEqual((code, self.calls(), self.pair(), "DONE" in out), (2, n, was, False), out)
+            self.assertIn("another checkout", out)
+        journal.write_text("".join(other))
+        self.back_to(self.A)
+
+    def test_three_indexers_in_any_order(self):
+        """steps, cuts, lost connections and images that do not start, by lot: image and copy never come apart, and a DONE of the way back is on the pair of before the last step"""
+        pairs = {"A": (OLD, self.OLD_COPY), "B": (NEW, self.NEW_COPY), "B2": ("sha256:" + "5" * 63 + "2", self.NEW_COPY), "C": (self.THIRD, self.COPY_C), "C2": ("sha256:" + "4" * 64, self.COPY_C)}
+        for lot in range(int(os.environ.get("LOT_FROM", 0)), int(os.environ.get("LOT_TO", 4))):
+            r, said = random.Random(lot), []
+            self.with_database(copies=(self.NEW_COPY, self.COPY_C))
+            Web.indexer = "3" * 40
+            before, last = {}, None  # copy -> the other copy that was in use when a step to it began; the copy of the last step
+            for _ in range(10):
+                name, extra = r.choice(["B", "B", "B2", "C", "C", "C2", "back", "back", "back"]), {}
+                chance = r.random()
+                if chance < .25:
+                    extra["FAKE_CUT"] = "1"
+                    (self.w / "cut").write_text(r.choice("12"))
+                elif chance < .45:
+                    extra["FAKE_LOST"] = "1"
+                    (self.w / "lost").write_text(r.choice("12"))
+                if r.random() < .3:
+                    extra["FAKE_BAD_IMAGE"] = IMG + r.choice(list(pairs.values()))[0]
+                was = (self.seat("e")["image"][len(IMG):], self.pair()[1])
+                code, out = self.step(*(("indexer-back",) if name == "back" else ("indexer-new", *pairs[name])), **extra)
+                if name != "back" and was != pairs[name]:
+                    last = pairs[name][1]
+                    if was[1] != last:
+                        before[last] = was[1]
+                now = (self.seat("e")["image"][len(IMG):], self.pair()[1])
+                said.append((name, extra, code, now[1]))
+                self.assertIn(now, pairs.values(), said)
+                if code == 0:
+                    self.assertEqual(now[1], before[last] if name == "back" else pairs[name][1], (lot, said, out))
+                    self.assertEqual(self.state()["services"]["e"]["state"], "COMPLETED", (lot, said, out))
+            for _ in range(3):  # an update that ECS still takes back may meet the first one
+                code, out = self.step("indexer-back")
+                if code != 3:
+                    break
+            self.assertEqual((code, self.pair()[1]), (0, before[last]) if last else (2, self.OLD_COPY), (lot, said, out))
+            self.assertEqual([self.seat(k)["image"] for k in "ab"], [IMG + OLD] * 2)
+            self.doCleanups()
+            self.setUp()
+
+    # ---- DONE of a step that is typed again: after the same looks as the first time -------------------------------------------------------------------
+    def test_a_step_typed_again_waits_for_an_image_that_does_not_start(self):
+        """cut off after the update, and ECS is about to take the image back"""
+        for args in (("indexer-new", NEW, self.NEW_COPY), ("main-image", NEW)):
+            with self.subTest(args[0]):
+                self.with_database()
+                bad = {"FAKE_BAD_IMAGE": IMG + NEW}
+                self.cut(2, *args, **bad)
+                n = self.calls()
+                code, out = self.step(*args, **bad)
+                self.assertEqual((code, self.seat("e")["image"], self.calls(), "DONE" in out), (3, IMG + OLD, n, False), out)
+                self.assertIn("not seen to work", out)
+                self.doCleanups()
+                self.setUp()
+
+    def test_a_step_typed_again_looks_at_the_log_too(self):
+        """ECS calls the task good, and it does not do what the DONE says"""
+        self.prepared()
+        self.helper_ready()
+        self.cut(2, "helper-on", HELPER, FAKE_BLIND="1")
+        code, out = self.step("helper-on", HELPER, FAKE_BLIND="1")
+        self.assertEqual((code, "DONE" in out, "not seen to work" in out), (3, False, True), out)
+        code, out = self.step("helper-on", HELPER)
+        self.assertEqual((code, "DONE helper-on" in out), (0, True), out)
+        self.doCleanups()
+        self.setUp()
+        self.with_database()
+        no = {"FAKE_NO_INDEXER": IMG + NEW}
+        self.cut(2, "indexer-new", NEW, self.NEW_COPY, **no)
+        code, out = self.step("indexer-new", NEW, self.NEW_COPY, **no)
+        self.assertEqual((code, "DONE" in out, "not seen to work" in out), (3, False, True), out)
+        code, out = self.step("indexer-new", NEW, self.NEW_COPY)
+        self.assertEqual((code, "DONE indexer-new" in out), (0, True), out)
+        self.cut(2, "indexer-back")
+        code, out = self.step("indexer-back", FAKE_NO_INDEXER=IMG + OLD)
+        self.assertEqual((code, "DONE" in out, "not seen to work" in out), (3, False, True), out)
+
+    def test_nothing_changed_is_never_said_after_a_change(self):
+        """the service shows another setting right after the update: that is no refusal any more"""
+        self.with_database()
+        late = {"FAKE_MOST_LATE": "200"}
+        code, out = self.step("indexer-new", NEW, self.NEW_COPY, **late)
+        self.assertEqual((code, "nothing changed" in out, "is not known" in out), (3, False, True), out)
+        (self.w / "calls").unlink()
+        self.back_to(self.A)
 
 
 if __name__ == "__main__":
