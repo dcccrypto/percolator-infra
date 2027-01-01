@@ -40,4 +40,5 @@ jobs:
           LEASE_SECRET: ${{ secrets.LEASE_SECRET }}
           LITESTREAM_PEER_KEY: ${{ secrets.LITESTREAM_PEER_KEY }}
           CF_TUNNEL_TOKEN: ${{ secrets.CF_TUNNEL_TOKEN }}
+        shell: bash      # with pipefail; without it the step is as green as tee, whatever the release did
         run: scripts/deploy-all.sh "${{ inputs.environment }}" "${{ inputs.keeper_sha }}" "${{ inputs.indexer_sha }}" | tee -a "$GITHUB_STEP_SUMMARY"
