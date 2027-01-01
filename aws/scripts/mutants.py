@@ -179,6 +179,7 @@ def one(m):
         if old not in text:
             return name, "SITE-MISSING"
         p.write_text(text.replace(old, new, 1))
+        shutil.copy(t / "aws/devnet/tests/allow_destroy_override.tf", t / "aws/devnet")  # the test must be able to delete what it made
         if file.startswith("images/"):
             tests = sorted(str(x) for x in (t / "images/devnet-one").glob("*.test.mjs"))
             try:

@@ -47,4 +47,4 @@ echo "$(cat ~/.config/percolator-cloudflare/devnet-launch-mac.id).cfargotunnel.c
 Again: `$E start` for the seats, `WORD=yes ~/leanmig/lanes/aws-move-1231/draft/mac-off.sh on` for the Mac. About 4 minutes until orders fill.
 
 ## tofu
-Held since 31 Dec: every plan and apply is refused. `tofu destroy` is not: it stops all of AWS. `RUNBOOK-ecs.md`, "When EC2 answers again".
+Held since 31 Dec: every plan and apply is refused. The hold does not stop `tofu destroy`. `prevent_destroy` on the seats' disks and the database bucket refuses a destroy plan of the whole stack, in a checkout that has these lines; one that leaves those out (`-target`, `-exclude`) is not covered and can stop what runs. `RUNBOOK-ecs.md`, "When EC2 answers again".

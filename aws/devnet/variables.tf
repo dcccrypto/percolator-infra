@@ -350,7 +350,7 @@ variable "log_days" {
 }
 variable "budget_usd" {
   type    = number
-  default = 75 # main task about 23 USD, each price seat about 16, the rest about 2 (RUNBOOK.md, cost)
+  default = 75 # under the total of about 78 USD: the main task and each price seat about 23, the database copy about 8 (RUNBOOK.md, cost)
 }
 variable "alert_email" {
   type        = string
