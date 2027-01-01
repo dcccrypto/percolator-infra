@@ -15,17 +15,21 @@ which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). 
   ecs.py stop | start           the emergency stop of both seats, and back as they were. The Mac's own: live-test-1225/scripts/stop-all.sh
   ecs.py main-image sha256:..   the main task (saver, outsider, indexer, limit store) to that image; its indexer has to be the one of today
                                 robot-image and main-image take along the program hashes of this checkout's address files
+  ecs.py indexer-new sha256:.. lean-<8 hex>.sqlite   the main task to an image with ANOTHER indexer and to its own, already filled copy of the
+                                database (seed-indexer.py), both in one step. The copy in use is not touched
+  ecs.py indexer-back           undoes the last indexer-new of this checkout: the image and the copy of before it, both. Only while the main task runs what that step
+                                brought; else nothing is changed (exit 2; 3 if it is back already and not seen to work), and the text says what leads on
   ecs.py helper-allow           the main task's start role may read the parameter helper-keypair (one line more in its one policy, nothing else)
   ecs.py helper-on PUBKEY       a helper beside the Mac's, DRY, with its own new key (parameter helper-keypair)
   ecs.py helper-live            that helper signs
   ecs.py helper-back            no helper on AWS, from every state
-                                main-image and each helper step start the main task anew: about 5 minutes without its indexer and limit store
+                                main-image, the indexer steps and each helper step start the main task anew: about 5 minutes without its indexer and limit store
 
 One key signs in one place: a key moves only when the side that had it is seen stopped. ECS starts a seat's new task after the old one is gone
 (maximumPercent 100). The settings that a seat falls back to are the dry ones.
 When something fails: percolator-ops (private), runbooks/infra/RUNBOOK-failures.md.
 What was changed by ECS is not in tofu's state: aws/RUNBOOK-ecs.md, "When EC2 answers again".
-Exit: 0 done. 2 refused, nothing changed. 3 something was changed and a check failed: the text says how it stands.
+Exit: 0 done. 2 refused, nothing changed. 3 a step failed: the text says whether something was changed, and how it stands.
 """
 import base64, fcntl, gzip, json, os, pathlib, plistlib, re, subprocess, sys, tempfile, time
 
@@ -77,8 +81,9 @@ def secrets_of(td):
     return {e["name"]: e["valueFrom"] for e in td["containerDefinitions"][0].get("secrets") or []}
 
 
-def changed(td, image=None, env=None, secrets=None, cpu=None):
-    """that definition with another image, another CPU share, other settings and other secrets (None = without it), registered. -> its arn (the same one when nothing differs)"""
+def changed(td, image=None, env=None, secrets=None, cpu=None, first=lambda: None):
+    """that definition with another image, another CPU share, other settings and other secrets (None = without it), registered. -> its arn (the same one when nothing differs).
+    `first` is called when something differs, before anything is changed"""
     new = json.loads(json.dumps({x: td[x] for x in TAKES if td.get(x) not in (None, [], "")}))
     box = new["containerDefinitions"][0]
     box["image"] = image or box["image"]
@@ -88,6 +93,7 @@ def changed(td, image=None, env=None, secrets=None, cpu=None):
     new["cpu"] = cpu or td["cpu"]
     if (box["image"], env_of(new), secrets_of(new), new["cpu"]) == (td["containerDefinitions"][0]["image"], env_of(td), secrets_of(td), td["cpu"]):
         return td["taskDefinitionArn"]
+    first()
     with tempfile.NamedTemporaryFile("w", suffix=".json") as f:  # addresses of secrets, never their values
         json.dump(new, f)
         f.flush()
@@ -123,7 +129,13 @@ def deploy(k, arn, count, minutes=12):
         if signing and pids(job(n)):
             raise Failed(f"seat {k} is NOT started: the Mac's {job(n)} is loaded")
     S.ecs("update-service", "--cluster", S.CLUSTER, "--service", S.family(k), "--task-definition", arn, "--desired-count", str(count))
+    try:
+        settles(k, arn, count, minutes)
+    except Refused as e:
+        raise Failed(str(e))  # refused is what changed nothing, and this did
 
+
+def settles(k, arn, count, minutes=12):
     def probe():
         s = service(k)
         if s["taskDefinition"] != arn:
@@ -343,6 +355,16 @@ def look():
     for n in range(3):
         ok, seen = trades(n)
         say(f"order server {n + 1}: {'trades' if ok else 'DOES NOT TRADE'}. {seen}")
+    try:
+        s = service(None)
+        td = definition(s["taskDefinition"])
+        try:
+            history = copy_of(td)[1]
+        except Refused:
+            history = "unknown"
+        say(f"main task: {short(s['taskDefinition'])}, {s['runningCount']} of {s['desiredCount']} running, {td['containerDefinitions'][0]['image'][-64:][:12]}, history {history}")
+    except (Failed, Refused, *UNREAD) as x:  # the seats and the Mac are said all the same
+        say(f"main task: not known ({told(x).splitlines()[0][:160]})")
     if not S.is_in(FEED):
         say(FEED_OFF)
     say(f"the Mac's feed reads {'the list of robot 0' if feed_lists() else 'all three lists'}, {feed_state()} markets with a fresh price")
@@ -702,18 +724,39 @@ def main_task():
     return definition(s["taskDefinition"])
 
 
+UNREAD = (ValueError, KeyError)  # AWS answered, and the answer was cut or holds something else
+
+
+def told(e):
+    return f"an answer that can not be read ({type(e).__name__}: {e})" if isinstance(e, UNREAD) else str(e)
+
+
+def main_works(arn, need, expect):
+    """the looks behind each DONE of a main-task step, the same ones for a step that is typed again: ECS calls the task good, and its log says what `need` asks for"""
+    settles(None, arn, 1)
+    S.check(None, S.INDEXER_UP + need, expect)
+
+
 def main_deploy(td, need, **what):
-    arn = changed(td, **what)
-    if arn == td["taskDefinitionArn"]:
+    was = td["taskDefinitionArn"]
+    expect = {"image": what.get("image") or td["containerDefinitions"][0]["image"], "env": {n: v for n, v in (what.get("env") or {}).items() if v is not None}}
+    arn = changed(td, first=lambda: remember("main", was), **what)  # the journal has the step before anything is changed: indexer-back goes by its last indexer-new row
+    if arn == was:
+        try:
+            main_works(arn, need, expect)  # a step that was cut off may have asked for it only now
+        except (Failed, *UNREAD) as e:
+            raise Failed(f"{told(e)}\nThe main task had these settings already and nothing was changed now, but it is not seen to work with them. `look` says what it runs; then this step again, or its way back")
         return say("the main task is so already")
-    remember("main", td["taskDefinitionArn"])
     try:
         deploy(None, arn, 1)
-        S.check(None, S.INDEXER_UP + need, {"image": what.get("image") or td["containerDefinitions"][0]["image"], "env": {n: v for n, v in (what.get("env") or {}).items() if v is not None}})
-    except Failed as e:
-        say(f"NOT GOOD: {e}\nback to {short(td['taskDefinitionArn'])}")
-        deploy(None, td["taskDefinitionArn"], 1)
-        S.check(None, S.INDEXER_UP, {})
+        main_works(arn, need, expect)
+    except (Failed, Refused, *UNREAD) as e:
+        say(f"NOT GOOD: {told(e)}\nback to {short(td['taskDefinitionArn'])}")
+        try:
+            deploy(None, td["taskDefinitionArn"], 1)
+            S.check(None, S.INDEXER_UP, {})
+        except (Failed, *UNREAD) as y:
+            raise Failed(f"{told(y)}\nThe main task was to go back to {short(td['taskDefinitionArn'])}, and whether it did is not known. `look` says what it runs; then this step again, or its way back")
         raise Failed("the main task runs as before again")
 
 
@@ -755,7 +798,7 @@ def helper_on(pubkey):
     if e.get("HELPER") == "on" and e.get("HELPER_PUBKEY") != pubkey:
         raise Refused("another helper is there: helper-back first")
     if e.get("HELPER_LIVE") == "on":
-        return say("the helper signs already")
+        return say("the helper is set to sign already: helper-live again looks whether it does")
     taken = set(re.split(r"[,=]", ",".join(v for n, v in e.items() if n.endswith(("KEYS", "PUBKEY", "PUBKEYS")) and n != "HELPER_PUBKEY")))
     if pubkey in taken and e.get("HELPER") != "on":
         raise Refused("another process signs with that key, or it is on the list of keys that never go to AWS: make a new one")
@@ -796,9 +839,89 @@ def main_image(digest):
     td = main_task()
     old, new = (labels(x) for x in (td["containerDefinitions"][0]["image"].rsplit("@", 1)[1], digest))
     if not new.get("perc.indexer.sha") or new["perc.indexer.sha"] != old.get("perc.indexer.sha"):
-        raise Refused("the image has another indexer: that needs its own copy of the database (RUNBOOK.md, indexer-new)")
+        raise Refused("the image has another indexer: that needs its own copy of the database (indexer-new)")
     main_deploy(td, [], image=S.IMAGE + digest, env=new_hashes(td))
     say("DONE main-image")
+
+
+# ---- another indexer: its image and its copy of the database, never one without the other -----------------------------------------------------
+COPY_IN = re.compile(r"lean-(?:rewrite|[0-9a-f]{8})\.sqlite")  # the copy's name in the settings of the database copy
+
+
+def copy_of(td):
+    """-> (the unpacked settings of the database copy, the name of the one copy that they name)"""
+    try:
+        text = gzip.decompress(base64.b64decode(env_of(td)["LITESTREAM_GZ_B64"])).decode()
+    except (KeyError, ValueError, OSError, EOFError):
+        raise Refused(f"{short(td['taskDefinitionArn'])} carries no readable settings of the database copy")
+    names = COPY_IN.findall(text)
+    if len(names) != 1:
+        raise Refused(f"the settings of the database copy of {short(td['taskDefinitionArn'])} name {len(names)} copies, not one")
+    return text, names[0]
+
+
+def with_copy(td, copy):
+    """the setting with that copy's name and nothing else changed: tofu makes the same text of a devnet.tfvars that names it (file-check)"""
+    text, now = copy_of(td)
+    return base64.b64encode(gzip.compress(text.replace(now, copy).encode(), 9, mtime=0)).decode()
+
+
+def indexer_new(digest, copy):
+    if not S.DIGEST.fullmatch(digest) or not S.COPY.fullmatch(copy):
+        raise Refused("indexer-new sha256:<64 hex> lean-<8 hex of the indexer head>.sqlite")
+    S.of_that_indexer(digest, copy)
+    td = main_task()
+    now = copy_of(td)[1]
+    if (td["containerDefinitions"][0]["image"], now) == (S.IMAGE + digest, copy):
+        main_deploy(td, [])
+        mine = [r["step"][1:3] for r in indexer_steps()][-1:] == [[digest, copy]]
+        return say(f"DONE indexer-new: {copy}, and it was so already. Way back: " + (f"{sys.argv[0]} indexer-back" if mine else f"this checkout's journal does not end with it: {ELSEWHERE}"))
+    S.seeded(copy)  # on an empty name the indexer would start with no history
+    main_deploy(td, [], image=S.IMAGE + digest, env={**new_hashes(td), "LITESTREAM_GZ_B64": with_copy(td, copy)})
+    say(f"DONE indexer-new: {copy}; {now} stays as it was. Way back: {sys.argv[0]} indexer-back. Now devnet.tfvars by a pull request: image and indexer_copy")
+
+
+def indexer_steps():
+    """this checkout's own indexer-new steps, oldest first: a row each, written before the step changed anything"""
+    f = ROOT / "aws/devnet/.ecs-journal.jsonl"
+    return [r for r in map(json.loads, f.read_text().splitlines() if f.exists() else []) if r["step"][:1] == ["indexer-new"]]
+
+
+ELSEWHERE = 'indexer-back in the checkout that did it, or RUNBOOK-ecs.md, "Another indexer"'
+
+
+def indexer_back():
+    """undoes the last indexer-new of this checkout, and only that: when the main task runs exactly the image and the copy that this step brought, it goes to the image
+    and the copy of before it. In every other state nothing is changed. What was set since (a helper, a key) stays"""
+    pair = lambda x: [x["containerDefinitions"][0]["image"].removeprefix(S.IMAGE), copy_of(x)[1]]
+    rows, td = indexer_steps(), main_task()
+    now = pair(td)
+    if not rows:
+        raise Refused(f"this checkout has no record of an indexer-new, and the main task runs {' with '.join(now)}. To undo a step: {ELSEWHERE}. Look: {sys.argv[0]} look")
+    new, was = rows[-1]["step"][1:3], pair(definition(rows[-1]["before"]))
+    if now != new:
+        before = next((p for x in reversed(rows) if (p := pair(definition(x["before"])))[1] != now[1]), None)  # what ran before the copy in use came
+        lead = f"{sys.argv[0]} indexer-new {' '.join(before)}" if before else 'RUNBOOK-ecs.md, "Another indexer"'
+        if now == was:
+            main_deploy(td, [])  # changes nothing, and looks: a step that was cut off may have asked for it only now
+            on = "It is back already: this is what ran before that step, ECS calls it good and its log shows the indexer"
+            if now[1] == new[1]:  # two images with one copy
+                on += f". {now[1]} came by an earlier step: only if the copy of before it is wanted: {lead}"
+            elif before:
+                on += f". Only if what ran before the copy in use first came is wanted: {lead}"
+        else:
+            if now[1] == new[1]:
+                on = f"It reads the copy that this step named, with another image. To the image and copy of before that copy came, and with them the savers of then: {lead}"
+            elif now[1] == was[1]:
+                on = "It reads the copy of before that step already, with another image: there is nothing to undo"
+            else:
+                on = f"Something else changed it since (another checkout, or by hand): {ELSEWHERE}"
+            on += ". If a step was cut off just now, ECS may still change that: look again in 5 minutes"
+        raise Refused(f"the last indexer-new of this checkout was to {' with '.join(new)}, and the main task runs {' with '.join(now)}. {on}. Look: {sys.argv[0]} look")
+    image, copy = was
+    main_deploy(td, [], image=S.IMAGE + image, env={"LITESTREAM_GZ_B64": with_copy(td, copy)})
+    say(f"DONE indexer-back: {image} with {copy}, as before the last indexer-new" + (" (the copy is the same: that step had brought only another image)" if copy == new[1] else ". It reads on from where it stopped")
+        + ". Now devnet.tfvars by a pull request: image and indexer_copy")
 
 
 def stop():
@@ -860,6 +983,12 @@ def main(argv):
             feed(args[0] if args else "")
         elif name == "main-image":
             main_image(args[0] if args else "")
+        elif name == "indexer-new":
+            if len(args) != 2:
+                raise Refused("indexer-new sha256:<64 hex> lean-<8 hex>.sqlite")
+            indexer_new(*args)
+        elif name == "indexer-back":
+            indexer_back()
         elif name == "helper-allow":
             helper_allow()
         elif name == "helper-on":
@@ -892,6 +1021,9 @@ def main(argv):
         return 2
     except Failed as e:
         say(f"FAILED: {e}\nHow it stands: {sys.argv[0]} look")
+        return 3
+    except UNREAD as e:
+        say(f"FAILED: {told(e)}\nWhat was asked for just before may have been done. How it stands: {sys.argv[0]} look")
         return 3
 
 

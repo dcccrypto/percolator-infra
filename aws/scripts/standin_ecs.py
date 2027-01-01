@@ -122,7 +122,7 @@ def turn(w):
         if s["desired"] and not left:  # maximumPercent 100: a new task only when none is left
             live = env(w, s["td"]).get("LIVE") == "on"
             orders = env(w, s["td"]).get("ORDERS") == "live"
-            if w["tds"][s["td"]]["cpu"] == "512" and os.environ.get("FAKE_BAD_SIZE") or live and os.environ.get("FAKE_BAD_LIVE") or orders and os.environ.get("FAKE_BAD_ORDERS"):  # a task that does not start: the breaker goes back to the last definition that settled
+            if os.environ.get("FAKE_BAD_IMAGE") == w["tds"][s["td"]]["containerDefinitions"][0]["image"] or w["tds"][s["td"]]["cpu"] == "512" and os.environ.get("FAKE_BAD_SIZE") or live and os.environ.get("FAKE_BAD_LIVE") or orders and os.environ.get("FAKE_BAD_ORDERS"):  # a task that does not start: the breaker goes back to the last definition that settled
                 s["failed"] = s.get("failed", 0) + 1
                 if s["failed"] >= 2:
                     s["td"], s["failed"] = s["good"], 0
@@ -146,7 +146,10 @@ def turn(w):
         else:
             for t in left:
                 t["looks"] = t.get("looks", 0) + 1
-                if t["status"] == "RUNNING" and t["td"] == s["td"] and t["looks"] >= 2:
+                if t["status"] == "RUNNING" and t["td"] == s["td"] and s["state"] != "COMPLETED" and os.environ.get("FAKE_SICK_IMAGE") == w["tds"][t["td"]]["containerDefinitions"][0]["image"]:
+                    if t["looks"] >= 12:  # it started and wrote its lines, and its health check fails: the breaker goes back
+                        t["status"], s["td"] = "STOPPED", s["good"]
+                elif t["status"] == "RUNNING" and t["td"] == s["td"] and t["looks"] >= 2:
                     s["state"], s["good"] = "COMPLETED", s["td"]
 
 
@@ -158,6 +161,8 @@ def log_of(w, tid, since):
     if t["k"] == MAIN:
         e = env(w, t["td"])
         out = [f'{{"keeper":"saver","mode":"{"live" if e["LIVE"] == "on" else "dry"}"}}', '{"keeper":"outsider","code":0}', "lean indexer on http://127.0.0.1:8791"]
+        if os.environ.get("FAKE_NO_INDEXER") == w["tds"][t["td"]]["containerDefinitions"][0]["image"]:
+            out.pop()  # the task runs, its indexer does not
         if e.get("HELPER") == "on":
             sees = 0 if os.environ.get("FAKE_BLIND") else 6
             out.append(f'{{"keeper":"helper","mode":"{"live" if e["HELPER_LIVE"] == "on" and e["LIVE"] == "on" else "dry"}","markets":{sees}}}')
@@ -189,7 +194,7 @@ def aws(a):
         if a[:2] == ["ecs", "describe-services"]:
             s = w["services"][opt("--services")[-1]]
             n = sum(t["k"] == opt("--services")[-1] and t["status"] == "RUNNING" for t in w["tasks"].values())
-            out = {"services": [{"status": "ACTIVE", "taskDefinition": s["td"], "desiredCount": s["desired"], "runningCount": n, "deploymentConfiguration": {"maximumPercent": int(os.environ.get("FAKE_MOST", "100")), "minimumHealthyPercent": 0},
+            out = {"services": [{"status": "ACTIVE", "taskDefinition": s["td"], "desiredCount": s["desired"], "runningCount": n, "deploymentConfiguration": {"maximumPercent": int(os.environ.get("FAKE_MOST", os.environ.get("FAKE_MOST_LATE", "100") if (W / "calls").exists() and "update-service" in (W / "calls").read_text() else "100")), "minimumHealthyPercent": 0},
                                  "deployments": [{"status": "PRIMARY", "taskDefinition": s["td"], "desiredCount": s["desired"], "runningCount": n, "rolloutState": s["state"]}]}]}
         elif a[:2] == ["ecs", "describe-task-definition"]:
             out = {"taskDefinition": w["tds"][opt("--task-definition")]}
@@ -214,6 +219,13 @@ def aws(a):
         elif a[:2] == ["ecs", "describe-tasks"]:
             ids = [x.rsplit("/", 1)[1] for x in a[a.index("--tasks") + 1:] if x.startswith("arn:task/")]
             out = {"tasks": [{"taskArn": f"arn:task/{i}", "taskDefinitionArn": w["tasks"][i]["td"], "lastStatus": w["tasks"][i]["status"]} for i in ids]}
+        elif a[:2] == ["sts", "get-caller-identity"]:
+            out = "0"
+        elif a[:2] == ["s3api", "list-objects-v2"]:  # the bucket: the names in the world's list, or the folders under STANDIN_BUCKET (rehearsal)
+            assert opt("--bucket") == "percolator-devnet-indexer-0", opt("--bucket")
+            prefix, folder = opt("--prefix"), os.environ.get("STANDIN_BUCKET")
+            there = os.path.isdir(os.path.join(folder, prefix)) if folder else prefix.rstrip("/") in w.get("copies", [])
+            out = {"Contents": [{"Key": prefix + "0"}]} if there else {}
         elif a[:2] == ["ssm", "describe-parameters"]:
             name = opt("--parameter-filters").split("Values=")[1]
             out = [name] if name in w["parameters"] else []
@@ -229,7 +241,13 @@ def aws(a):
         else:
             sys.exit(f"stand-in: {' '.join(a[:2])} is not known")
         save(w)
-        print(json.dumps(out))
+        text = out if opt("--output") == "text" else json.dumps(out)
+        half = os.environ.get("FAKE_HALF")  # "1": the caller's n-th change is done, and its answer arrives cut in half. Another word: the n-th answer to that question
+        if half and a[0] == "ecs" and a[1].startswith(("update", "register") if half == "1" else half):
+            n = int((W / "half").read_text()) - 1
+            (W / "half").write_text(str(n))
+            text = text[:len(text) // 2] if n == 0 else text
+        print(text)
     return 0
 
 
@@ -310,8 +328,13 @@ if __name__ == "__main__":
     kind, rest = sys.argv[1], sys.argv[2:]
     if kind == "robot":
         robot(*rest)
+    change = kind == "launchctl" and rest[0] != "print" or rest[:1] == ["ecs"] and rest[1].startswith(("update", "register"))
+    if os.environ.get("FAKE_LOST") and kind == "aws" and (W / "lost").exists() and (W / "lost").read_text() == "0":
+        sys.exit("Could not connect to the endpoint URL")  # AWS is out of reach since the caller's n-th change; what was asked for goes on there
     code = aws(rest) if kind == "aws" else launchctl(rest)
-    if os.environ.get("FAKE_CUT") and (kind == "launchctl" and rest[0] != "print" or rest[:1] == ["ecs"] and rest[1].startswith(("update", "register"))):
+    if os.environ.get("FAKE_LOST") and kind == "aws" and change:
+        (W / "lost").write_text(str(int((W / "lost").read_text()) - 1))
+    if os.environ.get("FAKE_CUT") and change:
         n = int((W / "cut").read_text()) - 1  # the caller is killed right after its n-th change, and never sees the answer
         (W / "cut").write_text(str(n))
         if n == 0:

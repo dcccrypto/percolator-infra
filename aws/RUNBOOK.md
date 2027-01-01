@@ -90,11 +90,11 @@ The name is `lean-<first 8 of the indexer head>.sqlite`. Never write to, or dele
 2. Litestream 0.5.21 (the image's) once: download from its release, check against `checksums.txt`, `export SEED_LITESTREAM=/path/litestream`.
 3. From the checkout that applies, just before the step: `aws/scripts/seed-indexer.py lean-<8 hex>.sqlite /path/filled.sqlite` (the file may be in use).
    It takes the prices from before the file's own first minute out of the current copy, refuses a file that lacks one of its trades, uploads, and reads the upload back. It must say `SEEDED`.
-4. At once: `aws/scripts/step.py indexer-new sha256:<d> lean-<8 hex>.sqlite`. The indexer is away some minutes, then reads what happened since step 3.
+4. At once: `aws/scripts/step.py indexer-new sha256:<d> lean-<8 hex>.sqlite` (while EC2 calls fail and tofu is held: `aws/scripts/ecs.py indexer-new`, see `RUNBOOK-ecs.md`). The indexer is away some minutes, then reads what happened since step 3.
    Prices of the minutes between step 3 and the restart are not in the new copy.
 5. Look: `/ready`, and as many trades as before or more.
 
-**Way back: `step.py back`** (image and copy together; the old copy is as of the switch and is read on from the chain). After step 4, `keeper-image`
+**Way back: `step.py back`; after `ecs.py indexer-new`: `ecs.py indexer-back`** (image and copy together; the old copy is as of the switch and is read on from the chain). After step 4, `keeper-image`
 is refused: an older indexer would write into the new file.
 `indexer-new` reads the image's labels and refuses one whose indexer is not the head in the name. Another image with the same indexer: `indexer-new` with the same name.
 After a `back`, the same step with the same name works again (no new seed): that copy is read on from where it stopped, without the prices in between.
