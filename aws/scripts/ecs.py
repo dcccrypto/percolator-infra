@@ -874,32 +874,50 @@ def indexer_new(digest, copy):
     now = copy_of(td)[1]
     if (td["containerDefinitions"][0]["image"], now) == (S.IMAGE + digest, copy):
         main_deploy(td, [])
-        return say(f"DONE indexer-new: {copy}, and it was so already. Way back: {sys.argv[0]} indexer-back")
+        mine = [r["step"][1:3] for r in indexer_steps()][-1:] == [[digest, copy]]
+        return say(f"DONE indexer-new: {copy}, and it was so already. Way back: " + (f"{sys.argv[0]} indexer-back" if mine else f"this checkout's last indexer-new was another one: {ELSEWHERE}"))
     S.seeded(copy)  # on an empty name the indexer would start with no history
     main_deploy(td, [], image=S.IMAGE + digest, env={**new_hashes(td), "LITESTREAM_GZ_B64": with_copy(td, copy)})
     say(f"DONE indexer-new: {copy}; {now} stays as it was. Way back: {sys.argv[0]} indexer-back. Now devnet.tfvars by a pull request: image and indexer_copy")
 
 
+def indexer_steps():
+    """this checkout's own indexer-new steps, oldest first: a row each, written before the step changed anything"""
+    f = ROOT / "aws/devnet/.ecs-journal.jsonl"
+    return [r for r in map(json.loads, f.read_text().splitlines() if f.exists() else []) if r["step"][:1] == ["indexer-new"]]
+
+
+ELSEWHERE = 'indexer-back in the checkout that did it, or RUNBOOK-ecs.md, "Another indexer"'
+
+
 def indexer_back():
     """undoes the last indexer-new of this checkout, and only that: when the main task runs exactly the image and the copy that this step brought, it goes to the image
     and the copy of before it. In every other state nothing is changed. What was set since (a helper, a key) stays"""
-    f = ROOT / "aws/devnet/.ecs-journal.jsonl"
-    rows = [r for r in map(json.loads, f.read_text().splitlines() if f.exists() else []) if r["step"][:1] == ["indexer-new"]]
-    if not rows:
-        raise Refused("this checkout has no record of an indexer-new")
-    td, old, new = main_task(), definition(rows[-1]["before"]), rows[-1]["step"][1:3]
     pair = lambda x: [x["containerDefinitions"][0]["image"].removeprefix(S.IMAGE), copy_of(x)[1]]
-    now, was = pair(td), pair(old)
+    rows, td = indexer_steps(), main_task()
+    now = pair(td)
+    if not rows:
+        raise Refused(f"this checkout has no record of an indexer-new, and the main task runs {' with '.join(now)}. To undo a step: {ELSEWHERE}. Look: {sys.argv[0]} look")
+    new, was = rows[-1]["step"][1:3], pair(definition(rows[-1]["before"]))
     if now != new:
         before = next((p for x in reversed(rows) if (p := pair(definition(x["before"])))[1] != now[1]), None)  # what ran before the copy in use came
         lead = f"{sys.argv[0]} indexer-new {' '.join(before)}" if before else 'RUNBOOK-ecs.md, "Another indexer"'
-        if now[1] == new[1]:  # two images with one copy
-            on = f"It reads the copy that this step named, with another image. To the image and copy of before that copy came, and with them the savers of then: {lead}"
-        elif now[1] == was[1]:
-            on = "It is back already: it reads the copy of before that step" + (f". Only if one release further back is wanted: {lead}" if before else "")
+        if now == was:
+            main_deploy(td, [])  # changes nothing, and looks: a step that was cut off may have asked for it only now
+            on = "It is back already: this is what ran before that step, ECS calls it good and its log shows the indexer"
+            if now[1] == new[1]:  # two images with one copy
+                on += f". {now[1]} came by an earlier step: only if the copy of before it is wanted: {lead}"
+            elif before:
+                on += f". Only if one release further back is wanted: {lead}"
         else:
-            on = 'Another checkout did a step since: indexer-back there, or RUNBOOK-ecs.md, "Another indexer"'
-        raise Refused(f"the last indexer-new of this checkout was to {' with '.join(new)}, and the main task runs {' with '.join(now)}. {on}. If a step was cut off just now, ECS may still change that: look again in 5 minutes. Look: {sys.argv[0]} look")
+            if now[1] == new[1]:
+                on = f"It reads the copy that this step named, with another image. To the image and copy of before that copy came, and with them the savers of then: {lead}"
+            elif now[1] == was[1]:
+                on = "It reads the copy of before that step already, with another image: there is nothing to undo"
+            else:
+                on = f"Another checkout did a step since: {ELSEWHERE}"
+            on += ". If a step was cut off just now, ECS may still change that: look again in 5 minutes"
+        raise Refused(f"the last indexer-new of this checkout was to {' with '.join(new)}, and the main task runs {' with '.join(now)}. {on}. Look: {sys.argv[0]} look")
     image, copy = was
     main_deploy(td, [], image=S.IMAGE + image, env={"LITESTREAM_GZ_B64": with_copy(td, copy)})
     say(f"DONE indexer-back: {image} with {copy}, as before the last indexer-new" + (" (the copy is the same: that step had brought only another image)" if copy == new[1] else ". It reads on from where it stopped")

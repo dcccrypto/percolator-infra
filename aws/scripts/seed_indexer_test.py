@@ -178,8 +178,11 @@ class Seed(unittest.TestCase):
         f = self.tmp / "ls.py"
         f.write_text(FAKE.replace('elif a[0] == "restore":\n', 'elif a[0] == "restore":\n    if "back" in a[a.index("-o") + 1]: sys.exit(1)\n'))
         self.refused("litestream restore")
+        record = self.root / f"aws/devnet/.step-seed-{NEW}.json"
+        self.assertIs(json.loads(record.read_text())["whole"], False)
         f.write_text(FAKE)
         self.refused("It is WHOLE: 2 trades")
+        self.assertIs(json.loads(record.read_text())["whole"], True)
 
 
 if __name__ == "__main__":

@@ -730,10 +730,8 @@ class Move(unittest.TestCase):
         bad = {"FAKE_BAD_IMAGE": IMG + OLD}
         self.cut(2, "indexer-back", **bad)
         n = self.calls()
-        code, out = self.step("indexer-back", **bad)
-        self.assertEqual((code, self.calls(), "DONE" in out), (2, n, False), out)
-        for _ in range(3):
-            self.step("look", **bad)
+        code, out = self.step("indexer-back", **bad)  # it waits, and sees ECS take the old image back
+        self.assertEqual((code, self.calls(), "DONE" in out, "back already" in out, "not seen to work" in out), (3, n, False, False, True), out)
         self.assertEqual(self.pair(), ("2222", self.NEW_COPY), "ECS went back")
         code, out = self.step("indexer-back")
         self.assertEqual((code, self.pair()), (0, ("1111", self.OLD_COPY)), out)
@@ -800,7 +798,7 @@ class Move(unittest.TestCase):
             n = self.calls()
             code, out = self.step("indexer-back")
             self.assertEqual((code, self.calls(), self.pair(), "DONE" in out), (2, n, pair, False), out)
-            for word in (*words, "REFUSED, nothing changed", "ecs.py look", "again in 5 minutes", pair[0], pair[1]):
+            for word in (*words, "REFUSED, nothing changed", "ecs.py look", pair[0], pair[1]):
                 self.assertNotIn("..", out.replace("...", ""))
                 self.assertIn(word, out)
 
@@ -810,9 +808,8 @@ class Move(unittest.TestCase):
         self.back_refused(pair)
 
     def way_on(self, pair):
-        """a refusal that does not leave the task at home names the whole command that leads there, and it does"""
+        """the refusal names the whole command that leads to the older pair, and it does"""
         out = self.step("indexer-back")[1]
-        self.assertNotIn("back already", out)
         then = re.search(r"ecs\.py (indexer-new sha256:[0-9a-f]{64} lean-[0-9a-f]{8}\.sqlite)", out)
         self.assertIsNotNone(then, out)
         code, out = self.step(*then[1].split())
@@ -822,6 +819,7 @@ class Move(unittest.TestCase):
         """the refusal says that it is back already, and a release further back is never its next step"""
         out = self.step("indexer-back")[1]
         self.assertIn("It is back already", out)
+        self.assertIn("its log shows the indexer", out)
         self.assertNotIn("To the image and copy of before", out)
         self.back_refused(pair)
 
@@ -878,7 +876,8 @@ class Move(unittest.TestCase):
         second = "sha256:" + "5" * 63 + "2"
         code, out = self.step("indexer-new", second, self.NEW_COPY, FAKE_BAD_IMAGE=IMG + second)
         self.assertEqual((code, self.pair()), (3, self.B), out)
-        self.back_refused(self.B)
+        self.at_home(self.B)
+        self.assertIn(f"{self.NEW_COPY} came by an earlier step", self.step("indexer-back")[1])
         self.state(copies=[self.OLD_COPY])
         Web.indexer = self.OLD_COPY[5:13] + "0" * 32
         self.way_on(self.A)
@@ -914,6 +913,28 @@ class Move(unittest.TestCase):
         self.back_refused(("6782", self.NEW_COPY), "indexer-new " + OLD)
         self.way_on(self.A)
 
+    def test_a_step_of_another_checkout_is_not_offered_as_undone_here(self):
+        """no row in this journal: neither the DONE of indexer-new typed again nor the refusal of indexer-back sends anybody in a circle"""
+        self.with_database()
+        self.assertEqual(self.step("indexer-new", NEW, self.NEW_COPY)[0], 0)
+        journal = self.root / "aws/devnet/.ecs-journal.jsonl"
+        (self.w / "other-checkout.jsonl").write_text(journal.read_text())
+        journal.write_text("")
+        code, out = self.step("indexer-new", NEW, self.NEW_COPY)
+        self.assertEqual((code, "DONE indexer-new" in out, "the checkout that did it" in out), (0, True, True), out)
+        self.back_refused(self.B, "no record of an indexer-new", "the checkout that did it")
+
+    def test_a_copy_that_the_seed_did_not_find_good_is_not_used(self):
+        """seed-indexer.py writes down what came back: a copy it refused, or did not read back yet, never gets the task. Without a record (another checkout, an older copy) the bucket alone is asked"""
+        self.with_database()
+        record = self.root / f"aws/devnet/.step-seed-{self.NEW_COPY}.json"
+        for now, why in (({"sent": {}, "refused": "01 Jan: differs", "whole": False}, "refused"), ({"sent": {}, "refused": None, "whole": False}, "was not read back"), ("{", "can not be read")):
+            record.write_text(now if isinstance(now, str) else json.dumps(now))
+            code, out = self.step("indexer-new", NEW, self.NEW_COPY)
+            self.assertEqual((code, self.calls(), self.pair(), why in out), (2, [], self.A, True), out)
+        record.write_text(json.dumps({"sent": {}, "refused": None, "whole": True}))
+        self.assertEqual((self.step("indexer-new", NEW, self.NEW_COPY)[0], self.pair()), (0, self.B))
+
     def test_back_keeps_an_image_of_before_the_step(self):
         """a main-image first, then the indexer: the way back ends on that image, not on an older one"""
         self.with_database()
@@ -929,7 +950,8 @@ class Move(unittest.TestCase):
         self.assertEqual(self.step("indexer-new", NEW, self.NEW_COPY, FAKE_BAD_IMAGE=IMG + NEW)[0], 3)
         Web.indexer = "1" * 40
         self.assertEqual(self.step("main-image", "sha256:" + "5" * 60 + "6782")[0], 0)
-        self.at_home(("6782", self.OLD_COPY))
+        self.back_refused(("6782", self.OLD_COPY), "It reads the copy of before that step already", "another image")
+        self.assertNotIn("indexer-new sha256:" + "1" * 64, self.step("indexer-back")[1])
 
     def test_an_answer_that_can_not_be_read(self):
         """AWS did what it was asked for, and its answer arrives cut: an exit code and a text like for any other fault, and the way back or the step again leads on"""
@@ -983,8 +1005,8 @@ class Move(unittest.TestCase):
                         self.assertNotEqual(code, 2, (lot, said, out))
                         self.assertIn(now, last, (lot, said, out))
                         acted += 1
-                    else:
-                        self.assertEqual(code, 2, (lot, said, out))
+                    else:  # 3: the pair of before is set, and was not seen to work
+                        self.assertIn(code, (2, 3) if last and was == last[1] else (2,), (lot, said, out))
                 elif was != pairs[name]:
                     last = (pairs[name], was)
                 if code == 0:
@@ -1040,6 +1062,10 @@ class Move(unittest.TestCase):
         self.assertEqual((code, "DONE" in out, "not seen to work" in out), (3, False, True), out)
         code, out = self.step("indexer-new", NEW, self.NEW_COPY)
         self.assertEqual((code, "DONE indexer-new" in out), (0, True), out)
+        self.cut(2, "indexer-back")
+        code, out = self.step("indexer-back", FAKE_NO_INDEXER=IMG + OLD)
+        self.assertEqual((code, "back already" in out, "not seen to work" in out), (3, False, True), out)
+        self.at_home(self.A)
 
     def test_nothing_changed_is_never_said_after_a_change(self):
         """the service shows another setting right after the update: that is no refusal any more"""

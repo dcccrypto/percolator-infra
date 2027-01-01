@@ -917,6 +917,18 @@ def back(root):
 
 
 def seeded(copy):
+    """is there a copy under that name, and did seed-indexer.py find it good? Its record is there only in the checkout that seeded it: another one, and a copy that was in use before, go by the bucket alone"""
+    record = ROOT / f"aws/devnet/.step-seed-{copy}.json"
+    if record.exists():
+        try:
+            r = json.loads(record.read_text())
+            refused, whole = r["refused"], r["whole"]
+        except (ValueError, KeyError, TypeError) as e:
+            raise Refused(f"the record of the seed of {copy} can not be read ({type(e).__name__}): {record}")
+        if refused:
+            raise Refused(f"{copy} was refused by seed-indexer.py at {refused}. It stays refused: take another name")
+        if whole is not True:
+            raise Refused(f"{copy} was sent and was not read back: the seed was cut off. seed-indexer.py {copy} FILLED again says whether it is whole")
     try:
         login()
         account = run(AWSCLI + ["sts", "get-caller-identity", "--query", "Account", "--output", "text"]).strip()

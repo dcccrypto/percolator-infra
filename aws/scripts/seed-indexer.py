@@ -59,7 +59,7 @@ def inside(db):
 
 
 def sent(root, name):
-    """the file in which this checkout keeps what it sent under that name, and that what came back was refused (git does not see it)"""
+    """the file in which this checkout keeps what it sent under that name, and whether what came back was whole or refused (git does not see it)"""
     return root / f"aws/devnet/.step-seed-{name}.json"
 
 
@@ -98,6 +98,7 @@ def there(f, name, record):
             return f"The main task HAS RUN on it: this checkout's journal has an indexer-new with {name}, and it holds {trades(got)} trades, {trades(want)} were sent. Nothing to seed: indexer-new {name} goes on with it. But its prices end at {until}: the charts will lack every minute from then to the new start"
         if got != want:
             raise ValueError(f"it holds {got['rows'].get('trades')} trades, {want['rows'].get('trades')} were sent, or another table differs; in order only if the main task has run on it since: ecs.py look")
+        record.write_text(json.dumps({"sent": want, "refused": None, "whole": True}))
         return f"It is WHOLE: {got['rows']['trades']} trades, every table with as many rows as were sent, prices to {until}. An earlier run of this script had done its work: go on with indexer-new {name}"
     except (sqlite3.Error, ValueError) as x:
         return f"It is NOT WHOLE, or not known to be ({x}): do not run indexer-new; that name is used up"
@@ -157,12 +158,12 @@ def seed(root, name, filled):
         new.execute("DETACH old")
         want = inside(new)
         new.close()
-        keep = lambda refused: record.write_text(json.dumps({"sent": want, "refused": refused}))
+        keep = lambda refused=None, whole=False: record.write_text(json.dumps({"sent": want, "refused": refused, "whole": whole}))
 
         def bad(why):
             keep(f"{time.strftime('%d %b %H:%MZ', time.gmtime())}: {why}")
             raise Refused(f"{why}: do not run the step. {name} stays refused from now on")
-        keep(None)  # before the first byte goes up: a run that is cut off leaves the record
+        keep()  # before the first byte goes up: a run that is cut off leaves the record, and indexer-new takes no copy that was not read back
         litestream("replicate", "-once", str(tmp / "new.sqlite"), f"{base}/{name}")
         if not restore(f"{base}/{name}", tmp / "back.sqlite"):
             bad(f"uploaded, but nothing can be restored from {name}")
@@ -171,6 +172,7 @@ def seed(root, name, filled):
         back.close()
         if got != want:
             bad(f"what comes back from {name} differs ({got} for {want})")
+        keep(whole=True)
     step.say(f"SEEDED {name}: trades {want['rows']['trades']} (current copy {had}, all there, {changed} read differently), {candles} minutes of prices carried over")
     step.say(f"next, at once: aws/scripts/step.py indexer-new sha256:<image> {name}")
 
