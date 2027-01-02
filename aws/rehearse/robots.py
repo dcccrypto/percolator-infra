@@ -66,6 +66,21 @@ def lut(k):
     return sh("sudo", "cat", f"{m.w}/disk-{k}-keep/lut.json")
 
 
+def give_list(k):
+    """A seat that has run has its list on its disk. This one has nobody on it: the robot reads the log and gives the places out by itself. An empty disk does
+    for a first day only: from half of the places on a robot without a list does not start (RUNBOOK.md, "The list"), and the feeds here are devnet's own"""
+    p = json.loads((ROOT / "hosts/manifest/devnet2/stack-manifest.public.json").read_text())
+    none = {x: [] for x in ("feeds", "pending", "wakes", "used", "served", "places")}
+    (m.w / "list.json").write_text(json.dumps({"v": 1, "program": p["programs"]["push_feed"]["id"], "set": p["singletons"]["pushSet"], **none}))
+    sh("sudo", "install", "-m", "0600", "-o", "10006", "-g", "10006", str(m.w / "list.json"), f"{m.w}/disk-{k}-keep/user-feeds.json")
+
+
+def listed(k):
+    """the robot of this seat has given out places"""
+    r = subprocess.run(["sudo", "cat", f"{m.w}/disk-{k}-keep/user-feeds.json"], capture_output=True, text=True)
+    return r.returncode == 0 and bool(json.loads(r.stdout)["served"])
+
+
 def landed(n):
     return chain()["posts"][keys[n]["pub"]]["landed"]
 
@@ -136,9 +151,9 @@ try:
 
     say("the seats as they may be today, the old image, dry. a: its robot has a list on its disk")
     sh("docker", "pull", "-q", E.IMG + old)
+    give_list("a")
     tick()
-    has = lambda k: subprocess.run(["sudo", "test", "-s", f"{m.w}/disk-{k}-keep/user-feeds.json"]).returncode == 0
-    until("the old robot of a writes its list", lambda: has("a"), 6)
+    until("the old robot of a gives out places", lambda: listed("a"), 6)
     assert chain("refuse")["lists"] is False
     say("b: an empty disk, and the free node refuses lists as it does to AWS: the old robot can not start")
     w = json.loads((m.w / "ecs.json").read_text())
@@ -146,7 +161,8 @@ try:
     (m.w / "ecs.json").write_text(json.dumps(w))
     tick()
     until("the old robot of b fails", lambda: "PFP STOP" in logs("b"), 4)
-    assert not has("b")
+    assert subprocess.run(["sudo", "test", "-e", f"{m.w}/disk-b-keep/user-feeds.json"]).returncode == 1, "a robot that did not start wrote a list"
+    give_list("b")  # before its key moves
     for k in "ab":  # settled, as ecs.py wants to find them
         tick()
 
