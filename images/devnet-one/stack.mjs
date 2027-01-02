@@ -397,10 +397,13 @@ export function buildStack(env, { run = "/run/sup", data = "/data", app = "/app"
   const wsUrl = env.INDEXER_WS_URL?.trim() || (rpcUrls ? wsOf(rpcUrls) : "");
   if (wsUrl) redacted(wsUrl);
   const ws = wsUrl ? { LEAN_WS_URL_SECRET_FILE: secret("indexer", "ws.url", wsUrl) } : { LEAN_WS_URL: "off" };
+  // pages of 1000 signatures the indexer may read back per program in a full pass. Its own number is 300
+  const pages = env.LEAN_BACKFILL_PAGES?.trim() || "3000";
+  if (!/^[1-9]\d*$/.test(pages)) throw new Error("LEAN_BACKFILL_PAGES is a whole number of pages, 1 or more");
   specs.push({
     name: "indexer", uid: UID.indexer, after: [fileReady, "gateway"], cwd: join(app, "indexer"), stopPhase: 1, stopMs: 15_000,
     cmd: [node, "--import", `file://${join(app, "sup/env-from-file.mjs")}`, "--import", "tsx/esm", "src/lean/service.ts", "--stack", manifestFile, "--db", db, "--port", port, "--poll-ms", "60000"],
-    env: sentry("indexer", "service\\.ts$", { ...base, LEAN_CLUSTER: "devnet", LEAN_RPC_URL: gw("indexer"), LEAN_RPC_FALLBACKS: "", LEAN_INDEXER_HOST: "127.0.0.1", LEAN_FAST: "1", ...ws }),
+    env: sentry("indexer", "service\\.ts$", { ...base, LEAN_CLUSTER: "devnet", LEAN_RPC_URL: gw("indexer"), LEAN_RPC_FALLBACKS: "", LEAN_INDEXER_HOST: "127.0.0.1", LEAN_FAST: "1", LEAN_BACKFILL_PAGES: pages, ...ws }),
     alive: httpOk(`http://127.0.0.1:${port}/health`, indexerAlive), graceMs: 300_000, everyMs: 60_000, failures: 5,
   });
 
