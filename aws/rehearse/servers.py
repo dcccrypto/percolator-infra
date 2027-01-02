@@ -142,7 +142,13 @@ try:
     first = re.search(r'PFP_FIRST_FEEDS = "([^"]+)"', tfvars)[1]
     runs = re.search(r'\ba = \{.*?image = "([^"]+@sha256:[0-9a-f]{64})"', tfvars)[1]  # what the seats run today: the move begins on it
     if not KILL:
-        sh("docker", "pull", "-q", runs)
+        for left in (2, 1, 0):  # the registry may fail once
+            r = subprocess.run(["docker", "pull", "-q", runs], capture_output=True, text=True)
+            if r.returncode == 0:
+                break
+            say(f"docker pull failed: {r.stderr.strip()[-300:]}")
+            assert left, "the image that runs today could not be pulled"
+            time.sleep(20)
     nodes = json.dumps([{"url": f"http://127.0.0.1:{p}/"} for p in (18901, 18902, 18903)])
     (m.w / "secrets").mkdir()
     for f in E.FILES:  # robot-image takes them from its checkout
