@@ -1,0 +1,21 @@
+{
+  "schema": "percolator-mainnet-setup/1",
+  "genesis": "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d",
+  "setupKey": "PUT: address of a new key on the computer that runs this; about 2 SOL on it",
+  "mint": "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+  "adapterStandIn": "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr",
+  "pyth": { "push": "pythWSnswVUd12oZpeFP8e9CVaEqJg25g1Vtc2biRsT", "receiver": "rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ" },
+  "roles": {
+    "upgrade":  { "multisig": "PUT: multisig's own address, not its vault", "threshold": 2, "timeLockSeconds": 86400, "voters": ["PUT: signer 1", "PUT: signer 2", "PUT: signer 3, kept offline"] },
+    "admin":    { "multisig": "PUT", "threshold": 2, "timeLockSeconds": 0, "voters": ["PUT", "PUT", "PUT"] },
+    "guardian": { "multisig": "PUT", "threshold": 1, "timeLockSeconds": 0, "voters": ["PUT", "PUT", "PUT"] },
+    "pausers": ["PUT", "PUT"],
+    "pushers": ["PUT: price key, home 1", "PUT: price key, home 2", "PUT: price key, home 3"]
+  },
+  "pushSet": { "k": 2, "maxAgeSlots": 75, "maxAgeSecs": 30, "maxFutureSecs": 10, "bandBps": 100, "confCapBps": 100, "addDelaySlots": 216000 },
+  "feed": { "minUsd": 40, "maxUsd": 90, "capUsd": 200, "capNowUsd": 40 },
+  "money": { "poolUsd": 130, "bufferUsd": 50, "seatUsd": 20 },
+  "priceLag": { "seconds": "PUT: measured, how long the robots' price runs behind the exchanges", "hours": "PUT: for how many hours, at least 24", "day": "PUT: last day of it, as 2027-01-31", "how": "PUT: who measured, with what, where the numbers lie" },
+  "spreadBps": 100,
+  "microLamports": 20000
+}

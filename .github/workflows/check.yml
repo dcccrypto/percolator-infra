@@ -22,6 +22,9 @@ jobs:
       - name: arbiter tests (local workerd)
         working-directory: arbiter
         run: npm ci && npm run typecheck && npm test
+      - name: mainnet set-up script (no chain, no key)
+        working-directory: mainnet-setup
+        run: npm ci --ignore-scripts --no-audit --no-fund && npm test
   tofu:
     # offline only: no credentials in CI, nothing is ever applied from here
     runs-on: ubuntu-24.04

@@ -1,0 +1,20 @@
+{
+  "name": "percolator-mainnet-setup",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "dependencies": {
+    "@solana/spl-token": "0.3.11",
+    "@solana/web3.js": "1.98.4",
+    "@sqds/multisig": "2.1.4",
+    "bs58": "4.0.1"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.7"
+  }
+}
