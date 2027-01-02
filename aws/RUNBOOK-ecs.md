@@ -6,6 +6,7 @@ For a time in which the account's EC2 calls fail (30 Dec 2026, AuthFailure in eu
 |---|---|
 | another image, other settings, a secret more or less for the main task and the two seats | a third seat (security group), another network or disk |
 | one line more in the main task's start role (`helper-allow`: IAM, not EC2) | alarms and log filters: they need no EC2 either, but only tofu makes them, so they wait |
+| another indexer on its own copy of the database (`indexer-new`, `indexer-back`) | |
 | all down and up again (`stop`, `start`) | |
 
 ## Rules that the steps keep
@@ -29,6 +30,14 @@ Measured 31 Dec on an ARM runner of GitHub, one minute a row, server, relay and 
 | 8, 2,000, held at 0.41 | 0.20 to 0.23 | 0 of 479 |
 
 So 0.25 vCPU does not carry 8 orders a second: with the robot about 0.20 is left for them. 0.5 does. A seat short of CPU does not get slow, it loses most orders. Both seats at 0.5 vCPU and 2 GB: about 72 USD a month in all, 58 with 0.25. Not measured: a Fargate core against a runner's, and orders beyond 20 a second.
+
+## Another indexer (`indexer-new sha256:.. lean-<8 hex>.sqlite`, `indexer-back`)
+One new definition of the main task holds both: the image, and the copy's name in the settings of the database copy. The indexer is never seen on the other's file.
+1. Fill the new file and seed the copy as in `RUNBOOK.md` ("A new indexer that can not read the old database", steps 1 to 3). `seed-indexer.py` needs S3 only.
+2. At once: `ecs.py indexer-new sha256:<d> lean-<8 hex>.sqlite`. Refused, and nothing changed: the image's indexer is not the head in the name, or the bucket holds nothing under it. A task that does not come up is replaced by the one of before. About 5 minutes without the main task's indexer and limit store.
+3. `devnet.tfvars` by PR: `image` and `indexer_copy`. Until then `file-check` says that the file is not what runs.
+
+Way back: `ecs.py indexer-back`, from the checkout that did the step (it reads that journal). The image and the copy of before, both; other settings stay as they are. A `main-image` done in between is undone with it. The old indexer reads on from where it stopped.
 
 ## When EC2 answers again
 tofu's state is from before these steps. `devnet.tfvars` says what runs since 31 Dec, and `hold.tf` refuses every plan and apply, and every step of `step.py`, until somebody gives the word `ecs-1231`. Never apply settings older than what runs (`percolator-ops` (private), `runbooks/infra/RUNBOOK-failures.md`).

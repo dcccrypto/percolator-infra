@@ -15,11 +15,14 @@ which the account's EC2 calls fail, so that no tofu plan can run (30 Dec 2026). 
   ecs.py stop | start           the emergency stop of both seats, and back as they were. The Mac's own: live-test-1225/scripts/stop-all.sh
   ecs.py main-image sha256:..   the main task (saver, outsider, indexer, limit store) to that image; its indexer has to be the one of today
                                 robot-image and main-image take along the program hashes of this checkout's address files
+  ecs.py indexer-new sha256:.. lean-<8 hex>.sqlite   the main task to an image with ANOTHER indexer and to its own, already filled copy of the
+                                database (seed-indexer.py), both in one step. The copy in use is not touched
+  ecs.py indexer-back           the image and the copy of before the last indexer-new of this checkout, both again
   ecs.py helper-allow           the main task's start role may read the parameter helper-keypair (one line more in its one policy, nothing else)
   ecs.py helper-on PUBKEY       a helper beside the Mac's, DRY, with its own new key (parameter helper-keypair)
   ecs.py helper-live            that helper signs
   ecs.py helper-back            no helper on AWS, from every state
-                                main-image and each helper step start the main task anew: about 5 minutes without its indexer and limit store
+                                main-image, the indexer steps and each helper step start the main task anew: about 5 minutes without its indexer and limit store
 
 One key signs in one place: a key moves only when the side that had it is seen stopped. ECS starts a seat's new task after the old one is gone
 (maximumPercent 100). The settings that a seat falls back to are the dry ones.
@@ -796,9 +799,56 @@ def main_image(digest):
     td = main_task()
     old, new = (labels(x) for x in (td["containerDefinitions"][0]["image"].rsplit("@", 1)[1], digest))
     if not new.get("perc.indexer.sha") or new["perc.indexer.sha"] != old.get("perc.indexer.sha"):
-        raise Refused("the image has another indexer: that needs its own copy of the database (RUNBOOK.md, indexer-new)")
+        raise Refused("the image has another indexer: that needs its own copy of the database (indexer-new)")
     main_deploy(td, [], image=S.IMAGE + digest, env=new_hashes(td))
     say("DONE main-image")
+
+
+# ---- another indexer: its image and its copy of the database, never one without the other -----------------------------------------------------
+COPY_IN = re.compile(r"lean-(?:rewrite|[0-9a-f]{8})\.sqlite")  # the copy's name in the settings of the database copy
+
+
+def copy_of(td):
+    """-> (the unpacked settings of the database copy, the name of the one copy that they name)"""
+    try:
+        text = gzip.decompress(base64.b64decode(env_of(td)["LITESTREAM_GZ_B64"])).decode()
+    except (KeyError, ValueError, OSError, EOFError):
+        raise Refused(f"{short(td['taskDefinitionArn'])} carries no readable settings of the database copy")
+    names = COPY_IN.findall(text)
+    if len(names) != 1:
+        raise Refused(f"the settings of the database copy of {short(td['taskDefinitionArn'])} name {len(names)} copies, not one")
+    return text, names[0]
+
+
+def with_copy(td, copy):
+    """the setting with that copy's name and nothing else changed: tofu makes the same text of a devnet.tfvars that names it (file-check)"""
+    text, now = copy_of(td)
+    return base64.b64encode(gzip.compress(text.replace(now, copy).encode(), 9, mtime=0)).decode()
+
+
+def indexer_new(digest, copy):
+    if not S.DIGEST.fullmatch(digest) or not S.COPY.fullmatch(copy):
+        raise Refused("indexer-new sha256:<64 hex> lean-<8 hex of the indexer head>.sqlite")
+    S.of_that_indexer(digest, copy)
+    td = main_task()
+    now = copy_of(td)[1]
+    if (td["containerDefinitions"][0]["image"], now) == (S.IMAGE + digest, copy):
+        return say("the main task is so already")
+    S.seeded(copy)  # on an empty name the indexer would start with no history
+    main_deploy(td, [], image=S.IMAGE + digest, env={**new_hashes(td), "LITESTREAM_GZ_B64": with_copy(td, copy)})
+    say(f"DONE indexer-new: {copy}; {now} stays as it was. Way back: {sys.argv[0]} indexer-back. Now devnet.tfvars by a pull request: image and indexer_copy")
+
+
+def indexer_back():
+    """from every state, also after a step that was cut off. Only the image and the copy's name go back: what was set since stays"""
+    f = ROOT / "aws/devnet/.ecs-journal.jsonl"
+    rows = [r for r in map(json.loads, f.read_text().splitlines() if f.exists() else []) if r["step"][:1] == ["indexer-new"]]
+    if not rows:
+        raise Refused("this checkout has no record of an indexer-new")
+    before, td = definition(rows[-1]["before"]), main_task()
+    then = copy_of(before)[1]
+    main_deploy(td, [], image=before["containerDefinitions"][0]["image"], env={"LITESTREAM_GZ_B64": with_copy(td, then)})
+    say(f"DONE indexer-back: {then}, with the image of before. It reads on from where it stopped. Now devnet.tfvars by a pull request: image and indexer_copy")
 
 
 def stop():
@@ -860,6 +910,12 @@ def main(argv):
             feed(args[0] if args else "")
         elif name == "main-image":
             main_image(args[0] if args else "")
+        elif name == "indexer-new":
+            if len(args) != 2:
+                raise Refused("indexer-new sha256:<64 hex> lean-<8 hex>.sqlite")
+            indexer_new(*args)
+        elif name == "indexer-back":
+            indexer_back()
         elif name == "helper-allow":
             helper_allow()
         elif name == "helper-on":
