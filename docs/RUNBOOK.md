@@ -32,6 +32,9 @@ Check: `LEASE_SECRET=... node scripts/lease-status.mjs devnet/keeper` -> holder 
 ### 5b. Lease agent settings (keeper-leased; defaults are right for devnet and mainnet)
 LEASE_TTL_MS 15000, LEASE_RENEW_MS 3000, LEASE_SLACK_BLOCKS 60 (integer 0..150), LEASE_KILL_AFTER_MS 20000, LEASE_MIN_BLOCK_MS 300 (lower it only for a local validator faster than ~400 ms per block), LEASE_BLIND_MS 60000. Health `:8080/health` shows `heightUnknownMs` while a draining host cannot read the chain; after LEASE_BLIND_MS it releases the lease by itself. A keeper log line "refusing to start ... genesis" means the agent and keeper RPCs point at different clusters: fix `LEAN_CLUSTER` / RPC URLs, never bypass.
 
+### 5c. `arbiterError: ... 409 stale or replayed request` in `:8080/health` (health DOWN)
+The host clock is more than 30 s off: the arbiter refuses its requests, so this host can neither lead nor renew (fails closed; if its peer is also down, nothing signs). `chronyc tracking` on the host; fix time sync (`systemctl restart chrony`, `chronyc makestep`). The agent recovers by itself on its next request. Never widen the arbiter's timestamp window to work around it. Real-chain evidence: failover run 5 case 2 (1 h step -> 409; with the time fixed the host led in normal takeover time).
+
 ### 5a. Keeper stuck draining (`drainStuck` in `:8080/health`, health DOWN)
 The arbiter's drain floor is more than 900 blocks ahead of the chain: a wrong lastValid reached it (a foreign or broken RPC). No host can lead under that lease name. Never shorten a drain.
 1. Confirm the old holder is dead: `lease-status.mjs` holder, then on that host `docker compose ps keeper`; stop it if it runs.
