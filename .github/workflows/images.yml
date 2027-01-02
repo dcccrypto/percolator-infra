@@ -18,8 +18,9 @@ env:
   # saver, helper and outsider (KEEPER=saver): percolator-oracle-keeper rw/longtail-keeper with #672, #673, #668, #675, #677
   SAVER_SHA: 9f165b457a7e02e84b8f7c27b8e23dd8603ecca1
   # price robot and orders feed of the price seats (aws/devnet/seats.tf): percolator-oracle-keeper#654 (council PASS 8.0), the robot that the Mac runs since
-  # 30 Dec, and its orders feed #655 (PASS 8.0). With #657 (volume lifts the room no further than the depth does), #681 and #682 (repairs)
-  PRICE_SHA: 19e953430d5f4c46f5bcab99daad39ab327c839b
+  # 30 Dec, and its orders feed #655 (PASS 8.0). With #657 (volume lifts the room no further than the depth does), #681, #682, #684, #688, #692, #695
+  # (room and nodes). Wake reads are as on the Mac: #699 and #704 are taken out again (#712)
+  PRICE_SHA: 8218e75348c87d04f3b2d15d91fba7ff9a940c28
   # price server of the price seats and its relay: percolator-lean#136 on #135 (aws/scripts/ecs.py SERVERS names it too)
   ORDERS_SHA: db2877d567a07184696929c1bbbd5250199a4718
 # A newer commit of a PR cancels the PR's older run. Runs of a push, a schedule or by hand have a group of their own: never cancelled.
