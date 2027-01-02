@@ -97,6 +97,21 @@ def good(x, least=1):
     return bool(x) and x["ws"] != "down" and sum(1 for y in x["markets"] if (y.get("priceAgeMs") or 99_999) < 20_000) >= least
 
 
+def give_list(k):
+    """A seat that has run has its list on its disk. This one has nobody on it: the robot reads the log and gives the places out by itself. An empty disk does
+    for a first day only: from half of the places on a robot without a list does not start (RUNBOOK.md, "The list"), and the feeds here are devnet's own"""
+    p = json.loads((ROOT / "hosts/manifest/devnet2/stack-manifest.public.json").read_text())
+    none = {x: [] for x in ("feeds", "pending", "wakes", "used", "served", "places")}
+    (m.w / "list.json").write_text(json.dumps({"v": 1, "program": p["programs"]["push_feed"]["id"], "set": p["singletons"]["pushSet"], **none}))
+    sh("sudo", "install", "-m", "0600", "-o", "10006", "-g", "10006", str(m.w / "list.json"), f"{m.w}/disk-{k}-keep/user-feeds.json")
+
+
+def listed(k):
+    """the robot of this seat has given out places"""
+    r = subprocess.run(["sudo", "cat", f"{m.w}/disk-{k}-keep/user-feeds.json"], capture_output=True, text=True)
+    return r.returncode == 0 and bool(json.loads(r.stdout)["served"])
+
+
 def landed(n):
     return chain()["posts"][keys[n]["pub"]]["landed"]
 
@@ -168,6 +183,7 @@ try:
         box["secrets"] += [{"name": n, "valueFrom": f"arn:aws:ssm:x/{f}"} for n, f in (("RPC_URLS", "rpc"), ("ORDERS_WS_KEY", "ws"))]
         for d in ("keep", "copy"):
             sh("sudo", "install", "-d", "-m", "0700", "-o", "10006", "-g", "10006", f"{m.w}/disk-{k}-{d}")
+        give_list(k)
     for name, ports in (("net-a", ["-p", "25852:34852"]), ("net-b", ["-p", "25853:34853"]), ("net-m", [x for p in (24851, 24852, 24853) for x in ("-p", f"{p}:{p + 10000}")])):
         # the relay knows the paid node only by its real name: here nobody is behind it, so it takes the free one
         sh("docker", "run", "-d", "--name", name, "--add-host", "host.docker.internal:host-gateway", "--add-host", "devnet.helius-rpc.com:127.0.0.1", *ports, "--entrypoint", "node", IMAGE, "-e", NET)
@@ -181,7 +197,7 @@ try:
     chain("refuse")
     say("the seats: robots sign, order servers dry")
     tick()
-    until("robot 1 has its list", lambda: subprocess.run(["sudo", "test", "-s", f"{m.w}/disk-a-keep/user-feeds.json"]).returncode == 0 and "sup: orders started" in logs("a"), 6)
+    until("robot 1 has given out places", lambda: listed("a") and "sup: orders started" in logs("a"), 6)
 
     # the Mac's side from the seat's own settings: relay, feed and three servers of the image, each a container, all in one network
     mac = m.w / "mac-side"  # "mac" is the stand-in's own list of launchctl calls
